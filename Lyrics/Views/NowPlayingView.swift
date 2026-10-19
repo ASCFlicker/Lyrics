@@ -9,6 +9,8 @@ struct NowPlayingView: View {
     @State private var translationAvailability = LyricsTranslation.Availability.notNeeded
     @AppStorage("showRomanization") private var showRomanization = true
     @AppStorage("showTranslation") private var showTranslation = false
+    @State private var showsPlayer = false
+    @Namespace private var artworkTransition
 
     var body: some View {
         GeometryReader { geo in
@@ -32,6 +34,19 @@ struct NowPlayingView: View {
             isEnabled: showTranslation && translationAvailability == .available,
             translated: $translated
         ))
+        .fullScreenCover(isPresented: $showsPlayer) {
+            PlayerView(
+                coordinator: coordinator,
+                auth: auth,
+                artwork: artwork,
+                romanized: shownRomanization,
+                translated: shownTranslation,
+                translationAvailability: translationAvailability,
+                showRomanization: $showRomanization,
+                showTranslation: $showTranslation
+            )
+            .navigationTransition(.zoom(sourceID: "artwork", in: artworkTransition))
+        }
         .onAppear {
             coordinator.start()
         }
@@ -42,7 +57,7 @@ struct NowPlayingView: View {
     private var portrait: some View {
         VStack(spacing: 0) {
             HStack(spacing: 14) {
-                ArtworkView(image: artwork, cornerRadius: 10)
+                artworkButton(cornerRadius: 10)
                     .frame(width: 56, height: 56)
                 trackInfo(titleFont: .headline, artistFont: .subheadline, titleLines: 1)
                 Spacer(minLength: 8)
@@ -53,11 +68,8 @@ struct NowPlayingView: View {
 
             lyrics
 
-            VStack(spacing: 14) {
-                progress
-                controls
-            }
-            .padding(.horizontal, 24)
+            PlaybackPanel(coordinator: coordinator, auth: auth)
+                .padding(.horizontal, 24)
             .padding(.bottom, 8)
         }
     }
@@ -65,12 +77,10 @@ struct NowPlayingView: View {
     private func landscape(in size: CGSize) -> some View {
         HStack(spacing: 32) {
             VStack(alignment: .leading, spacing: 14) {
-                ArtworkView(image: artwork, cornerRadius: 16)
+                artworkButton(cornerRadius: 16)
                     .frame(width: min(size.height * 0.36, size.width * 0.28))
                 trackInfo(titleFont: .title3.bold(), artistFont: .body, titleLines: 2)
-                progress
-                controls
-                    .frame(maxWidth: .infinity)
+                PlaybackPanel(coordinator: coordinator, auth: auth)
             }
             .frame(width: size.width * 0.34, alignment: .leading)
             .frame(maxHeight: .infinity)
@@ -86,6 +96,19 @@ struct NowPlayingView: View {
     }
 
     // MARK: Pieces
+
+    /// Tapping the album art opens the full-screen player, zooming out of the artwork.
+    private func artworkButton(cornerRadius: CGFloat) -> some View {
+        Button {
+            showsPlayer = true
+        } label: {
+            ArtworkView(image: artwork, cornerRadius: cornerRadius)
+        }
+        .buttonStyle(.plain)
+        .matchedTransitionSource(id: "artwork", in: artworkTransition)
+        .disabled(coordinator.track == nil)
+        .accessibilityLabel("Open player")
+    }
 
     private func trackInfo(titleFont: Font, artistFont: Font, titleLines: Int) -> some View {
         VStack(alignment: .leading, spacing: 2) {
@@ -120,8 +143,8 @@ struct NowPlayingView: View {
             LyricsScrollView(
                 lines: coordinator.lines,
                 currentIndex: coordinator.currentIndex,
-                romanized: showRomanization ? coordinator.romanizedLines : [:],
-                translated: showsTranslation ? translated.lines : [:],
+                romanized: shownRomanization,
+                translated: shownTranslation,
                 onSelect: auth.canControlPlayback ? { line in
                     // Round up so the tapped line, not the one before it, becomes current.
                     coordinator.seek(to: Int((line.time * 1000).rounded(.up)) + 1)
@@ -142,17 +165,14 @@ struct NowPlayingView: View {
         }
     }
 
-    /// NetEase's romanization isn't always pinyin (Cantonese songs get Cantonese readings).
-    private var romanizationTitle: String {
-        coordinator.romanizationSource == .onDevice ? Romanizer.name(for: coordinator.lyricsLanguage) : "Romanization"
+    /// Romanization to show under each line, if it's switched on.
+    private var shownRomanization: [Int: String] {
+        showRomanization ? coordinator.romanizedLines : [:]
     }
 
-    private var romanizationSourceText: String {
-        switch coordinator.romanizationSource {
-        case .onDevice: "On device"
-        case .netEase(allLines: true): "From NetEase"
-        case .netEase(allLines: false): "From NetEase, some lines on device"
-        }
+    /// Translation to show under each line, if it's switched on and ready for this track.
+    private var shownTranslation: [Int: String] {
+        showsTranslation ? translated.lines : [:]
     }
 
     /// Where everything on screen came from, shown under the last line.
@@ -174,99 +194,18 @@ struct NowPlayingView: View {
             && translated.trackID == coordinator.track?.id
     }
 
-    @ViewBuilder
-    private var progress: some View {
-        if let track = coordinator.track {
-            PlaybackProgressView(
-                progressMs: coordinator.progressMs,
-                durationMs: track.durationMs,
-                isPlaying: coordinator.isPlaying,
-                onSeek: auth.canControlPlayback ? { coordinator.seek(to: $0) } : nil
-            )
-        }
-    }
-
-    @ViewBuilder
-    private var controls: some View {
-        if coordinator.track != nil {
-            VStack(spacing: 10) {
-                if let error = coordinator.playbackError {
-                    Text(error)
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .glassEffect(.regular.tint(.red.opacity(0.35)), in: .capsule)
-                        .transition(.opacity.combined(with: .move(edge: .bottom)))
-                }
-
-                if auth.canControlPlayback {
-                    PlaybackControls(
-                        isPlaying: coordinator.isPlaying,
-                        onPrevious: { coordinator.skipToPrevious() },
-                        onPlayPause: { coordinator.togglePlayPause() },
-                        onNext: { coordinator.skipToNext() }
-                    )
-                } else {
-                    // Sessions from before playback control lack the scope; signing in again adds it.
-                    Button {
-                        auth.login()
-                    } label: {
-                        Label("Enable playback controls", systemImage: "playpause.fill")
-                            .font(.subheadline.weight(.semibold))
-                    }
-                    .buttonStyle(.glass)
-                    .disabled(auth.isAuthenticating)
-                }
-            }
-            .animation(.easeInOut(duration: 0.25), value: coordinator.playbackError)
-        }
-    }
-
     private var headerButtons: some View {
         GlassEffectContainer(spacing: 10) {
             HStack(spacing: 10) {
-                if !coordinator.romanizedLines.isEmpty || translationAvailability != .notNeeded {
-                    lyricsOptionsMenu
-                }
+                LyricsOptionsMenu(
+                    coordinator: coordinator,
+                    translationAvailability: translationAvailability,
+                    showRomanization: $showRomanization,
+                    showTranslation: $showTranslation
+                )
                 accountMenu
             }
         }
-    }
-
-    private var lyricsOptionsMenu: some View {
-        Menu {
-            if !coordinator.romanizedLines.isEmpty {
-                Toggle(isOn: $showRomanization) {
-                    Label(romanizationTitle, systemImage: "character.textbox")
-                    Text(romanizationSourceText)
-                }
-            }
-            switch translationAvailability {
-            case .available:
-                Toggle(isOn: $showTranslation) {
-                    Label("Translation", systemImage: "translate")
-                    Text(LyricsTranslation.targetLanguageName.map { "On device, into \($0)" } ?? "On device")
-                }
-            case .unavailable:
-                // Shown disabled so it's clear translation exists but can't run here.
-                Toggle(isOn: .constant(false)) {
-                    Label("Translation", systemImage: "translate")
-                    Text("Not available on this device")
-                }
-                .disabled(true)
-            case .notNeeded:
-                EmptyView()
-            }
-        } label: {
-            Image(systemName: "textformat")
-                .font(.body.weight(.semibold))
-                .frame(width: 24, height: 24)
-        }
-        .buttonStyle(.glass)
-        .buttonBorderShape(.circle)
-        .controlSize(.large)
-        .accessibilityLabel("Lyrics options")
     }
 
     private var accountMenu: some View {
@@ -302,117 +241,5 @@ struct NowPlayingView: View {
             return
         }
         artwork = image
-    }
-}
-
-private struct PlaybackControls: View {
-    let isPlaying: Bool
-    let onPrevious: @MainActor () -> Void
-    let onPlayPause: @MainActor () -> Void
-    let onNext: @MainActor () -> Void
-
-    var body: some View {
-        HStack(spacing: 24) {
-            button("backward.fill", size: 22, label: "Previous", action: onPrevious)
-            button(isPlaying ? "pause.fill" : "play.fill", size: 32, label: isPlaying ? "Pause" : "Play", action: onPlayPause)
-            button("forward.fill", size: 22, label: "Next", action: onNext)
-        }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 4)
-        .glassEffect(.regular.interactive(), in: .capsule)
-    }
-
-    private func button(
-        _ symbol: String,
-        size: CGFloat,
-        label: String,
-        action: @escaping @MainActor () -> Void
-    ) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: size, weight: .semibold))
-                .contentTransition(.symbolEffect(.replace))
-                .frame(width: 52, height: 52)
-                .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(.white)
-        .accessibilityLabel(label)
-    }
-}
-
-private struct PlaybackProgressView: View {
-    let progressMs: Int
-    let durationMs: Int
-    let isPlaying: Bool
-    /// `nil` disables scrubbing.
-    let onSeek: ((Int) -> Void)?
-
-    @State private var scrubFraction: Double?
-
-    private var playedFraction: Double {
-        guard durationMs > 0 else { return 0 }
-        return min(max(Double(progressMs) / Double(durationMs), 0), 1)
-    }
-
-    private var shownFraction: Double { scrubFraction ?? playedFraction }
-
-    private var shownMs: Int {
-        scrubFraction.map { Int($0 * Double(durationMs)) } ?? progressMs
-    }
-
-    var body: some View {
-        VStack(spacing: 4) {
-            GeometryReader { geo in
-                ZStack(alignment: .leading) {
-                    Capsule()
-                        .fill(.white.opacity(0.2))
-                    Capsule()
-                        .fill(.white.opacity(scrubFraction == nil ? 0.85 : 1))
-                        .frame(width: geo.size.width * shownFraction)
-                        .animation(scrubFraction == nil ? .linear(duration: 0.2) : nil, value: shownFraction)
-                }
-                .frame(height: scrubFraction == nil ? 4 : 8)
-                .frame(maxHeight: .infinity)
-                .contentShape(.rect)
-                .gesture(scrubGesture(width: geo.size.width), including: onSeek == nil ? .none : .all)
-                .animation(.easeOut(duration: 0.15), value: scrubFraction == nil)
-            }
-            .frame(height: 24)
-
-            HStack {
-                Text(formatTime(shownMs))
-                Spacer()
-                Text("-" + formatTime(durationMs - shownMs))
-            }
-            .overlay {
-                if !isPlaying {
-                    Label("Paused", systemImage: "pause.fill")
-                }
-            }
-            .font(.caption2.weight(.semibold).monospacedDigit())
-            .foregroundStyle(.white.opacity(0.6))
-        }
-    }
-
-    /// Drag or tap anywhere on the bar to seek there.
-    private func scrubGesture(width: CGFloat) -> some Gesture {
-        DragGesture(minimumDistance: 0)
-            .onChanged { value in
-                scrubFraction = fraction(at: value.location.x, width: width)
-            }
-            .onEnded { value in
-                onSeek?(Int(fraction(at: value.location.x, width: width) * Double(durationMs)))
-                scrubFraction = nil
-            }
-    }
-
-    private func fraction(at x: CGFloat, width: CGFloat) -> Double {
-        min(max(Double(x / max(width, 1)), 0), 1)
-    }
-
-    private func formatTime(_ ms: Int) -> String {
-        let total = max(0, ms / 1000)
-        return String(format: "%d:%02d", total / 60, total % 60)
     }
 }
