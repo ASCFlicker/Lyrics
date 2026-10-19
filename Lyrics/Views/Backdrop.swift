@@ -102,3 +102,11 @@ struct ArtworkView: View {
             .shadow(color: .black.opacity(0.35), radius: 16, y: 8)
     }
 }
+
+extension EnvironmentValues {
+    /// Full-screen iPad: both size classes regular. iPhones (even Pro Max in landscape) and
+    /// narrow iPad split views are compact in at least one direction and keep the phone layout.
+    var isLargeLayout: Bool {
+        horizontalSizeClass == .regular && verticalSizeClass == .regular
+    }
+}
