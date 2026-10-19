@@ -30,7 +30,7 @@ struct PlayerView: View {
 
     private func portrait(in size: CGSize) -> some View {
         VStack(spacing: 0) {
-            header
+            header(showsTrack: false)
 
             Spacer(minLength: 12)
 
@@ -56,11 +56,10 @@ struct PlayerView: View {
             ArtworkView(image: artwork, cornerRadius: 14)
                 .frame(width: min(size.height - 24, size.width * 0.4))
 
+            // Landscape is short, so the title moves into the header to leave room for lyrics.
             VStack(alignment: .leading, spacing: 12) {
-                header
+                header(showsTrack: true)
                 currentLyric
-                    .frame(maxHeight: .infinity, alignment: .top)
-                trackInfo
                 PlaybackPanel(coordinator: coordinator, auth: auth)
             }
         }
@@ -70,8 +69,8 @@ struct PlayerView: View {
 
     // MARK: Pieces
 
-    private var header: some View {
-        HStack {
+    private func header(showsTrack: Bool) -> some View {
+        HStack(spacing: 12) {
             Button {
                 dismiss()
             } label: {
@@ -84,7 +83,21 @@ struct PlayerView: View {
             .controlSize(.large)
             .accessibilityLabel("Close player")
 
-            Spacer()
+            if showsTrack {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(coordinator.track?.name ?? "Nothing playing")
+                        .font(.headline)
+                        .foregroundStyle(.white)
+                    if let artists = coordinator.track?.artistNames {
+                        Text(artists)
+                            .font(.subheadline)
+                            .foregroundStyle(.white.opacity(0.65))
+                    }
+                }
+                .lineLimit(1)
+            }
+
+            Spacer(minLength: 8)
 
             LyricsOptionsMenu(
                 coordinator: coordinator,
@@ -94,9 +107,11 @@ struct PlayerView: View {
             )
         }
         .overlay {
-            Text("Now Playing")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.white.opacity(0.8))
+            if !showsTrack {
+                Text("Now Playing")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white.opacity(0.8))
+            }
         }
         .padding(.top, 8)
     }
@@ -122,7 +137,8 @@ struct PlayerView: View {
                     .foregroundStyle(.white.opacity(0.7))
             }
         }
-        .frame(maxWidth: .infinity, alignment: .topLeading)
+        // Fill the space the layout gives, so the fade below only touches text that overflows it.
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .animation(.spring(response: 0.5, dampingFraction: 0.9), value: coordinator.currentLine?.id)
         // Long lines fade out at the bottom instead of pushing the controls around.
         .mask {
