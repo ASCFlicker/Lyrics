@@ -1,0 +1,60 @@
+import SwiftUI
+
+/// The **Aa** menu: romanization and translation toggles, each labelled with its source.
+/// Empty when there's nothing to offer (a Latin-script song in the device language).
+struct LyricsOptionsMenu: View {
+    @ObservedObject var coordinator: PlaybackCoordinator
+    let translationAvailability: LyricsTranslation.Availability
+    @Binding var showRomanization: Bool
+    @Binding var showTranslation: Bool
+
+    var body: some View {
+        if !coordinator.romanizedLines.isEmpty || translationAvailability != .notNeeded {
+            Menu {
+                if !coordinator.romanizedLines.isEmpty {
+                    Toggle(isOn: $showRomanization) {
+                        Label(romanizationTitle, systemImage: "character.textbox")
+                        Text(romanizationSourceText)
+                    }
+                }
+                switch translationAvailability {
+                case .available:
+                    Toggle(isOn: $showTranslation) {
+                        Label("Translation", systemImage: "translate")
+                        Text(LyricsTranslation.targetLanguageName.map { "On device, into \($0)" } ?? "On device")
+                    }
+                case .unavailable:
+                    // Shown disabled so it's clear translation exists but can't run here.
+                    Toggle(isOn: .constant(false)) {
+                        Label("Translation", systemImage: "translate")
+                        Text("Not available on this device")
+                    }
+                    .disabled(true)
+                case .notNeeded:
+                    EmptyView()
+                }
+            } label: {
+                Image(systemName: "textformat")
+                    .font(.body.weight(.semibold))
+                    .frame(width: 24, height: 24)
+            }
+            .buttonStyle(.glass)
+            .buttonBorderShape(.circle)
+            .controlSize(.large)
+            .accessibilityLabel("Lyrics options")
+        }
+    }
+
+    /// NetEase's romanization isn't always pinyin (Cantonese songs get Cantonese readings).
+    private var romanizationTitle: String {
+        coordinator.romanizationSource == .onDevice ? Romanizer.name(for: coordinator.lyricsLanguage) : "Romanization"
+    }
+
+    private var romanizationSourceText: String {
+        switch coordinator.romanizationSource {
+        case .onDevice: "On device"
+        case .netEase(allLines: true): "From NetEase"
+        case .netEase(allLines: false): "From NetEase, some lines on device"
+        }
+    }
+}

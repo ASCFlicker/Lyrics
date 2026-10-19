@@ -6,6 +6,8 @@ iOS companion app that signs into Spotify, reads the currently playing track, an
 - **Romanization:** from [NetEase Cloud Music](https://music.163.com) when it has the song, which gives Cantonese readings for Cantonese songs. Otherwise it's generated on device: pinyin (Mandarin), romaji (Japanese), Revised Romanization (Korean), BGN (Russian/Ukrainian), and ASCII transliteration for other scripts. Toggle it from the **Aa** menu, which shows the source in use.
 - **Translation:** on-device translation into your iPhone's language with Apple's Translation framework, toggled from the same menu. iOS may ask once to download the language pair. The Simulator can't translate, so there the option shows "Not available on this device"; test it on an iPhone.
 - **Sources:** the end of the lyrics lists where the lyrics, romanization, and translation came from.
+- **Player:** tap the album art for a Spotify-style player with large artwork, the line being sung (with its romanization and translation underneath), and the playback controls. Tap the lyric, the chevron, or swipe down to go back to the full lyrics.
+- **Lock Screen widget:** add **Lyrics** from the Lock Screen widget gallery (circular, rectangular, or inline) to open the app with one tap.
 
 Spotify does not expose lyrics through its public API, so synced lines are loaded from [LRCLIB](https://lrclib.net).
 
@@ -53,6 +55,8 @@ Spotify does not expose lyrics through its public API, so synced lines are loade
 | `NetEaseLyricsService` | Finds the song on NetEase and matches its romanized lines to the LRCLIB lyrics by text |
 | `LyricsTranslationModifier` | Translates lines with Apple's Translation framework |
 | `NowPlayingView` | Portrait and landscape layouts over `ArtworkBackdrop` (Liquid Glass controls, iOS 26) |
+| `PlayerView` | Full-screen player that zooms out of the album art |
+| `LyricsWidget` (extension) | Lock Screen launcher widget |
 
 ## Privacy / scopes
 
