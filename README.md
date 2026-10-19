@@ -3,8 +3,9 @@
 iOS companion app that signs into Spotify, reads the currently playing track, and shows synced lyrics line by line over the blurred album art. Works in portrait and landscape.
 
 - **Playback control:** play/pause, previous/next, drag or tap the progress bar to seek, and tap a lyric line to jump to it.
-- **Romanization:** pinyin (Chinese), romaji (Japanese), Revised Romanization (Korean), BGN (Russian/Ukrainian), and ASCII transliteration for other scripts, all on device. Toggle it from the **Aa** menu.
-- **Translation:** on-device translation into your iPhone's language with Apple's Translation framework, toggled from the same menu. iOS may ask once to download the language pair. The Simulator can't translate, so test this on a device.
+- **Romanization:** from [NetEase Cloud Music](https://music.163.com) when it has the song, which gives Cantonese readings for Cantonese songs. Otherwise it's generated on device: pinyin (Mandarin), romaji (Japanese), Revised Romanization (Korean), BGN (Russian/Ukrainian), and ASCII transliteration for other scripts. Toggle it from the **Aa** menu, which shows the source in use.
+- **Translation:** on-device translation into your iPhone's language with Apple's Translation framework, toggled from the same menu. iOS may ask once to download the language pair. The Simulator can't translate, so there the option shows "Not available on this device"; test it on an iPhone.
+- **Sources:** the end of the lyrics lists where the lyrics, romanization, and translation came from.
 
 Spotify does not expose lyrics through its public API, so synced lines are loaded from [LRCLIB](https://lrclib.net).
 
@@ -48,7 +49,8 @@ Spotify does not expose lyrics through its public API, so synced lines are loade
 | `SpotifyPlayerService` | Polls `/v1/me/player/currently-playing` about once per second |
 | `LyricsService` | Fetches synced LRC from LRCLIB (`/api/get`, falling back to `/api/search`, which stays up when `/api/get` is overloaded) |
 | `PlaybackCoordinator` | Maps interpolated progress → current lyric line; retries lyrics on server errors; forwards playback commands |
-| `Romanizer` | Detects the lyrics language and romanizes non-Latin lines |
+| `Romanizer` | Detects the lyrics language and romanizes non-Latin lines on device |
+| `NetEaseLyricsService` | Finds the song on NetEase and matches its romanized lines to the LRCLIB lyrics by text |
 | `LyricsTranslationModifier` | Translates lines with Apple's Translation framework |
 | `NowPlayingView` | Portrait and landscape layouts over `ArtworkBackdrop` (Liquid Glass controls, iOS 26) |
 
@@ -60,4 +62,10 @@ Requested Spotify scopes:
 - `user-read-playback-state`
 - `user-modify-playback-state` (play, pause, skip, seek)
 
-The app only changes playback when you tap a control. Lyrics come from LRCLIB, and romanization and translation run on device.
+The app only changes playback when you tap a control.
+
+Third parties that receive data:
+
+- **LRCLIB** gets the title, artist, album, and length of every song you play, to find its lyrics.
+- **NetEase Cloud Music** gets the title and first artist of songs whose lyrics aren't in Latin script, to find romanization. English songs are never sent. NetEase's endpoints are public but undocumented, so this can stop working, and the app then falls back to on-device romanization.
+- Translation runs entirely on device.

@@ -6,7 +6,7 @@ struct NowPlayingView: View {
 
     @State private var artwork: UIImage?
     @State private var translated = TranslatedLyrics()
-    @State private var canTranslate = false
+    @State private var translationAvailability = LyricsTranslation.Availability.notNeeded
     @AppStorage("showRomanization") private var showRomanization = true
     @AppStorage("showTranslation") private var showTranslation = false
 
@@ -23,13 +23,13 @@ struct NowPlayingView: View {
             await loadArtwork(from: coordinator.track?.artworkURL)
         }
         .task(id: coordinator.lyricsLanguage) {
-            canTranslate = await LyricsTranslation.isAvailable(from: coordinator.lyricsLanguage)
+            translationAvailability = await LyricsTranslation.availability(from: coordinator.lyricsLanguage)
         }
         .modifier(LyricsTranslationModifier(
             lines: coordinator.lines,
             trackID: coordinator.track?.id,
             language: coordinator.lyricsLanguage,
-            isEnabled: showTranslation && canTranslate,
+            isEnabled: showTranslation && translationAvailability == .available,
             translated: $translated
         ))
         .onAppear {
@@ -121,13 +121,57 @@ struct NowPlayingView: View {
                 lines: coordinator.lines,
                 currentIndex: coordinator.currentIndex,
                 romanized: showRomanization ? coordinator.romanizedLines : [:],
-                translated: showTranslation && translated.trackID == coordinator.track?.id ? translated.lines : [:],
+                translated: showsTranslation ? translated.lines : [:],
                 onSelect: auth.canControlPlayback ? { line in
                     // Round up so the tapped line, not the one before it, becomes current.
                     coordinator.seek(to: Int((line.time * 1000).rounded(.up)) + 1)
-                } : nil
+                } : nil,
+                footer: sourcesFooter
             )
+            .overlay(alignment: .top) {
+                if showsTranslation && translated.failed {
+                    Text("Couldn't translate these lyrics")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .glassEffect(.regular, in: .capsule)
+                        .padding(.top, 8)
+                }
+            }
         }
+    }
+
+    /// NetEase's romanization isn't always pinyin (Cantonese songs get Cantonese readings).
+    private var romanizationTitle: String {
+        coordinator.romanizationSource == .onDevice ? Romanizer.name(for: coordinator.lyricsLanguage) : "Romanization"
+    }
+
+    private var romanizationSourceText: String {
+        switch coordinator.romanizationSource {
+        case .onDevice: "On device"
+        case .netEase(allLines: true): "From NetEase"
+        case .netEase(allLines: false): "From NetEase, some lines on device"
+        }
+    }
+
+    /// Where everything on screen came from, shown under the last line.
+    private var sourcesFooter: String {
+        var parts = ["Lyrics from LRCLIB"]
+        if showRomanization && !coordinator.romanizedLines.isEmpty {
+            parts.append(coordinator.romanizationSource == .onDevice ? "Romanized on device" : "Romanization from NetEase")
+        }
+        if showsTranslation && !translated.lines.isEmpty {
+            parts.append("Translated on device")
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    /// Translation is on, available, and the results belong to the current track.
+    private var showsTranslation: Bool {
+        showTranslation
+            && translationAvailability == .available
+            && translated.trackID == coordinator.track?.id
     }
 
     @ViewBuilder
@@ -182,7 +226,7 @@ struct NowPlayingView: View {
     private var headerButtons: some View {
         GlassEffectContainer(spacing: 10) {
             HStack(spacing: 10) {
-                if !coordinator.romanizedLines.isEmpty || canTranslate {
+                if !coordinator.romanizedLines.isEmpty || translationAvailability != .notNeeded {
                     lyricsOptionsMenu
                 }
                 accountMenu
@@ -194,13 +238,25 @@ struct NowPlayingView: View {
         Menu {
             if !coordinator.romanizedLines.isEmpty {
                 Toggle(isOn: $showRomanization) {
-                    Label(Romanizer.name(for: coordinator.lyricsLanguage), systemImage: "character.textbox")
+                    Label(romanizationTitle, systemImage: "character.textbox")
+                    Text(romanizationSourceText)
                 }
             }
-            if canTranslate {
+            switch translationAvailability {
+            case .available:
                 Toggle(isOn: $showTranslation) {
                     Label("Translation", systemImage: "translate")
+                    Text(LyricsTranslation.targetLanguageName.map { "On device, into \($0)" } ?? "On device")
                 }
+            case .unavailable:
+                // Shown disabled so it's clear translation exists but can't run here.
+                Toggle(isOn: .constant(false)) {
+                    Label("Translation", systemImage: "translate")
+                    Text("Not available on this device")
+                }
+                .disabled(true)
+            case .notNeeded:
+                EmptyView()
             }
         } label: {
             Image(systemName: "textformat")

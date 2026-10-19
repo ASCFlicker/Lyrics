@@ -25,6 +25,7 @@
 		A10000000000000000000011 /* LyricsScrollView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000011 /* LyricsScrollView.swift */; };
 		A10000000000000000000015 /* Backdrop.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000017 /* Backdrop.swift */; };
 		A10000000000000000000016 /* Romanizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000018 /* Romanizer.swift */; };
+		A10000000000000000000018 /* NetEaseLyricsService.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000001A /* NetEaseLyricsService.swift */; };
 		A10000000000000000000017 /* LyricsTranslation.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000019 /* LyricsTranslation.swift */; };
 		A10000000000000000000013 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000013 /* Assets.xcassets */; };
 		A10000000000000000000014 /* Config.plist in Resources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000014 /* Config.plist */; };
@@ -49,6 +50,7 @@
 		B10000000000000000000011 /* LyricsScrollView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LyricsScrollView.swift; sourceTree = "<group>"; };
 		B10000000000000000000017 /* Backdrop.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Backdrop.swift; sourceTree = "<group>"; };
 		B10000000000000000000018 /* Romanizer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Romanizer.swift; sourceTree = "<group>"; };
+		B1000000000000000000001A /* NetEaseLyricsService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetEaseLyricsService.swift; sourceTree = "<group>"; };
 		B10000000000000000000019 /* LyricsTranslation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LyricsTranslation.swift; sourceTree = "<group>"; };
 		B10000000000000000000013 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		B10000000000000000000014 /* Config.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Config.plist; sourceTree = "<group>"; };
@@ -134,6 +136,7 @@
 				B1000000000000000000000A /* LyricLine.swift */,
 				B1000000000000000000000B /* LRCParser.swift */,
 				B10000000000000000000018 /* Romanizer.swift */,
+				B1000000000000000000001A /* NetEaseLyricsService.swift */,
 				B1000000000000000000000C /* LyricsService.swift */,
 			);
 			path = Lyrics;
@@ -258,6 +261,7 @@
 				A10000000000000000000011 /* LyricsScrollView.swift in Sources */,
 				A10000000000000000000015 /* Backdrop.swift in Sources */,
 				A10000000000000000000016 /* Romanizer.swift in Sources */,
+				A10000000000000000000018 /* NetEaseLyricsService.swift in Sources */,
 				A10000000000000000000017 /* LyricsTranslation.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

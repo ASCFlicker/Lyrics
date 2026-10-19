@@ -33,6 +33,27 @@ enum Romanizer {
         }
     }
 
+    /// True when two romanizations of the same lines mostly agree once tone marks are ignored.
+    /// For Chinese this tells Mandarin pinyin apart from Cantonese readings.
+    static func readingsAgree(_ a: [Int: String], _ b: [Int: String]) -> Bool {
+        var same = 0
+        var total = 0
+        for (id, lhs) in a {
+            guard let rhs = b[id] else { continue }
+            let left = syllables(lhs)
+            let right = syllables(rhs)
+            total += max(left.count, right.count)
+            same += zip(left, right).filter { $0 == $1 }.count
+        }
+        return total > 0 && Double(same) / Double(total) >= 0.6
+    }
+
+    private static func syllables(_ text: String) -> [Substring] {
+        (text.applyingTransform(.stripDiacritics, reverse: false) ?? text)
+            .lowercased()
+            .split { !$0.isLetter }
+    }
+
     // MARK: Transforms
 
     private static func romanize(_ text: String, language: NLLanguage?) -> String {

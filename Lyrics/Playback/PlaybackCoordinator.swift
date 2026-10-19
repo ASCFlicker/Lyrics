@@ -2,6 +2,13 @@ import Combine
 import Foundation
 import NaturalLanguage
 
+/// Where the shown romanization came from.
+enum RomanizationSource: Equatable {
+    case onDevice
+    /// `allLines` is false when some lines NetEase couldn't match use on-device romanization.
+    case netEase(allLines: Bool)
+}
+
 @MainActor
 final class PlaybackCoordinator: ObservableObject {
     static let shared = PlaybackCoordinator()
@@ -21,6 +28,7 @@ final class PlaybackCoordinator: ObservableObject {
     @Published private(set) var lyricsLanguage: NLLanguage?
     /// Romanized lyrics keyed by line id; empty for Latin-script songs.
     @Published private(set) var romanizedLines: [Int: String] = [:]
+    @Published private(set) var romanizationSource = RomanizationSource.onDevice
     @Published private(set) var track: Track?
     @Published private(set) var progressMs: Int = 0
     @Published private(set) var isPlaying: Bool = false
@@ -112,6 +120,7 @@ final class PlaybackCoordinator: ObservableObject {
         lines = []
         lyricsLanguage = nil
         romanizedLines = [:]
+        romanizationSource = .onDevice
         loadedTrackID = track?.id
         lyricsStatus = nil
 
@@ -131,6 +140,7 @@ final class PlaybackCoordinator: ObservableObject {
                 romanizedLines = Romanizer.romanize(fetched, language: lyricsLanguage)
                 lyricsStatus = fetched.isEmpty ? "No lyrics" : nil
                 tick()
+                await applyNetEaseRomanization(track: track, lines: fetched)
                 return
             } catch LyricsError.notFound {
                 guard loadedTrackID == track.id else { return }
@@ -148,6 +158,29 @@ final class PlaybackCoordinator: ObservableObject {
                 guard loadedTrackID == track.id else { return }
             }
         }
+    }
+
+    /// Prefers NetEase's romanization (it has Cantonese readings, for one); on-device
+    /// romanization is already showing and stays for any lines NetEase can't match.
+    private func applyNetEaseRomanization(track: Track, lines: [LyricLine]) async {
+        // Latin-script songs need no romanization, so their titles aren't sent to NetEase.
+        guard !romanizedLines.isEmpty else { return }
+        let remote = await NetEaseLyricsService.shared.romanization(for: track, lines: lines)
+        guard loadedTrackID == track.id else { return }
+
+        let matched = remote.filter { romanizedLines[$0.key] != nil }
+        // Below half coverage it's likely a different version; keep one consistent system.
+        guard matched.count * 2 >= romanizedLines.count else { return }
+
+        var merged = romanizedLines.merging(matched) { _, netEase in netEase }
+        let isChinese = lyricsLanguage == .traditionalChinese || lyricsLanguage == .simplifiedChinese
+        if isChinese, merged.count > matched.count, !Romanizer.readingsAgree(romanizedLines, matched) {
+            // NetEase reads this song in Cantonese, so Mandarin pinyin on the lines it
+            // couldn't match would be wrong; leave those lines without romanization.
+            merged = matched
+        }
+        romanizationSource = .netEase(allLines: merged.count == matched.count)
+        romanizedLines = merged
     }
 
     private func tick() {

@@ -1,4 +1,5 @@
 import NaturalLanguage
+import OSLog
 import SwiftUI
 import Translation
 
@@ -6,21 +7,40 @@ import Translation
 struct TranslatedLyrics: Equatable {
     var trackID: String?
     var lines: [Int: String] = [:]
+    /// The translation request failed (for example, the language download was declined).
+    var failed = false
 }
 
 enum LyricsTranslation {
+    static let logger = Logger(subsystem: "lyrics.app", category: "Translation")
+
     /// Translation source for detected lyrics, if the language is known.
     static func source(for language: NLLanguage?) -> Locale.Language? {
         guard let language, language != .undetermined else { return nil }
         return Locale.Language(identifier: language.rawValue)
     }
 
-    /// True when Apple's Translation framework can translate `language` into the device language.
-    static func isAvailable(from language: NLLanguage?) async -> Bool {
-        guard let source = source(for: language) else { return false }
+    enum Availability {
+        /// Unknown language, or the lyrics are already in the device language.
+        case notNeeded
+        /// The pair (or this device, e.g. the Simulator) isn't supported.
+        case unavailable
+        case available
+    }
+
+    /// Whether Apple's Translation framework can translate `language` into the device language.
+    static func availability(from language: NLLanguage?) async -> Availability {
+        guard let source = source(for: language) else { return .notNeeded }
         let target = Locale.current.language
-        guard source.languageCode != target.languageCode else { return false }
-        return await LanguageAvailability().status(from: source, to: target) != .unsupported
+        guard source.languageCode != target.languageCode else { return .notNeeded }
+        let status = await LanguageAvailability().status(from: source, to: target)
+        logger.info("Availability \(source.minimalIdentifier, privacy: .public) -> \(target.minimalIdentifier, privacy: .public): \(String(describing: status), privacy: .public)")
+        return status == .unsupported ? .unavailable : .available
+    }
+
+    /// Device language name for the menu, e.g. "English".
+    static var targetLanguageName: String? {
+        Locale.current.language.languageCode.flatMap { Locale.current.localizedString(forLanguageCode: $0.identifier) }
     }
 }
 
@@ -85,7 +105,8 @@ struct LyricsTranslationModifier: ViewModifier {
             translated = TranslatedLyrics(trackID: trackID, lines: result)
         } catch {
             // Unsupported pair, declined download, or no Translation support (e.g. the Simulator).
-            translated = TranslatedLyrics(trackID: trackID)
+            LyricsTranslation.logger.error("Translation failed: \(error.localizedDescription, privacy: .public)")
+            translated = TranslatedLyrics(trackID: trackID, failed: true)
         }
     }
 }

@@ -1,0 +1,181 @@
+import Foundation
+import OSLog
+
+/// Romanized lyrics from NetEase Cloud Music (music.163.com). Its romanization knows things
+/// on-device transforms don't, such as Cantonese readings for Cantonese songs.
+///
+/// These are NetEase's public web endpoints, not a documented API, so every failure falls
+/// back quietly to on-device romanization.
+actor NetEaseLyricsService {
+    static let shared = NetEaseLyricsService()
+
+    private let logger = Logger(subsystem: "lyrics.app", category: "NetEase")
+    /// A NetEase lyric line: its `matchKey` and romanization, in song order.
+    struct RomanizedLine: Equatable {
+        let key: String
+        let romanized: String
+    }
+
+    /// Spotify track id → NetEase's romanized lines.
+    private var cache: [String: [RomanizedLine]] = [:]
+
+    /// NetEase romanization for `lines`, keyed by line id. Lines are matched by text rather
+    /// than timestamp, since LRCLIB and NetEase time (and split) their lyrics differently.
+    func romanization(for track: Track, lines: [LyricLine]) async -> [Int: String] {
+        let netEase: [RomanizedLine]
+        if let cached = cache[track.id] {
+            netEase = cached
+        } else {
+            do {
+                if let songID = try await songID(for: track) {
+                    netEase = try await romanizedLines(songID: songID)
+                } else {
+                    netEase = []
+                }
+            } catch {
+                logger.error("NetEase lookup failed: \(error.localizedDescription, privacy: .public)")
+                return [:]
+            }
+            cache[track.id] = netEase
+        }
+
+        var result: [Int: String] = [:]
+        for line in lines {
+            let key = Self.matchKey(line.text)
+            if !key.isEmpty, let romanized = Self.romanize(key: key, using: netEase) {
+                result[line.id] = romanized
+            }
+        }
+        return result
+    }
+
+    /// Finds `key` in NetEase's lines: as a whole line; as consecutive lines that together make
+    /// it up (NetEase often splits finer than LRCLIB); or inside a longer line, when each
+    /// character has exactly one romanized syllable, as in Chinese.
+    static func romanize(key: String, using lines: [RomanizedLine]) -> String? {
+        if let exact = lines.first(where: { $0.key == key }) {
+            return exact.romanized
+        }
+
+        for start in lines.indices where key.hasPrefix(lines[start].key) {
+            var joined = ""
+            var parts: [String] = []
+            for line in lines[start...] {
+                joined += line.key
+                parts.append(line.romanized)
+                if joined == key { return parts.joined(separator: " ") }
+                if !key.hasPrefix(joined) { break }
+            }
+        }
+
+        for line in lines {
+            guard let range = line.key.range(of: key) else { continue }
+            let syllables = line.romanized.split(separator: " ")
+            guard syllables.count == line.key.count else { continue }
+            let offset = line.key.distance(from: line.key.startIndex, to: range.lowerBound)
+            return syllables[offset ..< offset + key.count].joined(separator: " ")
+        }
+        return nil
+    }
+
+    // MARK: Requests
+
+    private func songID(for track: Track) async throws -> Int? {
+        // `cloudsearch/pc` gives stable, relevant results; `search/get` often returns unrelated chart songs.
+        var components = URLComponents(string: "https://music.163.com/api/cloudsearch/pc")!
+        components.queryItems = [
+            URLQueryItem(name: "s", value: "\(track.name) \(track.artists.first?.name ?? "")"),
+            URLQueryItem(name: "type", value: "1"),
+            URLQueryItem(name: "limit", value: "10")
+        ]
+        let response: SearchResponse = try await get(components.url!)
+        // Require a matching length so remixes and live versions are skipped, and prefer a
+        // matching title. A wrong pick is still caught later: its lines won't match the lyrics.
+        let candidates = (response.result?.songs ?? []).filter { abs($0.dt - track.durationMs) <= 3000 }
+        let title = Self.matchKey(track.name)
+        let titled = candidates.first { song in
+            let name = Self.matchKey(song.name)
+            return !name.isEmpty && (name.contains(title) || title.contains(name))
+        }
+        return (titled ?? candidates.first)?.id
+    }
+
+    private func romanizedLines(songID: Int) async throws -> [RomanizedLine] {
+        var components = URLComponents(string: "https://music.163.com/api/song/lyric")!
+        components.queryItems = [
+            URLQueryItem(name: "id", value: String(songID)),
+            URLQueryItem(name: "lv", value: "1"),
+            URLQueryItem(name: "rv", value: "-1")
+        ]
+        let response: LyricResponse = try await get(components.url!)
+        guard
+            let original = response.lrc?.lyric,
+            let romanized = response.romalrc?.lyric,
+            !romanized.isEmpty
+        else {
+            return []
+        }
+
+        // Romanized lines carry the same timestamps as NetEase's original lines.
+        var romanizedByTime: [Int: String] = [:]
+        for line in LRCParser.parse(romanized) {
+            romanizedByTime[Self.milliseconds(line.time)] = romanizedByTime[Self.milliseconds(line.time)] ?? line.text
+        }
+
+        return LRCParser.parse(original).compactMap { line in
+            let key = Self.matchKey(line.text)
+            guard !key.isEmpty, let romanized = romanizedByTime[Self.milliseconds(line.time)] else { return nil }
+            return RomanizedLine(key: key, romanized: romanized)
+        }
+    }
+
+    private func get<T: Decodable>(_ url: URL) async throws -> T {
+        var request = URLRequest(url: url)
+        // NetEase rejects requests without a browser-like user agent.
+        request.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X)", forHTTPHeaderField: "User-Agent")
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            throw URLError(.badServerResponse)
+        }
+        return try JSONDecoder().decode(T.self, from: data)
+    }
+
+    // MARK: Matching
+
+    private static func milliseconds(_ time: TimeInterval) -> Int {
+        Int((time * 1000).rounded())
+    }
+
+    /// Text key that survives differences between sources: case, spacing, punctuation, and
+    /// Traditional vs Simplified Chinese (NetEase usually stores Simplified).
+    static func matchKey(_ text: String) -> String {
+        let simplified = text.applyingTransform(StringTransform("Traditional-Simplified"), reverse: false) ?? text
+        return String(String.UnicodeScalarView(
+            simplified.lowercased().unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }
+        ))
+    }
+}
+
+private struct SearchResponse: Decodable {
+    struct Result: Decodable {
+        let songs: [Song]?
+    }
+
+    struct Song: Decodable {
+        let id: Int
+        let name: String
+        /// Length in milliseconds.
+        let dt: Int
+    }
+
+    let result: Result?
+}
+
+private struct LyricResponse: Decodable {
+    struct Lyric: Decodable {
+        let lyric: String?
+    }
+
+    let lrc: Lyric?
+    let romalrc: Lyric?
+}

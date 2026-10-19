@@ -9,6 +9,8 @@ struct LyricsScrollView: View {
     var translated: [Int: String] = [:]
     /// Called when a synced line is tapped; `nil` disables tapping.
     var onSelect: ((LyricLine) -> Void)?
+    /// Source attribution shown after the last line.
+    var footer: String?
 
     /// Keeps the sung line a little above center.
     private static let anchor = UnitPoint(x: 0.5, y: 0.38)
@@ -30,6 +32,13 @@ struct LyricsScrollView: View {
                             guard line.isSynced else { return }
                             onSelect?(line)
                         }
+                    }
+
+                    if let footer {
+                        Text(footer)
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(.white.opacity(0.5))
+                            .padding(.top, 24)
                     }
                 }
                 .padding(.horizontal, 24)
