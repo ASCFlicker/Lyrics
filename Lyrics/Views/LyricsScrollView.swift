@@ -12,19 +12,22 @@ struct LyricsScrollView: View {
     /// Source attribution shown after the last line.
     var footer: String?
 
+    @Environment(\.isLargeLayout) private var isLarge
+
     /// Keeps the sung line a little above center.
     private static let anchor = UnitPoint(x: 0.5, y: 0.38)
 
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 24) {
+                LazyVStack(alignment: .leading, spacing: isLarge ? 32 : 24) {
                     ForEach(Array(lines.enumerated()), id: \.element.id) { index, line in
                         LyricLineView(
                             text: line.text,
                             romanized: romanized[line.id],
                             translated: translated[line.id],
-                            offset: index - currentIndex
+                            offset: index - currentIndex,
+                            isLarge: isLarge
                         )
                         .id(line.id)
                         .contentShape(.rect)
@@ -41,7 +44,7 @@ struct LyricsScrollView: View {
                             .padding(.top, 24)
                     }
                 }
-                .padding(.horizontal, 24)
+                .padding(.horizontal, isLarge ? 32 : 24)
                 .padding(.vertical, 160)
             }
             .scrollIndicators(.hidden)
@@ -84,19 +87,21 @@ private struct LyricLineView: View {
     let translated: String?
     /// 0 for the line being sung, negative for sung lines, positive for upcoming ones.
     let offset: Int
+    /// Bigger type for full-screen iPad.
+    let isLarge: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(text)
-                .font(.title.weight(.bold))
+                .font(isLarge ? .largeTitle.weight(.bold) : .title.weight(.bold))
             if let romanized {
                 Text(romanized)
-                    .font(.title3.weight(.semibold))
+                    .font(isLarge ? .title2.weight(.semibold) : .title3.weight(.semibold))
                     .opacity(0.75)
             }
             if let translated {
                 Text(translated)
-                    .font(.title3)
+                    .font(isLarge ? .title2 : .title3)
                     .opacity(0.65)
             }
         }

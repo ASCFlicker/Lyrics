@@ -10,6 +10,7 @@ struct NowPlayingView: View {
     @AppStorage("showRomanization") private var showRomanization = true
     @AppStorage("showTranslation") private var showTranslation = false
     @State private var showsPlayer = false
+    @Environment(\.isLargeLayout) private var isLarge
     @Namespace private var artworkTransition
 
     var body: some View {
@@ -56,43 +57,65 @@ struct NowPlayingView: View {
 
     private var portrait: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 14) {
-                artworkButton(cornerRadius: 10)
-                    .frame(width: 56, height: 56)
-                trackInfo(titleFont: .headline, artistFont: .subheadline, titleLines: 1)
+            HStack(spacing: isLarge ? 18 : 14) {
+                artworkButton(cornerRadius: isLarge ? 12 : 10)
+                    .frame(width: isLarge ? 76 : 56, height: isLarge ? 76 : 56)
+                trackInfo(
+                    titleFont: isLarge ? .title2.bold() : .headline,
+                    artistFont: isLarge ? .title3 : .subheadline,
+                    titleLines: 1
+                )
                 Spacer(minLength: 8)
                 headerButtons
             }
-            .padding(.horizontal, 20)
+            .padding(.horizontal, isLarge ? 28 : 20)
             .padding(.top, 8)
 
+            // On iPad, keep lines a readable length and the controls from spanning the screen.
             lyrics
+                .frame(maxWidth: isLarge ? 760 : .infinity)
 
             PlaybackPanel(coordinator: coordinator, auth: auth)
+                .frame(maxWidth: isLarge ? 600 : .infinity)
                 .padding(.horizontal, 24)
             .padding(.bottom, 8)
         }
     }
 
     private func landscape(in size: CGSize) -> some View {
-        HStack(spacing: 32) {
-            VStack(alignment: .leading, spacing: 14) {
+        let artworkSide = min(size.height * 0.36, size.width * 0.28)
+        return HStack(spacing: 32) {
+            // On iPad the artwork is centered over the controls, and the title and progress
+            // bar take its width, so the column reads as one block. iPhone's artwork is too
+            // small for that and stays leading.
+            VStack(alignment: isLarge ? .center : .leading, spacing: 14) {
                 artworkButton(cornerRadius: 16)
-                    .frame(width: min(size.height * 0.36, size.width * 0.28))
-                trackInfo(titleFont: .title3.bold(), artistFont: .body, titleLines: 2)
+                    .frame(width: artworkSide)
+                trackInfo(
+                    titleFont: isLarge ? .title.bold() : .title3.bold(),
+                    artistFont: isLarge ? .title3 : .body,
+                    titleLines: 2
+                )
+                .frame(maxWidth: isLarge ? artworkSide : .infinity, alignment: .leading)
                 PlaybackPanel(coordinator: coordinator, auth: auth)
+                    .frame(maxWidth: isLarge ? artworkSide : .infinity)
             }
-            .frame(width: size.width * 0.34, alignment: .leading)
+            .frame(width: size.width * 0.34, alignment: isLarge ? .center : .leading)
             .frame(maxHeight: .infinity)
 
-            lyrics
+            // Buttons sit in the layout rather than floating over it, so they stay clear of
+            // the iPad status bar.
+            VStack(spacing: 0) {
+                HStack {
+                    Spacer()
+                    headerButtons
+                }
+                .padding(.top, isLarge ? 24 : 12)
+
+                lyrics
+            }
         }
         .padding(.horizontal, 24)
-        .overlay(alignment: .topTrailing) {
-            headerButtons
-                .padding(.top, 12)
-                .padding(.trailing, 8)
-        }
     }
 
     // MARK: Pieces

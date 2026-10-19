@@ -14,6 +14,7 @@ struct PlayerView: View {
     @Binding var showTranslation: Bool
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.isLargeLayout) private var isLarge
 
     var body: some View {
         GeometryReader { geo in
@@ -29,42 +30,73 @@ struct PlayerView: View {
     // MARK: Layouts
 
     private func portrait(in size: CGSize) -> some View {
-        VStack(spacing: 0) {
+        // Everything below the header lines up with the artwork. On iPhone that's the full
+        // width anyway; on iPad it keeps the lyric and controls from running edge to edge.
+        let column = min(size.width - 48, size.height * 0.42)
+        return VStack(spacing: 0) {
             header(showsTrack: false)
 
             Spacer(minLength: 12)
 
             ArtworkView(image: artwork, cornerRadius: 14)
-                .frame(width: min(size.width - 48, size.height * 0.42))
+                .frame(width: column)
 
             Spacer(minLength: 12)
 
             currentLyric
-                .frame(height: max(120, size.height * 0.22), alignment: .top)
+                .frame(width: column, height: max(120, size.height * 0.22), alignment: .top)
 
             trackInfo
+                .frame(width: column)
                 .padding(.bottom, 12)
 
             PlaybackPanel(coordinator: coordinator, auth: auth)
+                .frame(width: column)
         }
         .padding(.horizontal, 24)
         .padding(.bottom, 8)
     }
 
+    @ViewBuilder
     private func landscape(in size: CGSize) -> some View {
-        HStack(spacing: 32) {
-            ArtworkView(image: artwork, cornerRadius: 14)
-                .frame(width: min(size.height - 24, size.width * 0.4))
+        if isLarge {
+            // iPad: header across the top, then the artwork and a details column of the same
+            // height, centered together so neither side floats on the large screen.
+            let side = min(size.height - 140, size.width * 0.4)
+            VStack(spacing: 0) {
+                header(showsTrack: false)
 
-            // Landscape is short, so the title moves into the header to leave room for lyrics.
-            VStack(alignment: .leading, spacing: 12) {
-                header(showsTrack: true)
-                currentLyric
-                PlaybackPanel(coordinator: coordinator, auth: auth)
+                HStack(spacing: 48) {
+                    ArtworkView(image: artwork, cornerRadius: 14)
+                        .frame(width: side)
+
+                    VStack(alignment: .leading, spacing: 12) {
+                        currentLyric
+                        trackInfo
+                        PlaybackPanel(coordinator: coordinator, auth: auth)
+                    }
+                    .frame(width: min(560, size.width - side - 96), height: side)
+                }
+                .frame(maxHeight: .infinity)
             }
+            .padding(.horizontal, 24)
+            .padding(.vertical, 12)
+        } else {
+            HStack(spacing: 32) {
+                ArtworkView(image: artwork, cornerRadius: 14)
+                    .frame(width: min(size.height - 24, size.width * 0.4))
+
+                // Phone landscape is short, so the title moves into the header to leave room
+                // for lyrics.
+                VStack(alignment: .leading, spacing: 12) {
+                    header(showsTrack: true)
+                    currentLyric
+                    PlaybackPanel(coordinator: coordinator, auth: auth)
+                }
+            }
+            .padding(.horizontal, 24)
+            .padding(.vertical, 12)
         }
-        .padding(.horizontal, 24)
-        .padding(.vertical, 12)
     }
 
     // MARK: Pieces
@@ -158,17 +190,17 @@ struct PlayerView: View {
     private func lyricBlock(_ line: LyricLine, isCurrent: Bool) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(line.text)
-                .font(isCurrent ? .title2.bold() : .headline)
+                .font(isCurrent ? (isLarge ? .largeTitle.bold() : .title2.bold()) : (isLarge ? .title2.bold() : .headline))
                 .lineLimit(isCurrent ? 3 : 2)
             if let romanized = romanized[line.id] {
                 Text(romanized)
-                    .font(isCurrent ? .body.weight(.semibold) : .subheadline)
+                    .font(isCurrent ? (isLarge ? .title2.weight(.semibold) : .body.weight(.semibold)) : (isLarge ? .title3 : .subheadline))
                     .opacity(0.75)
                     .lineLimit(2)
             }
             if let translated = translated[line.id] {
                 Text(translated)
-                    .font(isCurrent ? .body : .subheadline)
+                    .font(isCurrent ? (isLarge ? .title2 : .body) : (isLarge ? .title3 : .subheadline))
                     .opacity(0.65)
                     .lineLimit(2)
             }
@@ -187,11 +219,11 @@ struct PlayerView: View {
     private var trackInfo: some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(coordinator.track?.name ?? "Nothing playing")
-                .font(.title2.bold())
+                .font(isLarge ? .title.bold() : .title2.bold())
                 .lineLimit(1)
             if let artists = coordinator.track?.artistNames {
                 Text(artists)
-                    .font(.body)
+                    .font(isLarge ? .title3 : .body)
                     .foregroundStyle(.white.opacity(0.65))
                     .lineLimit(1)
             }
