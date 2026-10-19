@@ -11,7 +11,7 @@ actor NetEaseLyricsService {
 
     private let logger = Logger(subsystem: "lyrics.app", category: "NetEase")
     /// A NetEase lyric line: its `matchKey` and romanization, in song order.
-    struct RomanizedLine: Equatable {
+    struct RomanizedLine: Equatable, Codable {
         let key: String
         let romanized: String
     }
@@ -25,6 +25,9 @@ actor NetEaseLyricsService {
         let netEase: [RomanizedLine]
         if let cached = cache[track.id] {
             netEase = cached
+        } else if let saved = await LyricsCache.shared.netEase(for: track.id) {
+            netEase = saved
+            cache[track.id] = saved
         } else {
             do {
                 if let songID = try await songID(for: track) {
@@ -33,10 +36,12 @@ actor NetEaseLyricsService {
                     netEase = []
                 }
             } catch {
+                // Not saved, so the next play asks again.
                 logger.error("NetEase lookup failed: \(error.localizedDescription, privacy: .public)")
                 return [:]
             }
             cache[track.id] = netEase
+            await LyricsCache.shared.setNetEase(netEase, for: track.id)
         }
 
         var result: [Int: String] = [:]

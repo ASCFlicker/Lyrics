@@ -10,13 +10,23 @@ actor LyricsService {
         if let cached = cache[key] {
             return cached
         }
+        if let saved = await LyricsCache.shared.lines(for: track.id) {
+            cache[key] = saved
+            return saved
+        }
 
+        let fetched = try await fetch(track: track)
+        cache[key] = fetched
+        await LyricsCache.shared.setLines(fetched, for: track.id)
+        return fetched
+    }
+
+    private func fetch(track: Track) async throws -> [LyricLine] {
         // /api/get is often overloaded (503) while /api/search still answers,
         // so a failed exact lookup falls through to search.
         var lastError: Error?
         do {
             if let synced = try await fetchExact(track: track) {
-                cache[key] = synced
                 return synced
             }
         } catch {
@@ -25,7 +35,6 @@ actor LyricsService {
 
         do {
             if let searched = try await search(track: track) {
-                cache[key] = searched
                 return searched
             }
         } catch {

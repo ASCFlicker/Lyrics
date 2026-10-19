@@ -1,12 +1,19 @@
 import SwiftUI
 
-/// The **Aa** menu: romanization and translation toggles, each labelled with its source.
-/// Empty when there's nothing to offer (a Latin-script song in the device language).
+/// The **Aa** menu: romanization and translation toggles, each labelled with its source, and
+/// the translation model when there's a choice. Empty when there's nothing to offer (a
+/// Latin-script song in the device language).
 struct LyricsOptionsMenu: View {
     @ObservedObject var coordinator: PlaybackCoordinator
-    let translationAvailability: LyricsTranslation.Availability
+    /// Translation models for this song's language; `nil` when it needs no translation.
+    let translationModels: [LyricsTranslation.Model]?
     @Binding var showRomanization: Bool
     @Binding var showTranslation: Bool
+    @Binding var translationModel: LyricsTranslation.Model
+
+    private var translationAvailability: LyricsTranslation.Availability {
+        LyricsTranslation.availability(of: translationModels)
+    }
 
     var body: some View {
         if !coordinator.romanizedLines.isEmpty || translationAvailability != .notNeeded {
@@ -22,6 +29,9 @@ struct LyricsOptionsMenu: View {
                     Toggle(isOn: $showTranslation) {
                         Label("Translation", systemImage: "translate")
                         Text(LyricsTranslation.targetLanguageName.map { "On device, into \($0)" } ?? "On device")
+                    }
+                    if let models = translationModels, models.count > 1 {
+                        modelMenu(models)
                     }
                 case .unavailable:
                     // Shown disabled so it's clear translation exists but can't run here.
@@ -42,6 +52,22 @@ struct LyricsOptionsMenu: View {
             .buttonBorderShape(.circle)
             .controlSize(.large)
             .accessibilityLabel("Lyrics options")
+        }
+    }
+
+    /// Toggles rather than a picker, since menu toggles show each model's description.
+    private func modelMenu(_ models: [LyricsTranslation.Model]) -> some View {
+        let active = models.contains(translationModel) ? translationModel : models[0]
+        return Menu {
+            ForEach(models) { model in
+                Toggle(isOn: Binding(get: { model == active }, set: { if $0 { translationModel = model } })) {
+                    Text(model.title)
+                    Text(model.detail)
+                }
+            }
+        } label: {
+            Label("Translation Model", systemImage: "sparkles")
+            Text(active.title)
         }
     }
 

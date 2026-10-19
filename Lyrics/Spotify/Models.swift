@@ -80,3 +80,27 @@ struct SpotifyDevice: Decodable, Equatable {
         case isPrivateSession = "is_private_session"
     }
 }
+
+struct QueueResponse: Decodable {
+    let queue: [Track]
+
+    enum CodingKeys: String, CodingKey {
+        case queue
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        // Podcast episodes have no artists or album; skip them rather than fail the whole queue.
+        let items = try container.decodeIfPresent([Lenient<Track>].self, forKey: .queue) ?? []
+        queue = items.compactMap(\.value)
+    }
+}
+
+/// Decodes to `nil` instead of throwing, so one odd item doesn't sink an array.
+struct Lenient<Value: Decodable>: Decodable {
+    let value: Value?
+
+    init(from decoder: Decoder) throws {
+        value = try? Value(from: decoder)
+    }
+}

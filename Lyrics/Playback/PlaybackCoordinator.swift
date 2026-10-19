@@ -37,12 +37,16 @@ final class PlaybackCoordinator: ObservableObject {
     private var cancellables = Set<AnyCancellable>()
     private var tickTask: Task<Void, Never>?
     private var loadedTrackID: String?
+    /// Gets the next song in the queue ready while this one plays.
+    private var upNextTask: Task<Void, Never>?
 
     private init() {
         player.$track
             .removeDuplicates { $0?.id == $1?.id }
             .sink { [weak self] track in
+                self?.upNextTask?.cancel()
                 Task { await self?.handleTrackChange(track) }
+                self?.upNextTask = Task { await self?.prepareUpNext(after: track) }
             }
             .store(in: &cancellables)
 
@@ -87,6 +91,7 @@ final class PlaybackCoordinator: ObservableObject {
     func stop() {
         tickTask?.cancel()
         tickTask = nil
+        upNextTask?.cancel()
         player.stop()
     }
 
@@ -181,6 +186,33 @@ final class PlaybackCoordinator: ObservableObject {
         }
         romanizationSource = .netEase(allLines: merged.count == matched.count)
         romanizedLines = merged
+    }
+
+    /// Fetches the next queued song's lyrics and romanization, then translates it if translation
+    /// is on, so it's all saved and shows the moment that song starts.
+    private func prepareUpNext(after track: Track?) async {
+        guard let track else { return }
+        // Let this song's own lyrics and translation go first.
+        try? await Task.sleep(for: .seconds(20))
+        guard
+            !Task.isCancelled,
+            let next = try? await SpotifyAPI.shared.queue().first,
+            next.id != track.id,
+            let lines = try? await LyricsService.shared.lyrics(for: next),
+            !lines.isEmpty,
+            !Task.isCancelled
+        else {
+            return
+        }
+
+        let language = Romanizer.language(of: lines)
+        // Like the playing song, Latin-script titles aren't sent to NetEase.
+        if !Romanizer.romanize(lines, language: language).isEmpty {
+            _ = await NetEaseLyricsService.shared.romanization(for: next, lines: lines)
+        }
+        guard !Task.isCancelled, UserDefaults.standard.bool(forKey: "showTranslation") else { return }
+        let preferred = UserDefaults.standard.string(forKey: "translationModel").flatMap(LyricsTranslation.Model.init) ?? .fast
+        await LyricsTranslation.prepare(lines: lines, trackID: next.id, language: language, preferred: preferred)
     }
 
     private func tick() {

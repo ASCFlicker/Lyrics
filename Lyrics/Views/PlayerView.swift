@@ -9,9 +9,12 @@ struct PlayerView: View {
     let artwork: UIImage?
     let romanized: [Int: String]
     let translated: [Int: String]
-    let translationAvailability: LyricsTranslation.Availability
+    /// Lines whose translation is still coming.
+    let translating: Set<Int>
+    let translationModels: [LyricsTranslation.Model]?
     @Binding var showRomanization: Bool
     @Binding var showTranslation: Bool
+    @Binding var translationModel: LyricsTranslation.Model
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.isLargeLayout) private var isLarge
@@ -133,9 +136,10 @@ struct PlayerView: View {
 
             LyricsOptionsMenu(
                 coordinator: coordinator,
-                translationAvailability: translationAvailability,
+                translationModels: translationModels,
                 showRomanization: $showRomanization,
-                showTranslation: $showTranslation
+                showTranslation: $showTranslation,
+                translationModel: $translationModel
             )
         }
         .overlay {
@@ -198,13 +202,20 @@ struct PlayerView: View {
                     .opacity(0.75)
                     .lineLimit(2)
             }
+            let translationFont: Font = isCurrent ? (isLarge ? .title2 : .body) : (isLarge ? .title3 : .subheadline)
             if let translated = translated[line.id] {
                 Text(translated)
-                    .font(isCurrent ? (isLarge ? .title2 : .body) : (isLarge ? .title3 : .subheadline))
+                    .font(translationFont)
                     .opacity(0.65)
                     .lineLimit(2)
+                    .transition(.opacity.combined(with: .blurReplace))
+            } else if translating.contains(line.id) {
+                TranslationShimmer(font: translationFont, seed: line.id)
+                    .opacity(isCurrent ? 0.9 : 0.5)
+                    .transition(.opacity)
             }
         }
+        .animation(.easeOut(duration: 0.35), value: translated[line.id])
         .foregroundStyle(.white.opacity(isCurrent ? 1 : 0.45))
         .frame(maxWidth: .infinity, alignment: .leading)
     }
