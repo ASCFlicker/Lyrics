@@ -1,0 +1,82 @@
+import Foundation
+
+struct CurrentlyPlaying: Decodable, Equatable {
+    let isPlaying: Bool
+    let progressMs: Int?
+    let item: Track?
+    let timestamp: Int64?
+
+    enum CodingKeys: String, CodingKey {
+        case isPlaying = "is_playing"
+        case progressMs = "progress_ms"
+        case item
+        case timestamp
+    }
+}
+
+struct Track: Decodable, Equatable, Identifiable {
+    let id: String
+    let name: String
+    let durationMs: Int
+    let artists: [Artist]
+    let album: Album
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, artists, album
+        case durationMs = "duration_ms"
+    }
+
+    var artistNames: String {
+        artists.map(\.name).joined(separator: ", ")
+    }
+
+    var durationSeconds: Int {
+        Int((Double(durationMs) / 1000.0).rounded())
+    }
+
+    var artworkURL: URL? {
+        album.images.sorted { $0.width ?? 0 > $1.width ?? 0 }.first?.url.flatMap(URL.init(string:))
+    }
+}
+
+struct Artist: Decodable, Equatable {
+    let name: String
+}
+
+struct Album: Decodable, Equatable {
+    let name: String
+    let images: [SpotifyImage]
+}
+
+struct SpotifyImage: Decodable, Equatable {
+    let url: String?
+    let width: Int?
+    let height: Int?
+}
+
+struct SpotifyUser: Decodable, Equatable {
+    let id: String
+    let displayName: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case displayName = "display_name"
+    }
+}
+
+struct DevicesResponse: Decodable {
+    let devices: [SpotifyDevice]
+}
+
+struct SpotifyDevice: Decodable, Equatable {
+    let name: String
+    let type: String
+    let isActive: Bool
+    let isPrivateSession: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case name, type
+        case isActive = "is_active"
+        case isPrivateSession = "is_private_session"
+    }
+}
