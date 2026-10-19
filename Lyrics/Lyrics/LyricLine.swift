@@ -1,6 +1,6 @@
 import Foundation
 
-struct LyricLine: Identifiable, Equatable, Hashable {
+struct LyricLine: Identifiable, Equatable, Hashable, Codable {
     let id: Int
     let time: TimeInterval
     let text: String

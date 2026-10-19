@@ -7,6 +7,8 @@ struct LyricsScrollView: View {
     var romanized: [Int: String] = [:]
     /// Translated text by line id, shown under each line.
     var translated: [Int: String] = [:]
+    /// Lines whose translation is still coming, which show a shimmer instead.
+    var translating: Set<Int> = []
     /// Called when a synced line is tapped; `nil` disables tapping.
     var onSelect: ((LyricLine) -> Void)?
     /// Source attribution shown after the last line.
@@ -26,6 +28,8 @@ struct LyricsScrollView: View {
                             text: line.text,
                             romanized: romanized[line.id],
                             translated: translated[line.id],
+                            isTranslating: translating.contains(line.id),
+                            seed: line.id,
                             offset: index - currentIndex,
                             isLarge: isLarge
                         )
@@ -85,6 +89,9 @@ private struct LyricLineView: View {
     let text: String
     let romanized: String?
     let translated: String?
+    let isTranslating: Bool
+    /// Varies the shimmer's length between lines.
+    let seed: Int
     /// 0 for the line being sung, negative for sung lines, positive for upcoming ones.
     let offset: Int
     /// Bigger type for full-screen iPad.
@@ -103,8 +110,14 @@ private struct LyricLineView: View {
                 Text(translated)
                     .font(isLarge ? .title2 : .title3)
                     .opacity(0.65)
+                    .transition(.opacity.combined(with: .blurReplace))
+            } else if isTranslating {
+                TranslationShimmer(font: isLarge ? .title2 : .title3, seed: seed)
+                    .opacity(offset == 0 ? 0.9 : 0.55)
+                    .transition(.opacity)
             }
         }
+        .animation(.easeOut(duration: 0.35), value: translated)
         .foregroundStyle(.white.opacity(opacity))
         .blur(radius: blur)
         .scaleEffect(offset == 0 ? 1 : 0.94, anchor: .leading)

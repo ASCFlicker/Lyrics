@@ -30,6 +30,8 @@
 		A10000000000000000000019 /* PlaybackViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000001B /* PlaybackViews.swift */; };
 		A1000000000000000000001A /* LyricsOptionsMenu.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000001C /* LyricsOptionsMenu.swift */; };
 		A1000000000000000000001B /* PlayerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000001D /* PlayerView.swift */; };
+		A1000000000000000000001C /* LyricsCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000001E /* LyricsCache.swift */; };
+		A1000000000000000000001D /* TranslationShimmer.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000001F /* TranslationShimmer.swift */; };
 		A10000000000000000000013 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000013 /* Assets.xcassets */; };
 		A10000000000000000000014 /* Config.plist in Resources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000014 /* Config.plist */; };
 		A20000000000000000000001 /* LyricsWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000000000000000000001 /* LyricsWidget.swift */; };
@@ -84,6 +86,8 @@
 		B1000000000000000000001B /* PlaybackViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackViews.swift; sourceTree = "<group>"; };
 		B1000000000000000000001C /* LyricsOptionsMenu.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LyricsOptionsMenu.swift; sourceTree = "<group>"; };
 		B1000000000000000000001D /* PlayerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerView.swift; sourceTree = "<group>"; };
+		B1000000000000000000001E /* LyricsCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LyricsCache.swift; sourceTree = "<group>"; };
+		B1000000000000000000001F /* TranslationShimmer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TranslationShimmer.swift; sourceTree = "<group>"; };
 		B10000000000000000000013 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		B10000000000000000000014 /* Config.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Config.plist; sourceTree = "<group>"; };
 		B10000000000000000000015 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
@@ -181,6 +185,7 @@
 				B1000000000000000000000B /* LRCParser.swift */,
 				B10000000000000000000018 /* Romanizer.swift */,
 				B1000000000000000000001A /* NetEaseLyricsService.swift */,
+				B1000000000000000000001E /* LyricsCache.swift */,
 				B1000000000000000000000C /* LyricsService.swift */,
 			);
 			path = Lyrics;
@@ -206,6 +211,7 @@
 				B1000000000000000000001B /* PlaybackViews.swift */,
 				B1000000000000000000001C /* LyricsOptionsMenu.swift */,
 				B1000000000000000000001D /* PlayerView.swift */,
+				B1000000000000000000001F /* TranslationShimmer.swift */,
 			);
 			path = Views;
 			sourceTree = "<group>";
@@ -352,6 +358,8 @@
 				A10000000000000000000019 /* PlaybackViews.swift in Sources */,
 				A1000000000000000000001A /* LyricsOptionsMenu.swift in Sources */,
 				A1000000000000000000001B /* PlayerView.swift in Sources */,
+				A1000000000000000000001C /* LyricsCache.swift in Sources */,
+				A1000000000000000000001D /* TranslationShimmer.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

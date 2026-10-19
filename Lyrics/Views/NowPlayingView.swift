@@ -6,9 +6,11 @@ struct NowPlayingView: View {
 
     @State private var artwork: UIImage?
     @State private var translated = TranslatedLyrics()
-    @State private var translationAvailability = LyricsTranslation.Availability.notNeeded
+    /// Models that can translate this song; `nil` when it needs no translation.
+    @State private var translationModels: [LyricsTranslation.Model]?
     @AppStorage("showRomanization") private var showRomanization = true
     @AppStorage("showTranslation") private var showTranslation = false
+    @AppStorage("translationModel") private var translationModel = LyricsTranslation.Model.fast
     @State private var showsPlayer = false
     @Environment(\.isLargeLayout) private var isLarge
     @Namespace private var artworkTransition
@@ -26,13 +28,14 @@ struct NowPlayingView: View {
             await loadArtwork(from: coordinator.track?.artworkURL)
         }
         .task(id: coordinator.lyricsLanguage) {
-            translationAvailability = await LyricsTranslation.availability(from: coordinator.lyricsLanguage)
+            translationModels = await LyricsTranslation.models(from: coordinator.lyricsLanguage)
         }
         .modifier(LyricsTranslationModifier(
             lines: coordinator.lines,
             trackID: coordinator.track?.id,
             language: coordinator.lyricsLanguage,
-            isEnabled: showTranslation && translationAvailability == .available,
+            model: showTranslation ? activeTranslationModel : nil,
+            currentIndex: coordinator.currentIndex,
             translated: $translated
         ))
         .fullScreenCover(isPresented: $showsPlayer) {
@@ -42,9 +45,11 @@ struct NowPlayingView: View {
                 artwork: artwork,
                 romanized: shownRomanization,
                 translated: shownTranslation,
-                translationAvailability: translationAvailability,
+                translating: showsTranslation ? translated.pending : [],
+                translationModels: translationModels,
                 showRomanization: $showRomanization,
-                showTranslation: $showTranslation
+                showTranslation: $showTranslation,
+                translationModel: $translationModel
             )
             .navigationTransition(.zoom(sourceID: "artwork", in: artworkTransition))
         }
@@ -168,6 +173,7 @@ struct NowPlayingView: View {
                 currentIndex: coordinator.currentIndex,
                 romanized: shownRomanization,
                 translated: shownTranslation,
+                translating: showsTranslation ? translated.pending : [],
                 onSelect: auth.canControlPlayback ? { line in
                     // Round up so the tapped line, not the one before it, becomes current.
                     coordinator.seek(to: Int((line.time * 1000).rounded(.up)) + 1)
@@ -205,7 +211,7 @@ struct NowPlayingView: View {
             parts.append(coordinator.romanizationSource == .onDevice ? "Romanized on device" : "Romanization from NetEase")
         }
         if showsTranslation && !translated.lines.isEmpty {
-            parts.append("Translated on device")
+            parts.append(activeTranslationModel == .appleIntelligence ? "Translated on device with Apple Intelligence" : "Translated on device")
         }
         return parts.joined(separator: " · ")
     }
@@ -213,8 +219,14 @@ struct NowPlayingView: View {
     /// Translation is on, available, and the results belong to the current track.
     private var showsTranslation: Bool {
         showTranslation
-            && translationAvailability == .available
+            && activeTranslationModel != nil
             && translated.trackID == coordinator.track?.id
+    }
+
+    /// The chosen model, or the one that works when this song's language only has one.
+    private var activeTranslationModel: LyricsTranslation.Model? {
+        guard let models = translationModels, !models.isEmpty else { return nil }
+        return models.contains(translationModel) ? translationModel : models[0]
     }
 
     private var headerButtons: some View {
@@ -222,9 +234,10 @@ struct NowPlayingView: View {
             HStack(spacing: 10) {
                 LyricsOptionsMenu(
                     coordinator: coordinator,
-                    translationAvailability: translationAvailability,
+                    translationModels: translationModels,
                     showRomanization: $showRomanization,
-                    showTranslation: $showTranslation
+                    showTranslation: $showTranslation,
+                    translationModel: $translationModel
                 )
                 accountMenu
             }

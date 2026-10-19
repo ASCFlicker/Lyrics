@@ -4,7 +4,8 @@ iOS companion app that signs into Spotify, reads the currently playing track, an
 
 - **Playback control:** play/pause, previous/next, drag or tap the progress bar to seek, and tap a lyric line to jump to it.
 - **Romanization:** from [NetEase Cloud Music](https://music.163.com) when it has the song, which gives Cantonese readings for Cantonese songs. Otherwise it's generated on device: pinyin (Mandarin), romaji (Japanese), Revised Romanization (Korean), BGN (Russian/Ukrainian), and ASCII transliteration for other scripts. Toggle it from the **Aa** menu, which shows the source in use.
-- **Translation:** on-device translation into your iPhone's language with Apple's Translation framework, toggled from the same menu. iOS may ask once to download the language pair. The Simulator can't translate, so there the option shows "Not available on this device"; test it on an iPhone.
+- **Translation:** on-device translation into your iPhone's language with Apple's Translation framework, toggled from the same menu. Lines translate starting from the one being sung and appear one by one, with an Apple Intelligence-style shimmer under each line still on its way. Repeated lines (choruses) are translated once. Under **Translation Model**, choose **Fast** (the default: the traditional models, quick but more literal) or **Apple Intelligence** (more natural, noticeably slower; only on devices with Apple Intelligence on). The fast model may ask once to download the language pair. The Simulator can't translate, so there the option shows "Not available on this device"; test it on an iPhone.
+- **Saved songs:** lyrics, romanization, and translations are saved on the device, so a song you've played before shows everything instantly. While a song plays, the next one in your Spotify queue is prepared the same way. Saved songs live in the app's cache, which iOS may clear when storage runs low.
 - **Sources:** the end of the lyrics lists where the lyrics, romanization, and translation came from.
 - **Player:** tap the album art for a Spotify-style player with large artwork, the line being sung (with its romanization and translation underneath), and the playback controls. Tap the lyric, the chevron, or swipe down to go back to the full lyrics.
 - **Lock Screen widget:** add **Lyrics** from the Lock Screen widget gallery (circular, rectangular, or inline) to open the app with one tap.
@@ -50,10 +51,11 @@ Spotify does not expose lyrics through its public API, so synced lines are loade
 | `SpotifyAuthService` | Authorization Code + PKCE via `ASWebAuthenticationSession`; tokens in Keychain |
 | `SpotifyPlayerService` | Polls `/v1/me/player/currently-playing` about once per second |
 | `LyricsService` | Fetches synced LRC from LRCLIB (`/api/get`, falling back to `/api/search`, which stays up when `/api/get` is overloaded) |
-| `PlaybackCoordinator` | Maps interpolated progress → current lyric line; retries lyrics on server errors; forwards playback commands |
+| `PlaybackCoordinator` | Maps interpolated progress → current lyric line; retries lyrics on server errors; forwards playback commands; prepares the next song in `/v1/me/player/queue` |
 | `Romanizer` | Detects the lyrics language and romanizes non-Latin lines on device |
 | `NetEaseLyricsService` | Finds the song on NetEase and matches its romanized lines to the LRCLIB lyrics by text |
-| `LyricsTranslationModifier` | Translates lines with Apple's Translation framework |
+| `LyricsTranslationModifier` | Translates lines with Apple's Translation framework, streaming them in from the current line |
+| `LyricsCache` | Saves each song's lyrics, NetEase romanization, and translations (keeps the 500 most recently played) |
 | `NowPlayingView` | Portrait and landscape layouts over `ArtworkBackdrop` (Liquid Glass controls, iOS 26) |
 | `PlayerView` | Full-screen player that zooms out of the album art |
 | `LyricsWidget` (extension) | Lock Screen launcher widget |
@@ -70,6 +72,6 @@ The app only changes playback when you tap a control.
 
 Third parties that receive data:
 
-- **LRCLIB** gets the title, artist, album, and length of every song you play, to find its lyrics.
-- **NetEase Cloud Music** gets the title and first artist of songs whose lyrics aren't in Latin script, to find romanization. English songs are never sent. NetEase's endpoints are public but undocumented, so this can stop working, and the app then falls back to on-device romanization.
-- Translation runs entirely on device.
+- **LRCLIB** gets the title, artist, album, and length of every song you play, and of the next song in your queue, to find their lyrics.
+- **NetEase Cloud Music** gets the title and first artist of songs (playing or next in the queue) whose lyrics aren't in Latin script, to find romanization. English songs are never sent. NetEase's endpoints are public but undocumented, so this can stop working, and the app then falls back to on-device romanization.
+- Translation runs entirely on device, with either model.

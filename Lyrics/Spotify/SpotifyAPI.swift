@@ -16,6 +16,12 @@ actor SpotifyAPI {
         return response?.devices ?? []
     }
 
+    /// Songs coming up next, in order.
+    func queue() async throws -> [Track] {
+        let response: QueueResponse? = try await get("me/player/queue")
+        return response?.queue ?? []
+    }
+
     // MARK: Playback control (needs Premium and user-modify-playback-state)
 
     func play() async throws {
