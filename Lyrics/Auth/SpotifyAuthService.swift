@@ -33,6 +33,12 @@ final class SpotifyAuthService: NSObject, ObservableObject {
         super.init()
         isAuthenticated = KeychainStore.string(forKey: Keys.accessToken) != nil
         canControlPlayback = Self.grantsPlaybackControl(KeychainStore.string(forKey: Keys.scope))
+        #if DEBUG
+        if DemoSong.isActive {
+            // The demo's controls act on its local clock, so no Spotify scope is needed.
+            canControlPlayback = true
+        }
+        #endif
     }
 
     func login() {

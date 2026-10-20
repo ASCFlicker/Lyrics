@@ -56,6 +56,10 @@ struct LyricsScrollView: View {
             .onAppear { scroll(proxy, animated: false) }
             .onChange(of: currentIndex) { scroll(proxy, animated: true) }
             .onChange(of: lines) { scroll(proxy, animated: false) }
+            // A resize (rotation, or the iPad artwork growing) moves where the anchor falls.
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { _ in
+                scroll(proxy, animated: false)
+            }
         }
     }
 

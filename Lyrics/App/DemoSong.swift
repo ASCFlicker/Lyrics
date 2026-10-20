@@ -1,0 +1,63 @@
+#if DEBUG
+import Foundation
+
+/// A made-up song for trying the app without Spotify. Launch a Debug build with `-DemoSong`
+/// (ticked under Edit Scheme → Run → Arguments). Playback runs on a local clock and the lyrics
+/// are built in, so nothing goes to Spotify, LRCLIB, or NetEase, which keeps repeated test
+/// launches from tripping Spotify's rate limit. Signing in isn't needed.
+enum DemoSong {
+    static let isActive = ProcessInfo.processInfo.arguments.contains("-DemoSong")
+
+    static let track = Track(
+        id: "DemoSong0000000000000",
+        name: "Demo Song",
+        durationMs: lines.count * lineSpacingMs + 8_000,
+        artists: [Artist(name: "Lyrics Demo")],
+        album: Album(name: "Demo", images: [])
+    )
+
+    /// One line every few seconds, with a mix of short and long lines to show wrapping.
+    static let lines: [LyricLine] = text.enumerated().map { index, line in
+        LyricLine(id: index, time: Double(2_000 + index * lineSpacingMs) / 1000, text: line)
+    }
+
+    private static let lineSpacingMs = 3_500
+
+    private static let text = [
+        "Streetlights hum a quiet tune",
+        "Painted shadows on the avenue",
+        "I left the window open wide",
+        "So the city could come inside",
+        "Every rooftop holds a secret of its own, and I've been listening all night long",
+        "Turn it up",
+        "Let the morning wait for us",
+        "We don't need a map tonight",
+        "Just the radio and the neon light",
+        "Hold on, hold on",
+        "The record keeps on spinning round",
+        "Hold on, hold on",
+        "We're never coming down",
+        "Paper planes above the bay",
+        "Carry all the words I couldn't say",
+        "Coffee cups and borrowed time",
+        "Your laugh still echoing in mine",
+        "If the stars forget our names, we'll write them in the sky with chalk and gasoline",
+        "Turn it up",
+        "Let the morning wait for us",
+        "We don't need a map tonight",
+        "Just the radio and the neon light",
+        "Hold on, hold on",
+        "The record keeps on spinning round",
+        "Hold on, hold on",
+        "We're never coming down",
+        "♪",
+        "Slow it down",
+        "Feel the floor beneath our feet",
+        "Every heartbeat keeps the beat",
+        "Turn it up",
+        "Let the morning wait for us",
+        "Hold on, hold on",
+        "We're never coming down"
+    ]
+}
+#endif

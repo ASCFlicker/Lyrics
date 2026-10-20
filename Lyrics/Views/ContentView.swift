@@ -6,7 +6,7 @@ struct ContentView: View {
 
     var body: some View {
         Group {
-            if auth.isAuthenticated {
+            if auth.isAuthenticated || isDemo {
                 NowPlayingView(coordinator: coordinator, auth: auth)
             } else {
                 LoginView(auth: auth)
@@ -14,5 +14,13 @@ struct ContentView: View {
         }
         .animation(.easeInOut, value: auth.isAuthenticated)
         .preferredColorScheme(.dark)
+    }
+
+    private var isDemo: Bool {
+        #if DEBUG
+        DemoSong.isActive
+        #else
+        false
+        #endif
     }
 }
