@@ -28,6 +28,12 @@ final class SpotifyPlayerService: ObservableObject {
 
     func start() {
         guard pollTask == nil else { return }
+        #if DEBUG
+        if DemoSong.isActive {
+            startDemo()
+            return
+        }
+        #endif
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
                 await self?.pollOnce()
@@ -90,6 +96,10 @@ final class SpotifyPlayerService: ObservableObject {
     }
 
     private func send(_ command: @escaping () async throws -> Void) {
+        #if DEBUG
+        // The demo already applied the command locally; there's no Spotify to tell.
+        if DemoSong.isActive { return }
+        #endif
         commandGeneration += 1
         holdPollsUntil = .distantFuture
         commandError = nil
@@ -116,6 +126,24 @@ final class SpotifyPlayerService: ObservableObject {
             }
         }
     }
+
+    #if DEBUG
+    /// Plays `DemoSong` on a local clock, looping at the end, instead of polling Spotify.
+    private func startDemo() {
+        track = DemoSong.track
+        accountName = "Demo"
+        isPlaying = true
+        freezeProgress(at: 0)
+        pollTask = Task { [weak self] in
+            while !Task.isCancelled {
+                if let self, self.interpolatedProgressMs >= DemoSong.track.durationMs {
+                    self.freezeProgress(at: 0)
+                }
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+            }
+        }
+    }
+    #endif
 
     // MARK: Polling
 

@@ -6,6 +6,9 @@ actor LyricsService {
     private var cache: [String: [LyricLine]] = [:]
 
     func lyrics(for track: Track) async throws -> [LyricLine] {
+        #if DEBUG
+        if track.id == DemoSong.track.id { return DemoSong.lines }
+        #endif
         let key = "\(track.id)|\(track.name)|\(track.artistNames)|\(track.durationSeconds)"
         if let cached = cache[key] {
             return cached

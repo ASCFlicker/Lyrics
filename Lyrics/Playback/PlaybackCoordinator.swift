@@ -192,6 +192,9 @@ final class PlaybackCoordinator: ObservableObject {
     /// is on, so it's all saved and shows the moment that song starts.
     private func prepareUpNext(after track: Track?) async {
         guard let track else { return }
+        #if DEBUG
+        if DemoSong.isActive { return }
+        #endif
         // Let this song's own lyrics and translation go first.
         try? await Task.sleep(for: .seconds(20))
         guard
