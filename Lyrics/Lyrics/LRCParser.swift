@@ -76,6 +76,37 @@ enum LRCParser {
         return lines
     }
 
+    /// LRC files often mark an instrumental with a line of just "♪". Such a line ends the one
+    /// before it, as an empty timestamped line does, rather than being sung itself, so it's
+    /// dropped and the line before gets its end time. Ids are renumbered to stay in order.
+    static func markingNoteBreaks(_ lines: [LyricLine]) -> [LyricLine] {
+        guard lines.contains(where: { $0.isSynced && isNoteOnly($0.text) }) else { return lines }
+        var marked: [LyricLine] = []
+        for line in lines {
+            guard line.isSynced, isNoteOnly(line.text) else {
+                marked.append(line)
+                continue
+            }
+            // The line before ends here, with any sharing its time, unless marked to end sooner.
+            if let last = marked.last, last.time < line.time {
+                for index in marked.indices where marked[index].time == last.time {
+                    marked[index].endTime = min(marked[index].endTime ?? line.time, line.time)
+                }
+            }
+        }
+        return marked.enumerated().map { index, line in
+            LyricLine(id: index, time: line.time, text: line.text, isSynced: line.isSynced, endTime: line.endTime)
+        }
+    }
+
+    private static let musicNotes: Set<Character> = ["♪", "♫", "♬", "♩", "🎵", "🎶"]
+
+    /// Whether `text` is only music notes, perhaps with spaces or punctuation around them.
+    private static func isNoteOnly(_ text: String) -> Bool {
+        text.contains { musicNotes.contains($0) }
+            && text.allSatisfy { musicNotes.contains($0) || $0.isWhitespace || $0.isPunctuation }
+    }
+
     static func plainLines(_ plainLyrics: String) -> [LyricLine] {
         plainLyrics
             .components(separatedBy: .newlines)

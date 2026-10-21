@@ -5,6 +5,11 @@ struct LyricsScrollView: View {
     /// The lines being sung, as `PlaybackCoordinator.current` describes them: empty between
     /// lines, positioned at the next one.
     let current: Range<Int>
+    /// The playback position, which only the instrumental dots watch.
+    let clock: PlaybackClock
+    /// A long intro or instrumental break being played through, shown as dots where its next
+    /// line will be.
+    var instrumentalBreak: InstrumentalBreak? = nil
     /// Romanized text by line id, shown under each line.
     var romanized: [Int: String] = [:]
     /// Translated text by line id, shown under each line.
@@ -38,6 +43,8 @@ struct LyricsScrollView: View {
 
     /// Keeps the sung line a little above center.
     private static let anchor = UnitPoint(x: 0.5, y: 0.38)
+    /// The instrumental dots' id, kept apart from line ids, which start at 0.
+    private static let dotsID = -1
     /// How long lines stay clear after the user stops scrolling, before the view returns to
     /// the sung line.
     private static let browsingLinger: Duration = .seconds(5)
@@ -46,27 +53,39 @@ struct LyricsScrollView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: isLarge ? 32 : 24) {
-                    ForEach(Array(lines.enumerated()), id: \.element.id) { index, line in
-                        let canSelect = line.isSynced && onSelect != nil
-                        LyricLineView(
-                            text: line.text,
-                            romanized: romanized[line.id],
-                            translated: translated[line.id],
-                            isTranslating: translating.contains(line.id),
-                            seed: line.id,
-                            // Plain lyrics have no sung line, so every line shows clearly.
-                            offset: line.isSynced ? distance(of: index) : 0,
-                            isLarge: isLarge,
-                            isBrowsing: isBrowsing
-                        )
-                        .id(line.id)
-                        .contentShape(.rect)
-                        .onTapGesture { select(line) }
-                        // One element per line, read with its romanization and translation.
-                        .accessibilityElement(children: .combine)
-                        .accessibilityAddTraits(canSelect ? .isButton : [])
-                        .accessibilityHint(canSelect ? "Plays from this line" : "")
-                        .accessibilityAction { select(line) }
+                    ForEach(rows) { row in
+                        switch row {
+                        case .dots(let instrumentalBreak):
+                            InstrumentalDots(
+                                instrumentalBreak: instrumentalBreak,
+                                clock: clock,
+                                isPlaying: isPlaying,
+                                isLarge: isLarge
+                            )
+                            .id(Self.dotsID)
+                            .transition(.opacity)
+                        case .line(let index, let line):
+                            let canSelect = line.isSynced && onSelect != nil
+                            LyricLineView(
+                                text: line.text,
+                                romanized: romanized[line.id],
+                                translated: translated[line.id],
+                                isTranslating: translating.contains(line.id),
+                                seed: line.id,
+                                // Plain lyrics have no sung line, so every line shows clearly.
+                                offset: line.isSynced ? distance(of: index) : 0,
+                                isLarge: isLarge,
+                                isBrowsing: isBrowsing
+                            )
+                            .id(line.id)
+                            .contentShape(.rect)
+                            .onTapGesture { select(line) }
+                            // One element per line, read with its romanization and translation.
+                            .accessibilityElement(children: .combine)
+                            .accessibilityAddTraits(canSelect ? .isButton : [])
+                            .accessibilityHint(canSelect ? "Plays from this line" : "")
+                            .accessibilityAction { select(line) }
+                        }
                     }
 
                     if let footer {
@@ -78,11 +97,14 @@ struct LyricsScrollView: View {
                 }
                 .padding(.horizontal, isLarge ? 32 : 24)
                 .padding(.vertical, 160)
+                // The lines below slide to make room for the dots, and back once the break ends.
+                .animation(.spring(response: 0.5, dampingFraction: 0.85), value: instrumentalBreak)
             }
             .scrollIndicators(.hidden)
             .mask(edgeFade)
             .onAppear { scroll(proxy, animated: false) }
             .onChange(of: current) { follow(proxy) }
+            .onChange(of: instrumentalBreak) { follow(proxy) }
             .onChange(of: lines) {
                 stopBrowsing(proxy, animated: false)
             }
@@ -136,6 +158,29 @@ struct LyricsScrollView: View {
         }
     }
 
+    /// A row of the list: a line, or the instrumental dots before the line they lead into.
+    private enum Row: Identifiable {
+        case dots(InstrumentalBreak)
+        case line(index: Int, LyricLine)
+
+        /// The dots get a list id of their own, so scrolling to them works even before the lazy
+        /// stack has built their row (a seek into a break far down the song, say).
+        var id: Int {
+            switch self {
+            case .dots: LyricsScrollView.dotsID
+            case .line(_, let line): line.id
+            }
+        }
+    }
+
+    private var rows: [Row] {
+        var rows = lines.enumerated().map { Row.line(index: $0.offset, $0.element) }
+        if let instrumentalBreak, lines.indices.contains(instrumentalBreak.nextIndex) {
+            rows.insert(.dots(instrumentalBreak), at: instrumentalBreak.nextIndex)
+        }
+        return rows
+    }
+
     /// Plain lyrics have no sung line to return to, so they stay wherever the user scrolls them.
     private var isSynced: Bool {
         lines.first?.isSynced ?? true
@@ -185,9 +230,15 @@ struct LyricsScrollView: View {
     }
 
     private func scroll(_ proxy: ScrollViewProxy, animated: Bool) {
-        let index = anchorIndex
-        guard lines.indices.contains(index) else { return }
-        let id = lines[index].id
+        let id: Int
+        if instrumentalBreak != nil {
+            // The dots stand in for the next line until it starts.
+            id = Self.dotsID
+        } else {
+            let index = anchorIndex
+            guard lines.indices.contains(index) else { return }
+            id = lines[index].id
+        }
         if animated {
             withAnimation(.spring(response: 0.6, dampingFraction: 0.9)) {
                 proxy.scrollTo(id, anchor: Self.anchor)
@@ -263,6 +314,82 @@ private struct LyricLineView: View {
 
     private var blur: CGFloat {
         offset == 0 || isBrowsing ? 0 : min(CGFloat(abs(offset)) * 0.4, 1.6)
+    }
+}
+
+/// Apple Music's dots for a long intro or instrumental break: they light up one after another as
+/// it plays, breathing gently, and shrink away just before the next line starts.
+private struct InstrumentalDots: View {
+    let instrumentalBreak: InstrumentalBreak
+    /// Watched here alone, so the lyrics around the dots don't redraw as it ticks.
+    @ObservedObject var clock: PlaybackClock
+    /// Paused, the dots hold still along with the song.
+    let isPlaying: Bool
+    let isLarge: Bool
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// Follows the text size, like the lines around the dots.
+    @ScaledMetric(relativeTo: .title) private var dotSize: CGFloat = 12
+
+    /// The dots leave this long before the next line, so it doesn't arrive under them.
+    private static let exitLead: TimeInterval = 0.5
+    private static let breathPeriod: TimeInterval = 2.4
+
+    var body: some View {
+        // As tall as a line, so the dots sit where the next line will be.
+        Text(verbatim: " ")
+            .font(isLarge ? .largeTitle.weight(.bold) : .title.weight(.bold))
+            .hidden()
+            .overlay(alignment: .leading) {
+                TimelineView(.animation(paused: reduceMotion || isEnding || !isPlaying)) { context in
+                    dots
+                        .scaleEffect(breath(at: context.date), anchor: .leading)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement()
+            .accessibilityLabel("Instrumental")
+    }
+
+    private var dots: some View {
+        let size = dotSize * (isLarge ? 1.35 : 1)
+        return HStack(spacing: size * 0.75) {
+            ForEach(0..<3, id: \.self) { index in
+                Circle()
+                    .fill(.white)
+                    .frame(width: size, height: size)
+                    .opacity(0.3 + 0.7 * fill(of: index))
+            }
+        }
+        // Each tick of the clock eases in, rather than stepping five times a second.
+        .animation(.linear(duration: 0.2), value: clock.progressMs)
+        // With Reduce Motion they only fade.
+        .scaleEffect(isEnding && !reduceMotion ? 0.2 : 1, anchor: .leading)
+        .opacity(isEnding ? 0 : 1)
+        .animation(.easeIn(duration: Self.exitLead), value: isEnding)
+    }
+
+    private var seconds: TimeInterval {
+        Double(clock.progressMs) / 1000
+    }
+
+    private var isEnding: Bool {
+        seconds >= instrumentalBreak.end - Self.exitLead
+    }
+
+    /// How lit dot `index` is, from 0 to 1. The break is split between the three, so the last
+    /// one is fully lit as the dots leave.
+    private func fill(of index: Int) -> Double {
+        let length = max(0.001, instrumentalBreak.end - Self.exitLead - instrumentalBreak.start)
+        let progress = (seconds - instrumentalBreak.start) / length
+        return min(max(progress * 3 - Double(index), 0), 1)
+    }
+
+    /// A slow swell and shrink while the break plays; none while paused or with Reduce Motion.
+    private func breath(at date: Date) -> CGFloat {
+        guard isPlaying, !reduceMotion else { return 1 }
+        let phase = date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: Self.breathPeriod) / Self.breathPeriod
+        return 1 + 0.08 * CGFloat(sin(phase * 2 * .pi))
     }
 }
 
