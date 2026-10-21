@@ -13,11 +13,27 @@ struct LyricsScrollView: View {
     var onSelect: ((LyricLine) -> Void)?
     /// Source attribution shown after the last line.
     var footer: String?
+    /// While paused, lines scrolled to stay clear until playback resumes.
+    var isPlaying = true
 
     @Environment(\.isLargeLayout) private var isLarge
+    /// The user scrolled the lyrics to read them: every line shows clearly, and the view stops
+    /// following the song until a few seconds after they let go.
+    @State private var isBrowsing = false
+    @State private var browsingEnd: Task<Void, Never>?
+    @State private var position = ScrollPosition(idType: Int.self)
+    /// The latest scroll offset, kept in a box so scrolling doesn't redraw the view every frame.
+    @State private var offset = Offset()
+
+    private final class Offset {
+        var y: CGFloat = 0
+    }
 
     /// Keeps the sung line a little above center.
     private static let anchor = UnitPoint(x: 0.5, y: 0.38)
+    /// How long lines stay clear after the user stops scrolling, before the view returns to
+    /// the sung line.
+    private static let browsingLinger: Duration = .seconds(5)
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -31,7 +47,8 @@ struct LyricsScrollView: View {
                             isTranslating: translating.contains(line.id),
                             seed: line.id,
                             offset: index - currentIndex,
-                            isLarge: isLarge
+                            isLarge: isLarge,
+                            isBrowsing: isBrowsing
                         )
                         .id(line.id)
                         .contentShape(.rect)
@@ -54,13 +71,68 @@ struct LyricsScrollView: View {
             .scrollIndicators(.hidden)
             .mask(edgeFade)
             .onAppear { scroll(proxy, animated: false) }
-            .onChange(of: currentIndex) { scroll(proxy, animated: true) }
-            .onChange(of: lines) { scroll(proxy, animated: false) }
-            // A resize (rotation, or the iPad artwork growing) moves where the anchor falls.
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { _ in
-                scroll(proxy, animated: false)
+            .onChange(of: currentIndex) { follow(proxy) }
+            .onChange(of: lines) {
+                stopBrowsing(proxy, animated: false)
+            }
+            .onScrollPhaseChange { _, phase in
+                switch phase {
+                case .interacting:
+                    browsingEnd?.cancel()
+                    withAnimation(.easeOut(duration: 0.25)) { isBrowsing = true }
+                case .idle where isBrowsing && isPlaying:
+                    scheduleBrowsingEnd(proxy)
+                default:
+                    break
+                }
+            }
+            .onChange(of: isPlaying) {
+                if isPlaying && isBrowsing {
+                    scheduleBrowsingEnd(proxy)
+                } else {
+                    browsingEnd?.cancel()
+                }
+            }
+            .scrollPosition($position)
+            .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { _, y in
+                offset.y = y
+            }
+            // A resize (the album art growing or shrinking, or rotation) keeps the scroll offset,
+            // which would leave the sung line at an edge. Scrolling to the line can't fix that
+            // mid-animation, since it measures the in-between size, so shift the offset by
+            // what keeps the anchor's content at the anchor, gliding along with the resize.
+            // Once it settles, scroll to the line itself, which only moves anything when a new
+            // width rewrapped the lines.
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { old, new in
+                guard old.height > 0, old != new else { return }
+                withAnimation(.artworkResize) {
+                    position.scrollTo(y: max(0, offset.y + Self.anchor.y * (old.height - new.height)))
+                } completion: {
+                    follow(proxy)
+                }
             }
         }
+    }
+
+    /// Keeps the sung line in view, unless the user is reading elsewhere.
+    private func follow(_ proxy: ScrollViewProxy) {
+        guard !isBrowsing else { return }
+        scroll(proxy, animated: true)
+    }
+
+    private func scheduleBrowsingEnd(_ proxy: ScrollViewProxy) {
+        browsingEnd?.cancel()
+        browsingEnd = Task {
+            try? await Task.sleep(for: Self.browsingLinger)
+            guard !Task.isCancelled else { return }
+            stopBrowsing(proxy, animated: true)
+        }
+    }
+
+    private func stopBrowsing(_ proxy: ScrollViewProxy, animated: Bool) {
+        browsingEnd?.cancel()
+        withAnimation(.easeInOut(duration: 0.4)) { isBrowsing = false }
+        scroll(proxy, animated: animated)
     }
 
     private func scroll(_ proxy: ScrollViewProxy, animated: Bool) {
@@ -100,6 +172,8 @@ private struct LyricLineView: View {
     let offset: Int
     /// Bigger type for full-screen iPad.
     let isLarge: Bool
+    /// The user is scrolling through the lyrics, so every line is sharp and easy to read.
+    let isBrowsing: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -132,13 +206,13 @@ private struct LyricLineView: View {
     private var opacity: Double {
         switch offset {
         case 0: 1
-        case ..<0: 0.28
-        default: 0.45
+        case ..<0: isBrowsing ? 0.6 : 0.28
+        default: isBrowsing ? 0.75 : 0.45
         }
     }
 
     private var blur: CGFloat {
-        offset == 0 ? 0 : min(CGFloat(abs(offset)) * 0.4, 1.6)
+        offset == 0 || isBrowsing ? 0 : min(CGFloat(abs(offset)) * 0.4, 1.6)
     }
 }
 

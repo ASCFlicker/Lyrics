@@ -25,6 +25,17 @@ final class SpotifyPlayerService: ObservableObject {
     private var commandGeneration = 0
     /// Spotify takes a moment to reflect commands; until then polls would undo the optimistic state.
     private var holdPollsUntil: Date = .distantPast
+    /// When Spotify first reported the current song paused; `nil` while it plays.
+    private var pausedSince: Date?
+
+    /// How long a paused song stays up, counted from the pause, even after Spotify stops
+    /// reporting it (which it does once the paused player goes idle), so its lyrics can be read.
+    private static var pausedHold: TimeInterval {
+        #if DEBUG
+        if DemoSong.isActive { return DemoSong.pausedHold }
+        #endif
+        return 5 * 60
+    }
 
     func start() {
         guard pollTask == nil else { return }
@@ -128,17 +139,26 @@ final class SpotifyPlayerService: ObservableObject {
     }
 
     #if DEBUG
-    /// Plays `DemoSong` on a local clock, looping at the end, instead of polling Spotify.
+    /// Plays `DemoSong` on a local clock, looping at the end, instead of polling Spotify. Each
+    /// second it reports the song the way a poll would, and like Spotify it stops reporting the
+    /// song once it has been paused for a while.
     private func startDemo() {
-        track = DemoSong.track
         accountName = "Demo"
         isPlaying = true
         freezeProgress(at: 0)
         pollTask = Task { [weak self] in
+            var pausedAt: Date?
             while !Task.isCancelled {
-                if let self, self.interpolatedProgressMs >= DemoSong.track.durationMs {
-                    self.freezeProgress(at: 0)
-                }
+                guard let self else { return }
+                pausedAt = self.isPlaying ? nil : (pausedAt ?? Date())
+                let dropped = pausedAt.map { Date().timeIntervalSince($0) >= DemoSong.dropsPausedAfter } ?? false
+                let progress = self.interpolatedProgressMs
+                await self.apply(dropped ? nil : CurrentlyPlaying(
+                    isPlaying: self.isPlaying,
+                    progressMs: progress >= DemoSong.track.durationMs ? 0 : progress,
+                    item: DemoSong.track,
+                    timestamp: nil
+                ))
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
             }
         }
@@ -168,17 +188,7 @@ final class SpotifyPlayerService: ObservableObject {
             let playing = try await SpotifyAPI.shared.currentlyPlaying()
             // A command went out while this request was in flight, so its answer is stale.
             guard generation == commandGeneration, Date() >= holdPollsUntil else { return }
-            currentlyPlaying = playing
-            track = playing?.item
-            isPlaying = playing?.isPlaying ?? false
-            progressMs = playing?.progressMs ?? 0
-            lastServerProgressMs = progressMs
-            lastServerFetchDate = Date()
-            if playing?.item == nil {
-                await updateIdleMessage()
-            } else {
-                statusMessage = nil
-            }
+            await apply(playing)
         } catch SpotifyAPIError.unauthorized {
             do {
                 _ = try await SpotifyAuthService.shared.validAccessToken()
@@ -193,11 +203,40 @@ final class SpotifyPlayerService: ObservableObject {
         }
     }
 
+    /// Shows what Spotify reports, except that a recently paused song stays up after Spotify
+    /// stops reporting it.
+    private func apply(_ playing: CurrentlyPlaying?) async {
+        if playing?.item == nil, track != nil, let pausedSince, Date().timeIntervalSince(pausedSince) < Self.pausedHold {
+            // Keep the song where it stopped, undoing a play command that had no player to reach.
+            isPlaying = false
+            freezeProgress(at: lastServerProgressMs)
+            return
+        }
+        currentlyPlaying = playing
+        track = playing?.item
+        isPlaying = playing?.isPlaying ?? false
+        progressMs = playing?.progressMs ?? 0
+        lastServerProgressMs = progressMs
+        lastServerFetchDate = Date()
+        pausedSince = track == nil || isPlaying ? nil : (pausedSince ?? Date())
+        if playing?.item == nil {
+            await updateIdleMessage()
+        } else {
+            statusMessage = nil
+        }
+    }
+
     /// Spotify returns 204 both when nothing plays and when it hides playback,
     /// so check the account's devices (at most every 10 s) to say which.
     private func updateIdleMessage() async {
         guard statusMessage == nil || Date().timeIntervalSince(lastIdleCheckDate) >= 10 else { return }
         lastIdleCheckDate = Date()
+        #if DEBUG
+        if DemoSong.isActive {
+            statusMessage = "Nothing playing on Spotify"
+            return
+        }
+        #endif
 
         let account = accountName.map { "“\($0)”" } ?? "this account"
         guard let devices = try? await SpotifyAPI.shared.devices() else {

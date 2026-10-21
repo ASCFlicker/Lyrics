@@ -8,6 +8,12 @@ import Foundation
 enum DemoSong {
     static let isActive = ProcessInfo.processInfo.arguments.contains("-DemoSong")
 
+    /// Like Spotify, the demo stops reporting the song once it has been paused this long.
+    static let dropsPausedAfter: TimeInterval = 10
+    /// The app keeps the paused demo song up this long instead of 5 minutes, so the whole
+    /// hold can be watched: paused lyrics stay after the drop, then "Nothing playing" shows.
+    static let pausedHold: TimeInterval = 30
+
     static let track = Track(
         id: "DemoSong0000000000000",
         name: "Demo Song",

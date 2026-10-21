@@ -7,7 +7,9 @@ iOS companion app that signs into Spotify, reads the currently playing track, an
 - **Translation:** on-device translation into your iPhone's language with Apple's Translation framework, toggled from the same menu. Lines translate starting from the one being sung and appear one by one, with an Apple Intelligence-style shimmer under each line still on its way. Repeated lines (choruses) are translated once. Under **Translation Model**, choose **Fast** (the default: the traditional models, quick but more literal) or **Apple Intelligence** (more natural, noticeably slower; only on devices with Apple Intelligence on). The fast model may ask once to download the language pair. The Simulator can't translate, so there the option shows "Not available on this device"; test it on an iPhone.
 - **Saved songs:** lyrics, romanization, and translations are saved on the device, so a song you've played before shows everything instantly. While a song plays, the next one in your Spotify queue is prepared the same way. Saved songs live in the app's cache, which iOS may clear when storage runs low.
 - **Sources:** the end of the lyrics lists where the lyrics, romanization, and translation came from.
-- **Player:** on iPhone, tap the album art for a Spotify-style player with large artwork, the line being sung (with its romanization and translation underneath), and the playback controls. Tap the lyric, the chevron, or swipe down to go back to the full lyrics. On iPad, tapping the album art enlarges it in place instead: the title and controls move beside it (landscape) or under the lyrics (portrait), and the lyrics keep all the room that's left. Tap the art again to shrink it.
+- **Large artwork:** tap the album art to enlarge it in place. Everything slides into its new spot rather than opening a separate screen, and the lyrics keep scrolling in whatever room is left. In portrait the art sits above the lyrics, with the title and controls below them. In landscape the art sits on the left, with the lyrics, title, and controls beside it. Tap the art again to shrink it.
+- **Reading the lyrics:** scroll the lyrics and every line sharpens so you can read ahead or back; a few seconds after you let go (or once you press play, if paused) they return to the line being sung.
+- **Paused songs:** Spotify stops reporting a paused song after a while; the app keeps it on screen, lyrics and all, for 5 minutes after the pause before showing "Nothing playing".
 - **Lock Screen widget:** add **Lyrics** from the Lock Screen widget gallery (circular, rectangular, or inline) to open the app with one tap.
 
 Spotify does not expose lyrics through its public API, so synced lines are loaded from [LRCLIB](https://lrclib.net).
@@ -44,7 +46,7 @@ Spotify does not expose lyrics through its public API, so synced lines are loade
 4. Tap **Connect with Spotify**, authorize, then play any track in the Spotify app (or another Spotify device on the same account).
 5. If you signed in before playback control existed, tap **Enable playback controls** and approve the new permission.
 
-To try layouts without Spotify, tick `-DemoSong` under **Product → Scheme → Edit Scheme → Run → Arguments** (Debug builds only). The app then plays a made-up song on a local clock, with no sign-in and no calls to Spotify, LRCLIB, or NetEase, so repeated test launches can't trip Spotify's rate limit.
+To try layouts without Spotify, tick `-DemoSong` under **Product → Scheme → Edit Scheme → Run → Arguments** (Debug builds only). The app then plays a made-up song on a local clock, with no sign-in and no calls to Spotify, LRCLIB, or NetEase, so repeated test launches can't trip Spotify's rate limit. Pause it to watch the paused-song hold: like Spotify, the demo stops reporting the song 10 seconds after a pause, and the app keeps it up for 30 seconds (instead of 5 minutes) before showing "Nothing playing".
 
 ## How it works
 
@@ -58,8 +60,7 @@ To try layouts without Spotify, tick `-DemoSong` under **Product → Scheme → 
 | `NetEaseLyricsService` | Finds the song on NetEase and matches its romanized lines to the LRCLIB lyrics by text |
 | `LyricsTranslationModifier` | Translates lines with Apple's Translation framework, streaming them in from the current line |
 | `LyricsCache` | Saves each song's lyrics, NetEase romanization, and translations (keeps the 500 most recently played) |
-| `NowPlayingView` | Portrait and landscape layouts over `ArtworkBackdrop` (Liquid Glass controls, iOS 26); on iPad, `LargeNowPlayingLayout` places the pieces with the art normal or enlarged |
-| `PlayerView` | iPhone's full-screen player that zooms out of the album art |
+| `NowPlayingView` | Portrait and landscape layouts over `ArtworkBackdrop` (Liquid Glass controls, iOS 26); `NowPlayingLayout` places the pieces for iPhone and iPad, with the art normal or enlarged |
 | `LyricsWidget` (extension) | Lock Screen launcher widget |
 
 ## Privacy / scopes
