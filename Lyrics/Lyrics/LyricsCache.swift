@@ -9,8 +9,12 @@ actor LyricsCache {
 
     struct Entry: Codable {
         var lines: [LyricLine]?
+        /// When `lines` were saved; nil for songs saved before dates were kept.
+        var linesSavedAt: Date?
         /// NetEase's romanized lines; empty when NetEase has none, `nil` when not looked up yet.
         var netEase: [NetEaseLyricsService.RomanizedLine]?
+        /// When `netEase` was saved; nil for songs saved before dates were kept.
+        var netEaseSavedAt: Date?
         /// Translations by `LyricsTranslation.cacheKey`, each mapping a line's text to its translation.
         var translations: [String: [String: String]] = [:]
     }
@@ -25,12 +29,16 @@ actor LyricsCache {
 
     // MARK: Reading
 
-    func lines(for trackID: String) -> [LyricLine]? {
-        entry(for: trackID)?.lines
+    /// Saved lyrics, with when they were saved (nil for songs saved before dates were kept).
+    func savedLines(for trackID: String) -> (lines: [LyricLine], savedAt: Date?)? {
+        guard let entry = entry(for: trackID), let lines = entry.lines else { return nil }
+        return (lines, entry.linesSavedAt)
     }
 
-    func netEase(for trackID: String) -> [NetEaseLyricsService.RomanizedLine]? {
-        entry(for: trackID)?.netEase
+    /// Saved NetEase romanized lines, with when they were saved, as for `savedLines(for:)`.
+    func savedNetEase(for trackID: String) -> (lines: [NetEaseLyricsService.RomanizedLine], savedAt: Date?)? {
+        guard let entry = entry(for: trackID), let lines = entry.netEase else { return nil }
+        return (lines, entry.netEaseSavedAt)
     }
 
     func translations(for trackID: String, key: String) -> [String: String] {
@@ -40,11 +48,17 @@ actor LyricsCache {
     // MARK: Writing
 
     func setLines(_ lines: [LyricLine], for trackID: String) {
-        update(trackID) { $0.lines = lines }
+        update(trackID) {
+            $0.lines = lines
+            $0.linesSavedAt = Date()
+        }
     }
 
     func setNetEase(_ lines: [NetEaseLyricsService.RomanizedLine], for trackID: String) {
-        update(trackID) { $0.netEase = lines }
+        update(trackID) {
+            $0.netEase = lines
+            $0.netEaseSavedAt = Date()
+        }
     }
 
     func addTranslations(_ translations: [String: String], for trackID: String, key: String) {

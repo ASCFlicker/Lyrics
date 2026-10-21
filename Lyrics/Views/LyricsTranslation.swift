@@ -10,7 +10,8 @@ struct TranslatedLyrics: Equatable {
     var lines: [Int: String] = [:]
     /// Lines still being translated, which show a shimmer until their translation arrives.
     var pending: Set<Int> = []
-    /// The translation request failed (for example, the language download was declined).
+    /// A translation request failed during this song (for example, a language download was
+    /// declined), which the view mentions briefly.
     var failed = false
 }
 
@@ -48,6 +49,13 @@ enum LyricsTranslation {
         return Locale.Language(identifier: language.rawValue)
     }
 
+    /// The source for lines in `language`, or `nil` when they need no translation: the language
+    /// is unknown, or it's the device language (an English hook on an English iPhone).
+    private static func neededSource(for language: NLLanguage, into target: Locale.Language) -> Locale.Language? {
+        guard let source = source(for: language), source.languageCode != target.languageCode else { return nil }
+        return source
+    }
+
     /// The device language, which lyrics are translated into. Not `Locale.current`: that follows
     /// the app's own localization, which is English whenever the device language isn't one the
     /// app has, so a French iPhone would get English translations (and none for English songs).
@@ -56,9 +64,9 @@ enum LyricsTranslation {
     }
 
     enum Availability {
-        /// Unknown language, or the lyrics are already in the device language.
+        /// No line needs translating: each is in the device language or an unknown one.
         case notNeeded
-        /// The pair (or this device, e.g. the Simulator) isn't supported.
+        /// None of the song's language pairs is supported (or this device, e.g. the Simulator, isn't).
         case unavailable
         case available
     }
@@ -68,29 +76,39 @@ enum LyricsTranslation {
         return models.isEmpty ? .unavailable : .available
     }
 
-    /// The models that can translate `language` into the device language, or `nil` when the
-    /// lyrics need no translation.
-    static func models(from language: NLLanguage?) async -> [Model]? {
-        guard let source = source(for: language) else { return nil }
+    /// The models that can translate at least one of a song's line `languages` into the device
+    /// language, in `Model.allCases` order: `nil` when no line needs translation, and empty when
+    /// none of the pairs it needs is supported.
+    static func models(from languages: Set<NLLanguage>) async -> [Model]? {
         let target = Self.target
-        guard source.languageCode != target.languageCode else { return nil }
+        let sources = languages.compactMap { neededSource(for: $0, into: target) }
+        guard !sources.isEmpty else { return nil }
 
-        guard #available(iOS 26.4, *) else {
-            // Earlier systems only have the traditional models.
-            let status = await LanguageAvailability().status(from: source, to: target)
-            return status == .unsupported ? [] : [.fast]
-        }
         var models: [Model] = []
         for model in Model.allCases {
-            // Without Apple Intelligence, its strategy quietly uses the fast model instead.
-            if model == .appleIntelligence && !SystemLanguageModel.default.isAvailable { continue }
-            let status = await LanguageAvailability(preferredStrategy: strategy(for: model)).status(from: source, to: target)
-            logger.info("\(model.rawValue, privacy: .public) \(source.minimalIdentifier, privacy: .public) -> \(target.minimalIdentifier, privacy: .public): \(String(describing: status), privacy: .public)")
-            if status != .unsupported {
-                models.append(model)
+            for source in sources {
+                if await canTranslate(source, with: model) {
+                    models.append(model)
+                    break
+                }
             }
         }
         return models
+    }
+
+    /// Whether `model` can translate `source` into the device language, after a download if need be.
+    static func canTranslate(_ source: Locale.Language, with model: Model) async -> Bool {
+        let target = Self.target
+        guard #available(iOS 26.4, *) else {
+            // Earlier systems only have the traditional models.
+            guard model == .fast else { return false }
+            return await LanguageAvailability().status(from: source, to: target) != .unsupported
+        }
+        // Without Apple Intelligence, its strategy quietly uses the fast model instead.
+        if model == .appleIntelligence && !SystemLanguageModel.default.isAvailable { return false }
+        let status = await LanguageAvailability(preferredStrategy: strategy(for: model)).status(from: source, to: target)
+        logger.info("\(model.rawValue, privacy: .public) \(source.minimalIdentifier, privacy: .public) -> \(target.minimalIdentifier, privacy: .public): \(String(describing: status), privacy: .public)")
+        return status != .unsupported
     }
 
     @available(iOS 26.4, *)
@@ -117,6 +135,69 @@ enum LyricsTranslation {
 
     // MARK: Lines
 
+    /// A song's lines in one language that needs translating, which share one session and one
+    /// place in the cache.
+    struct SourceGroup {
+        let language: NLLanguage
+        let source: Locale.Language
+        /// The lines with words to translate, in song order.
+        var lines: [LyricLine]
+
+        /// The distinct texts to translate, as `key(_:)` gives them.
+        var texts: Set<String> {
+            Set(lines.map { LyricsTranslation.key($0.text) })
+        }
+    }
+
+    /// The lines that need translating, by language, in order of first appearance: lines in a
+    /// known language other than the device's, with words to translate. Lines in the device
+    /// language, or without a language, are left out.
+    static func groups(in lines: [LyricLine], languages: [Int: NLLanguage]) -> [SourceGroup] {
+        let target = Self.target
+        var groups: [SourceGroup] = []
+        var positions: [NLLanguage: Int] = [:]
+        for line in lines {
+            guard
+                let language = languages[line.id],
+                isTranslatable(line.text),
+                let source = neededSource(for: language, into: target)
+            else {
+                continue
+            }
+            if let position = positions[language] {
+                groups[position].lines.append(line)
+            } else {
+                positions[language] = groups.count
+                groups.append(SourceGroup(language: language, source: source, lines: [line]))
+            }
+        }
+        return groups
+    }
+
+    /// `groups` in the order they're translated: the language of line `start` (or of the next
+    /// line after it that needs translating) first, so the lines on screen come back first, then
+    /// the rest by number of lines.
+    static func ordered(_ groups: [SourceGroup], from start: Int, in lines: [LyricLine]) -> [SourceGroup] {
+        let start = min(max(0, start), lines.count)
+        var languageOfLine: [Int: NLLanguage] = [:]
+        for group in groups {
+            for line in group.lines {
+                languageOfLine[line.id] = group.language
+            }
+        }
+        let sung = lines[start...].lazy.compactMap { languageOfLine[$0.id] }.first
+        return groups.enumerated().sorted { a, b in
+            let aSung = a.element.language == sung
+            let bSung = b.element.language == sung
+            if aSung != bSung { return aSung }
+            if a.element.lines.count != b.element.lines.count {
+                return a.element.lines.count > b.element.lines.count
+            }
+            return a.offset < b.offset
+        }
+        .map { $0.element }
+    }
+
     /// The text translated for a line; translations are saved and shared by text.
     static func key(_ text: String) -> String {
         text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -139,18 +220,20 @@ enum LyricsTranslation {
         }
     }
 
-    /// Lyrics as shown: translations by line id, plus the lines still waiting for one.
-    /// Lines that come back unchanged (an English hook in a K-pop song, say) show none.
-    static func lyrics(for lines: [LyricLine], trackID: String, from byText: [String: String]) -> TranslatedLyrics {
+    /// Lyrics as shown: translations by line id, plus the lines of `waiting` languages still
+    /// without one. Lines that come back unchanged (just a name, say) show none.
+    static func lyrics(for groups: [SourceGroup], waiting: Set<NLLanguage>, trackID: String, from byText: [String: String]) -> TranslatedLyrics {
         var result = TranslatedLyrics(trackID: trackID)
-        for line in lines {
-            let text = key(line.text)
-            if let translation = byText[text] {
-                if translation.caseInsensitiveCompare(text) != .orderedSame {
-                    result.lines[line.id] = translation
+        for group in groups {
+            for line in group.lines {
+                let text = key(line.text)
+                if let translation = byText[text] {
+                    if translation.caseInsensitiveCompare(text) != .orderedSame {
+                        result.lines[line.id] = translation
+                    }
+                } else if waiting.contains(group.language) {
+                    result.pending.insert(line.id)
                 }
-            } else if isTranslatable(text) {
-                result.pending.insert(line.id)
             }
         }
         return result
@@ -159,66 +242,86 @@ enum LyricsTranslation {
     // MARK: Ahead of time
 
     /// Translates a song before it plays (the next one in the Spotify queue) and saves the
-    /// result. Only models already on the device are used, since there's no view to ask for a
-    /// download; anything that needs one waits until the song plays.
-    static func prepare(lines: [LyricLine], trackID: String, language: NLLanguage?, preferred: Model) async {
+    /// result, each language under its own key. Only models already on the device are used,
+    /// since there's no view to ask for a download; any language that needs one waits until
+    /// the song plays.
+    static func prepare(lines: [LyricLine], trackID: String, languages: [Int: NLLanguage], preferred: Model) async {
+        let sourceGroups = groups(in: lines, languages: languages)
+        // One model for the whole song, chosen as the view chooses it.
         guard
-            let source = source(for: language),
-            let models = await models(from: language),
+            let models = await models(from: Set(sourceGroups.map(\.language))),
             let model = models.contains(preferred) ? preferred : models.first
         else {
             return
         }
-        let key = cacheKey(source: source, model: model)
-        let saved = await LyricsCache.shared.translations(for: trackID, key: key)
-        let texts = texts(in: lines, from: 0).filter { saved[$0] == nil }
-        guard !texts.isEmpty else { return }
 
-        let session: TranslationSession
-        if #available(iOS 26.4, *) {
-            session = TranslationSession(installedSource: source, target: target, preferredStrategy: strategy(for: model))
-        } else {
-            session = TranslationSession(installedSource: source, target: target)
-        }
-        let requests = texts.enumerated().map { TranslationSession.Request(sourceText: $1, clientIdentifier: String($0)) }
-        do {
-            var translations: [String: String] = [:]
-            for response in try await session.translations(from: requests) {
-                if let index = response.clientIdentifier.flatMap(Int.init), texts.indices.contains(index) {
-                    translations[texts[index]] = response.targetText
-                }
+        for group in sourceGroups {
+            // The queue moved on (this song started, say), and the view takes it from here.
+            guard !Task.isCancelled else { return }
+            let key = cacheKey(source: group.source, model: model)
+            let saved = await LyricsCache.shared.translations(for: trackID, key: key)
+            let texts = texts(in: group.lines, from: 0).filter { saved[$0] == nil }
+            guard !texts.isEmpty else { continue }
+
+            let session: TranslationSession
+            if #available(iOS 26.4, *) {
+                session = TranslationSession(installedSource: group.source, target: target, preferredStrategy: strategy(for: model))
+            } else {
+                session = TranslationSession(installedSource: group.source, target: target)
             }
-            await LyricsCache.shared.addTranslations(translations, for: trackID, key: key)
-            logger.info("Prepared \(translations.count) translations for the next song")
-        } catch {
-            logger.info("Didn't prepare the next song's translation: \(error.localizedDescription, privacy: .public)")
+            let requests = texts.enumerated().map { TranslationSession.Request(sourceText: $1, clientIdentifier: String($0)) }
+            do {
+                var translations: [String: String] = [:]
+                for response in try await session.translations(from: requests) {
+                    if let index = response.clientIdentifier.flatMap(Int.init), texts.indices.contains(index) {
+                        translations[texts[index]] = response.targetText
+                    }
+                }
+                await LyricsCache.shared.addTranslations(translations, for: trackID, key: key)
+                logger.info("Prepared \(translations.count) translations from \(group.source.minimalIdentifier, privacy: .public) for the next song")
+            } catch {
+                // Usually a language that isn't downloaded yet; the others still go ahead.
+                logger.info("Didn't prepare the next song's translation from \(group.source.minimalIdentifier, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            }
         }
     }
 }
 
 /// Translates lyric lines on device into the user's language with Apple's Translation framework.
-/// Saved translations show at once; the rest stream in, starting at the line being sung. The
-/// system asks once to download a language pair the fast model doesn't have yet.
+/// Saved translations show at once; the rest stream in one language at a time, starting with the
+/// one being sung and at the line being sung. The system asks once to download a language pair
+/// the model doesn't have yet.
 struct LyricsTranslationModifier: ViewModifier {
     let lines: [LyricLine]
     let trackID: String?
-    let language: NLLanguage?
-    /// `nil` turns translation off.
+    /// Each line's language, by line id.
+    let languages: [Int: NLLanguage]
+    /// `nil` turns translation off. Every language in the song uses this one.
     let model: LyricsTranslation.Model?
-    /// The line being sung, where translation starts.
+    /// The line being sung (or the next one, between lines), where translation starts.
     let currentIndex: Int
     @Binding var translated: TranslatedLyrics
 
     @State private var configuration: TranslationSession.Configuration?
+    /// This song's languages to translate, in the order they're translated.
+    @State private var groups: [LyricsTranslation.SourceGroup] = []
+    /// This song's languages that failed earlier, which show only what's already saved.
+    @State private var skippedGroups: [LyricsTranslation.SourceGroup] = []
+    /// The language `configuration` is for; `nil` once every language is done.
+    @State private var activeLanguage: NLLanguage?
     /// This track's translations so far, by line text.
     @State private var byText: [String: String] = [:]
+    /// Cache keys of languages whose translation failed (a declined download, say). Later songs
+    /// only show what's saved for them until the model changes, so turning translation off and
+    /// on tries again.
+    @State private var failedSources: Set<String> = []
     /// Bumped on every refresh, so a session cut short by one doesn't report a failure.
     @State private var generation = 0
 
     private struct Request: Equatable {
         let trackID: String?
         let lineCount: Int
-        let language: NLLanguage?
+        let languages: [Int: NLLanguage]
         let model: LyricsTranslation.Model?
     }
 
@@ -227,44 +330,118 @@ struct LyricsTranslationModifier: ViewModifier {
             .translationTask(configuration) { session in
                 await translate(using: session)
             }
-            .task(id: Request(trackID: trackID, lineCount: lines.count, language: language, model: model)) {
+            .task(id: Request(trackID: trackID, lineCount: lines.count, languages: languages, model: model)) {
                 await refresh()
             }
+            .onChange(of: model) { oldModel, newModel in
+                forgetFailures(from: oldModel, to: newModel)
+            }
+    }
+
+    /// Lets failed languages be tried again when the model changes or translation is turned off.
+    /// Not when the model is `nil` only because the next song hasn't loaded yet: later songs
+    /// skip what failed.
+    private func forgetFailures(from oldModel: LyricsTranslation.Model?, to newModel: LyricsTranslation.Model?) {
+        let switched = oldModel != nil && newModel != nil
+        let turnedOff = newModel == nil && !LyricsTranslation.groups(in: lines, languages: languages).isEmpty
+        if switched || turnedOff {
+            failedSources = []
+        }
     }
 
     private func refresh() async {
         generation += 1
         byText = [:]
+        groups = []
+        skippedGroups = []
+        activeLanguage = nil
         translated = TranslatedLyrics(trackID: trackID)
-        guard let model, let trackID, !lines.isEmpty, let source = LyricsTranslation.source(for: language) else {
+        guard let model, let trackID, !lines.isEmpty else {
             configuration = nil
             return
         }
 
-        let saved = await LyricsCache.shared.translations(for: trackID, key: LyricsTranslation.cacheKey(source: source, model: model))
+        var usable: [LyricsTranslation.SourceGroup] = []
+        var skipped: [LyricsTranslation.SourceGroup] = []
+        var saved: [String: String] = [:]
+        for group in LyricsTranslation.groups(in: lines, languages: languages) {
+            let key = LyricsTranslation.cacheKey(source: group.source, model: model)
+            // A language that failed for an earlier song isn't asked for again, but what's
+            // already saved for it still shows.
+            let failed = failedSources.contains(key)
+            if !failed {
+                // The model was chosen for the whole song, so it may not do this language; those
+                // lines go without rather than failing.
+                guard await LyricsTranslation.canTranslate(group.source, with: model) else { continue }
+            }
+            let groupSaved = await LyricsCache.shared.translations(for: trackID, key: key)
+            for text in group.texts {
+                if let translation = groupSaved[text] {
+                    saved[text] = translation
+                }
+            }
+            if failed {
+                skipped.append(group)
+            } else {
+                usable.append(group)
+            }
+        }
         guard !Task.isCancelled else { return }
+        groups = LyricsTranslation.ordered(usable, from: currentIndex, in: lines)
+        skippedGroups = skipped
         byText = saved
-        translated = LyricsTranslation.lyrics(for: lines, trackID: trackID, from: saved)
-        guard !translated.pending.isEmpty else {
+        startGroup(from: 0, model: model, trackID: trackID)
+    }
+
+    /// Starts on the first language from `index` on that still has lines to translate, or ends
+    /// this song's translation when none does.
+    private func startGroup(from index: Int, model: LyricsTranslation.Model, trackID: String) {
+        let next = groups.dropFirst(index).first { group in
+            group.lines.contains { byText[LyricsTranslation.key($0.text)] == nil }
+        }
+        activeLanguage = next?.language
+        show(trackID: trackID)
+        guard let next else {
             configuration = nil
             return
         }
 
-        let next = LyricsTranslation.configuration(source: source, model: model)
-        if configuration == next {
+        let nextConfiguration = LyricsTranslation.configuration(source: next.source, model: model)
+        if configuration == nextConfiguration {
             configuration?.invalidate()
         } else {
-            configuration = next
+            configuration = nextConfiguration
         }
     }
 
+    /// Shows the translations so far. Lines of the language being translated, and of those
+    /// queued after it, shimmer until theirs arrives; skipped languages never wait.
+    private func show(trackID: String) {
+        let active = groups.firstIndex { $0.language == activeLanguage } ?? groups.count
+        let waiting = Set(groups[active...].map(\.language))
+        var shown = LyricsTranslation.lyrics(for: groups + skippedGroups, waiting: waiting, trackID: trackID, from: byText)
+        shown.failed = translated.failed
+        translated = shown
+    }
+
     private func translate(using session: TranslationSession) async {
-        guard let trackID, let model, let source = LyricsTranslation.source(for: language) else { return }
+        guard
+            let trackID,
+            let model,
+            let groupIndex = groups.firstIndex(where: { $0.language == activeLanguage })
+        else {
+            return
+        }
+        let group = groups[groupIndex]
+        let key = LyricsTranslation.cacheKey(source: group.source, model: model)
         let generation = generation
-        let lines = lines
+        let groupTexts = group.texts
         // Start a line early, so the one just sung (still on screen) is included.
-        let texts = LyricsTranslation.texts(in: lines, from: currentIndex - 1).filter { byText[$0] == nil }
-        guard !texts.isEmpty else { return }
+        let texts = LyricsTranslation.texts(in: lines, from: currentIndex - 1).filter { groupTexts.contains($0) && byText[$0] == nil }
+        guard !texts.isEmpty else {
+            startGroup(from: groupIndex + 1, model: model, trackID: trackID)
+            return
+        }
 
         let requests = texts.enumerated().map { TranslationSession.Request(sourceText: $1, clientIdentifier: String($0)) }
         var fresh: [String: String] = [:]
@@ -275,20 +452,21 @@ struct LyricsTranslationModifier: ViewModifier {
                 guard let index = response.clientIdentifier.flatMap(Int.init), texts.indices.contains(index) else { continue }
                 fresh[texts[index]] = response.targetText
                 byText[texts[index]] = response.targetText
-                translated = LyricsTranslation.lyrics(for: lines, trackID: trackID, from: byText)
-            }
-            if generation == self.generation {
-                translated.pending = []
+                show(trackID: trackID)
             }
         } catch {
             if generation == self.generation && !Task.isCancelled {
                 // Unsupported pair, declined download, or no Translation support (e.g. the Simulator).
-                LyricsTranslation.logger.error("Translation failed: \(error.localizedDescription, privacy: .public)")
-                translated.pending = []
-                translated.failed = translated.lines.isEmpty
+                // Its lines stop waiting below, and later songs don't ask again.
+                LyricsTranslation.logger.error("Translation from \(group.source.minimalIdentifier, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
+                failedSources.insert(key)
+                translated.failed = true
             }
         }
         // Keep whatever finished, even if the song changed partway through.
-        await LyricsCache.shared.addTranslations(fresh, for: trackID, key: LyricsTranslation.cacheKey(source: source, model: model))
+        await LyricsCache.shared.addTranslations(fresh, for: trackID, key: key)
+        // Then the next language, unless a refresh started over meanwhile.
+        guard generation == self.generation, !Task.isCancelled else { return }
+        startGroup(from: groupIndex + 1, model: model, trackID: trackID)
     }
 }

@@ -244,12 +244,14 @@ final class SpotifyAuthService: NSObject, ObservableObject {
         }
 
         let token = try JSONDecoder().decode(TokenResponse.self, from: data)
-        KeychainStore.set(token.accessToken, forKey: Keys.accessToken)
+        // The refresh token first, since Spotify may have replaced the old one, and the expiry
+        // last, since it vouches for the access token saved before it.
         if let refresh = token.refreshToken ?? fallbackRefresh {
-            KeychainStore.set(refresh, forKey: Keys.refreshToken)
+            guard KeychainStore.set(refresh, forKey: Keys.refreshToken) else { throw AuthError.keychain }
         }
+        guard KeychainStore.set(token.accessToken, forKey: Keys.accessToken) else { throw AuthError.keychain }
         let expiresAt = Date().timeIntervalSince1970 + Double(token.expiresIn)
-        KeychainStore.set(String(expiresAt), forKey: Keys.expiresAt)
+        guard KeychainStore.set(String(expiresAt), forKey: Keys.expiresAt) else { throw AuthError.keychain }
         if let scope = token.scope {
             KeychainStore.set(scope, forKey: Keys.scope)
             canControlPlayback = Self.grantsPlaybackControl(scope)
@@ -281,6 +283,8 @@ enum AuthError: LocalizedError {
     case missingToken
     case badResponse
     case server(String)
+    /// The tokens couldn't be saved, so the sign-in wouldn't last.
+    case keychain
 
     var errorDescription: String? {
         switch self {
@@ -288,6 +292,7 @@ enum AuthError: LocalizedError {
         case .missingToken: return "Not signed in"
         case .badResponse: return "Invalid token response"
         case .server(let message): return message
+        case .keychain: return "Couldn't save the Spotify sign-in on this device"
         }
     }
 }

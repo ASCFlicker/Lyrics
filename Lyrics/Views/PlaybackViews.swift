@@ -10,7 +10,7 @@ struct PlaybackPanel: View {
         if let track = coordinator.track {
             VStack(spacing: 14) {
                 PlaybackProgressView(
-                    progressMs: coordinator.progressMs,
+                    clock: coordinator.clock,
                     durationMs: track.durationMs,
                     isPlaying: coordinator.isPlaying,
                     onSeek: auth.canControlPlayback ? { coordinator.seek(to: $0) } : nil
@@ -99,7 +99,8 @@ struct PlaybackControls: View {
 }
 
 struct PlaybackProgressView: View {
-    let progressMs: Int
+    /// Observed here alone, so the rest of the screen doesn't redraw as the position ticks.
+    @ObservedObject var clock: PlaybackClock
     let durationMs: Int
     let isPlaying: Bool
     /// `nil` disables scrubbing.
@@ -107,18 +108,35 @@ struct PlaybackProgressView: View {
 
     @State private var scrubFraction: Double?
 
+    /// How far each VoiceOver swipe up or down seeks.
+    private static let adjustmentMs = 10_000
+
     private var playedFraction: Double {
         guard durationMs > 0 else { return 0 }
-        return min(max(Double(progressMs) / Double(durationMs), 0), 1)
+        return min(max(Double(clock.progressMs) / Double(durationMs), 0), 1)
     }
 
     private var shownFraction: Double { scrubFraction ?? playedFraction }
 
     private var shownMs: Int {
-        scrubFraction.map { Int($0 * Double(durationMs)) } ?? progressMs
+        scrubFraction.map { Int($0 * Double(durationMs)) } ?? clock.progressMs
     }
 
     var body: some View {
+        // VoiceOver only calls the position adjustable when it can be changed.
+        if let onSeek {
+            position
+                .accessibilityAdjustableAction { direction in
+                    let step = direction == .increment ? Self.adjustmentMs : -Self.adjustmentMs
+                    onSeek(min(max(0, clock.progressMs + step), durationMs))
+                }
+        } else {
+            position
+        }
+    }
+
+    /// The bar and times, which VoiceOver reads as one position.
+    private var position: some View {
         VStack(spacing: 4) {
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
@@ -150,6 +168,10 @@ struct PlaybackProgressView: View {
             .font(.caption2.weight(.semibold).monospacedDigit())
             .foregroundStyle(.white.opacity(0.6))
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Playback position")
+        .accessibilityValue("\(formatTime(shownMs)) of \(formatTime(durationMs))")
+        .accessibilityAddTraits(.updatesFrequently)
     }
 
     /// Drag or tap anywhere on the bar to seek there.

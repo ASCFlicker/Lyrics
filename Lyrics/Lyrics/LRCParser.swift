@@ -2,17 +2,33 @@ import Foundation
 
 enum LRCParser {
     /// Parses LRC lines like `[mm:ss.xx]text` (or `.xxx`, or `:xx`), including lines sung at
-    /// several times, written `[00:12.00][01:30.00]text`.
+    /// several times, written `[00:12.00][01:30.00]text`. An empty timestamped line marks when
+    /// the line before it ends, an `[offset:+500]` header shifts every time, and enhanced LRC's
+    /// word timings (`<00:12.34>`) are left out of the text.
     static func parse(_ syncedLyrics: String) -> [LyricLine] {
         let pattern = #"\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]"#
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
 
-        var lines: [LyricLine] = []
-        let rawLines = syncedLyrics.components(separatedBy: .newlines)
+        /// A timestamp and the text sung from then; empty text is an end marker.
+        struct Entry {
+            var time: TimeInterval
+            let text: String
+            /// Position in the file, so lines sharing a time keep their order.
+            let order: Int
+
+            var isEndMarker: Bool { text.isEmpty }
+            /// By time, then text before an end marker at the same time (that marker ends nothing,
+            /// since the line before lasts until this one anyway), then file order.
+            var sortKey: (TimeInterval, Int, Int) { (time, isEndMarker ? 1 : 0, order) }
+        }
+
+        var entries: [Entry] = []
+        // From the `[offset:]` header; positive shows the lyrics earlier.
+        var offsetMs = 0
 
         // A byte order mark would keep the first line's timestamp from being at its start.
         let trimmable = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{FEFF}"))
-        for raw in rawLines {
+        for raw in syncedLyrics.components(separatedBy: .newlines) {
             let trimmed = raw.trimmingCharacters(in: trimmable)
             guard !trimmed.isEmpty else { continue }
 
@@ -28,15 +44,36 @@ enum LRCParser {
                 textStart = tagRange.upperBound
             }
 
-            let text = trimmed[textStart...].trimmingCharacters(in: .whitespaces)
-            guard !times.isEmpty, !text.isEmpty else { continue }
+            guard !times.isEmpty else {
+                if let milliseconds = offsetMilliseconds(in: trimmed) {
+                    offsetMs = milliseconds
+                }
+                continue
+            }
 
+            let text = cleanText(trimmed[textStart...])
             for time in times {
-                lines.append(LyricLine(id: lines.count, time: time, text: text))
+                entries.append(Entry(time: time, text: text, order: entries.count))
             }
         }
 
-        return lines.sorted { $0.time < $1.time }
+        // The offset applies to every time, wherever the header is in the file.
+        let shift = TimeInterval(offsetMs) / 1000
+        for index in entries.indices {
+            entries[index].time = max(0, entries[index].time - shift)
+        }
+        entries.sort { $0.sortKey < $1.sortKey }
+
+        var lines: [LyricLine] = []
+        for (index, entry) in entries.enumerated() where !entry.isEndMarker {
+            // An end marker right after the line (and any lines sharing its time) is when it ends.
+            var endTime: TimeInterval?
+            if let next = entries[(index + 1)...].first(where: { $0.time > entry.time }), next.isEndMarker {
+                endTime = next.time
+            }
+            lines.append(LyricLine(id: lines.count, time: entry.time, text: entry.text, endTime: endTime))
+        }
+        return lines
     }
 
     static func plainLines(_ plainLyrics: String) -> [LyricLine] {
@@ -59,5 +96,22 @@ enum LRCParser {
             (Double(digits.padding(toLength: 3, withPad: "0", startingAt: 0)) ?? 0) / 1000.0
         } ?? 0
         return minutes * 60 + seconds + fraction
+    }
+
+    /// The milliseconds in an `[offset:+500]` header, or nil if `line` isn't one.
+    private static func offsetMilliseconds(in line: String) -> Int? {
+        let prefix = "[offset:"
+        guard line.lowercased().hasPrefix(prefix), line.hasSuffix("]") else { return nil }
+        return Int(line.dropFirst(prefix.count).dropLast().trimmingCharacters(in: .whitespaces))
+    }
+
+    /// A line's text without enhanced LRC's word timings (`<00:12.34>`, `<00:12:34>`), and
+    /// without the extra spaces they leave behind.
+    private static func cleanText(_ text: Substring) -> String {
+        text
+            .replacingOccurrences(of: #"<\d{1,3}:\d{2}(?:[.:]\d{1,3})?>"#, with: "", options: .regularExpression)
+            // A run keeps its first character, so a lone ideographic space in CJK lyrics stays as written.
+            .replacingOccurrences(of: #"(\s)\s+"#, with: "$1", options: .regularExpression)
+            .trimmingCharacters(in: .whitespaces)
     }
 }

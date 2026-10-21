@@ -8,6 +8,9 @@ struct NowPlayingView: View {
     @State private var translated = TranslatedLyrics()
     /// Models that can translate this song; `nil` when it needs no translation.
     @State private var translationModels: [LyricsTranslation.Model]?
+    /// Shows "Couldn't translate these lyrics" for a few seconds after a failure, since the
+    /// song's other languages may still translate.
+    @State private var showsTranslationFailure = false
     @AppStorage("showRomanization") private var showRomanization = true
     @AppStorage("showTranslation") private var showTranslation = false
     @AppStorage("translationModel") private var translationModel = LyricsTranslation.Model.fast
@@ -23,20 +26,30 @@ struct NowPlayingView: View {
         .task(id: coordinator.track?.artworkURL) {
             await loadArtwork(from: coordinator.track?.artworkURL)
         }
-        .task(id: coordinator.lyricsLanguage) {
-            let models = await LyricsTranslation.models(from: coordinator.lyricsLanguage)
-            // The check for the previous song's language can finish after this one's.
+        .task(id: coordinator.lineLanguages) {
+            let models = await LyricsTranslation.models(from: Set(coordinator.lineLanguages.values))
+            // The check for the previous song's languages can finish after this one's.
             guard !Task.isCancelled else { return }
             translationModels = models
         }
         .modifier(LyricsTranslationModifier(
             lines: coordinator.lines,
             trackID: coordinator.track?.id,
-            language: coordinator.lyricsLanguage,
+            languages: coordinator.lineLanguages,
             model: showTranslation ? activeTranslationModel : nil,
-            currentIndex: coordinator.currentIndex,
+            currentIndex: coordinator.current.lowerBound,
             translated: $translated
         ))
+        .task(id: translated.failed) {
+            guard translated.failed else {
+                withAnimation(.easeInOut(duration: 0.25)) { showsTranslationFailure = false }
+                return
+            }
+            withAnimation(.easeInOut(duration: 0.25)) { showsTranslationFailure = true }
+            try? await Task.sleep(for: .seconds(4))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeInOut(duration: 0.25)) { showsTranslationFailure = false }
+        }
         .onAppear {
             coordinator.start()
         }
@@ -114,14 +127,15 @@ struct NowPlayingView: View {
             )
         } else if coordinator.lines.isEmpty {
             if let status = coordinator.lyricsStatus, status != PlaybackCoordinator.loadingStatus {
-                LyricsStatusView(symbol: "text.quote", text: status)
+                LyricsStatusView(symbol: "text.quote", text: status, action: retryAction)
             } else {
+                // Also while Try Again runs, so its button doesn't stay up.
                 LyricsStatusView(symbol: nil, text: PlaybackCoordinator.loadingStatus)
             }
         } else {
             LyricsScrollView(
                 lines: coordinator.lines,
-                currentIndex: coordinator.currentIndex,
+                current: coordinator.current,
                 romanized: shownRomanization,
                 translated: shownTranslation,
                 translating: showsTranslation ? translated.pending : [],
@@ -133,7 +147,7 @@ struct NowPlayingView: View {
                 isPlaying: coordinator.isPlaying
             )
             .overlay(alignment: .top) {
-                if showsTranslation && translated.failed {
+                if showsTranslation && showsTranslationFailure {
                     Text("Couldn't translate these lyrics")
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(.white)
@@ -141,9 +155,16 @@ struct NowPlayingView: View {
                         .padding(.vertical, 8)
                         .glassEffect(.regular, in: .capsule)
                         .padding(.top, 8)
+                        .transition(.opacity.combined(with: .move(edge: .top)))
                 }
             }
         }
+    }
+
+    /// Try Again, after lyrics failed to load for network or server reasons.
+    private var retryAction: LyricsStatusView.Action? {
+        guard coordinator.canRetryLyrics else { return nil }
+        return LyricsStatusView.Action(title: "Try Again") { coordinator.retryLyrics() }
     }
 
     /// Romanization to show under each line, if it's switched on.
@@ -324,20 +345,25 @@ private struct NowPlayingLayout: Layout {
         }
 
         // Header of small art, title, and buttons; lyrics across the screen; controls at the bottom.
+        // Large text can make the title taller than the art, so the header grows to fit it,
+        // with everything centered on it.
         let headerY = bounds.minY + 8
-        let headerHeight: CGFloat = 56
-        let artwork = CGRect(x: bounds.minX + 20, y: headerY, width: headerHeight, height: headerHeight)
+        let side: CGFloat = 56
+        let buttonsX = bounds.maxX - 20 - buttonsSize.width
+        let titleX = bounds.minX + 20 + side + 14
+        let titleWidth = max(0, buttonsX - 8 - titleX)
+        let titleHeight = height(of: pieces[.title], width: titleWidth)
+        let headerHeight = max(side, titleHeight)
+        let artwork = CGRect(x: bounds.minX + 20, y: headerY + (headerHeight - side) / 2, width: side, height: side)
         let buttons = CGRect(
-            x: bounds.maxX - 20 - buttonsSize.width,
+            x: buttonsX,
             y: headerY + (headerHeight - buttonsSize.height) / 2,
             width: buttonsSize.width,
             height: buttonsSize.height
         )
-        let titleX = artwork.maxX + 14
-        let titleWidth = max(0, buttons.minX - 8 - titleX)
-        let titleHeight = height(of: pieces[.title], width: titleWidth)
         let title = CGRect(x: titleX, y: headerY + (headerHeight - titleHeight) / 2, width: titleWidth, height: titleHeight)
-        let lyrics = CGRect(x: bounds.minX, y: artwork.maxY, width: bounds.width, height: max(0, controls.minY - artwork.maxY))
+        let lyricsTop = headerY + headerHeight
+        let lyrics = CGRect(x: bounds.minX, y: lyricsTop, width: bounds.width, height: max(0, controls.minY - lyricsTop))
         return [.artwork: artwork, .title: title, .buttons: buttons, .lyrics: lyrics, .controls: controls]
     }
 
@@ -377,13 +403,15 @@ private struct NowPlayingLayout: Layout {
         }
 
         // Small art, title, and controls centered in a left column as one block; lyrics fill
-        // the right under the buttons.
+        // the right under the buttons. When large text makes the block too tall for the
+        // screen, the art shrinks to make room.
         let columnWidth = bounds.width * 0.34
-        let side = min(bounds.height * 0.36, bounds.width * 0.28)
         let x = bounds.minX + 24
         let titleHeight = height(of: pieces[.title], width: columnWidth)
         let controlsHeight = height(of: pieces[.controls], width: columnWidth)
-        let blockTop = bounds.midY - (side + 14 + titleHeight + 14 + controlsHeight) / 2
+        let textHeight = 14 + titleHeight + 14 + controlsHeight
+        let side = max(0, min(bounds.height * 0.36, bounds.width * 0.28, bounds.height - textHeight))
+        let blockTop = bounds.midY - (side + textHeight) / 2
         let artwork = CGRect(x: x, y: blockTop, width: side, height: side)
         let title = CGRect(x: x, y: artwork.maxY + 14, width: columnWidth, height: titleHeight)
         let controls = CGRect(x: x, y: title.maxY + 14, width: columnWidth, height: controlsHeight)
@@ -397,21 +425,24 @@ private struct NowPlayingLayout: Layout {
     private func padPortrait(in bounds: CGRect, _ pieces: Pieces) -> [Piece: CGRect] {
         let inset = lyricsInset
         let headerY = bounds.minY + 8
-        let headerHeight: CGFloat = 76
+        // The small art's side, and the header's height unless large text makes the title taller.
+        let smallSide: CGFloat = 76
         let buttonsSize = size(of: pieces[.buttons])
-        let buttons = CGRect(
-            x: bounds.maxX - 28 - buttonsSize.width,
-            y: headerY + (headerHeight - buttonsSize.height) / 2,
-            width: buttonsSize.width,
-            height: buttonsSize.height
-        )
+        let buttonsX = bounds.maxX - 28 - buttonsSize.width
 
         if artworkEnlarged {
             // Large art centered under the buttons, then lyrics, title, and controls in one column.
+            // The buttons stay where the header has them at its usual height.
+            let buttons = CGRect(
+                x: buttonsX,
+                y: headerY + (smallSide - buttonsSize.height) / 2,
+                width: buttonsSize.width,
+                height: buttonsSize.height
+            )
             let side = min(bounds.width - 96, bounds.height * 0.36)
             let column = min(bounds.width - 96, 640)
             let columnX = bounds.midX - column / 2
-            let artwork = CGRect(x: bounds.midX - side / 2, y: headerY + headerHeight + 4, width: side, height: side)
+            let artwork = CGRect(x: bounds.midX - side / 2, y: headerY + smallSide + 4, width: side, height: side)
             let controlsHeight = height(of: pieces[.controls], width: column)
             let controls = CGRect(x: columnX, y: bounds.maxY - 8 - controlsHeight, width: column, height: controlsHeight)
             let titleHeight = height(of: pieces[.title], width: column)
@@ -428,10 +459,19 @@ private struct NowPlayingLayout: Layout {
         }
 
         // Header of small art, title, and buttons; lyrics in a readable width; controls at the bottom.
-        let artwork = CGRect(x: bounds.minX + 28, y: headerY, width: headerHeight, height: headerHeight)
-        let titleX = artwork.maxX + 18
-        let titleWidth = max(0, buttons.minX - 8 - titleX)
+        // Large text can make the title taller than the art, so the header grows to fit it,
+        // with everything centered on it.
+        let titleX = bounds.minX + 28 + smallSide + 18
+        let titleWidth = max(0, buttonsX - 8 - titleX)
         let titleHeight = height(of: pieces[.title], width: titleWidth)
+        let headerHeight = max(smallSide, titleHeight)
+        let artwork = CGRect(x: bounds.minX + 28, y: headerY + (headerHeight - smallSide) / 2, width: smallSide, height: smallSide)
+        let buttons = CGRect(
+            x: buttonsX,
+            y: headerY + (headerHeight - buttonsSize.height) / 2,
+            width: buttonsSize.width,
+            height: buttonsSize.height
+        )
         let title = CGRect(x: titleX, y: headerY + (headerHeight - titleHeight) / 2, width: titleWidth, height: titleHeight)
         let controlsWidth = min(600, bounds.width - 48)
         let controlsHeight = height(of: pieces[.controls], width: controlsWidth)
@@ -442,11 +482,12 @@ private struct NowPlayingLayout: Layout {
             height: controlsHeight
         )
         let lyricsWidth = min(760, bounds.width)
+        let lyricsTop = headerY + headerHeight
         let lyrics = CGRect(
             x: bounds.midX - lyricsWidth / 2,
-            y: artwork.maxY,
+            y: lyricsTop,
             width: lyricsWidth,
-            height: max(0, controls.minY - artwork.maxY)
+            height: max(0, controls.minY - lyricsTop)
         )
         return [.artwork: artwork, .title: title, .buttons: buttons, .lyrics: lyrics, .controls: controls]
     }
@@ -490,15 +531,19 @@ private struct NowPlayingLayout: Layout {
         }
 
         // Art, title, and controls centered in a left column as one block; lyrics fill the right.
+        // When large text makes the block too tall for the screen, the art shrinks to make
+        // room, while the title and controls keep the width it would have had.
         let columnWidth = bounds.width * 0.34
-        let side = min(bounds.height * 0.36, bounds.width * 0.28)
-        let titleHeight = height(of: pieces[.title], width: side)
-        let controlsHeight = height(of: pieces[.controls], width: side)
-        let x = bounds.minX + 24 + (columnWidth - side) / 2
-        let blockTop = bounds.midY - (side + 14 + titleHeight + 14 + controlsHeight) / 2
+        let blockWidth = min(bounds.height * 0.36, bounds.width * 0.28)
+        let titleHeight = height(of: pieces[.title], width: blockWidth)
+        let controlsHeight = height(of: pieces[.controls], width: blockWidth)
+        let textHeight = 14 + titleHeight + 14 + controlsHeight
+        let side = max(0, min(blockWidth, bounds.height - textHeight))
+        let x = bounds.minX + 24 + (columnWidth - blockWidth) / 2
+        let blockTop = bounds.midY - (side + textHeight) / 2
         let artwork = CGRect(x: x, y: blockTop, width: side, height: side)
-        let title = CGRect(x: x, y: artwork.maxY + 14, width: side, height: titleHeight)
-        let controls = CGRect(x: x, y: title.maxY + 14, width: side, height: controlsHeight)
+        let title = CGRect(x: x, y: artwork.maxY + 14, width: blockWidth, height: titleHeight)
+        let controls = CGRect(x: x, y: title.maxY + 14, width: blockWidth, height: controlsHeight)
         let lyricsX = bounds.minX + 24 + columnWidth + 32
         let lyrics = CGRect(x: lyricsX, y: top, width: bounds.maxX - 24 - lyricsX, height: bounds.maxY - top)
         return [.artwork: artwork, .title: title, .buttons: buttons, .lyrics: lyrics, .controls: controls]

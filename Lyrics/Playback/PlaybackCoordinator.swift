@@ -9,34 +9,49 @@ enum RomanizationSource: Equatable {
     case netEase(allLines: Bool)
 }
 
+/// The playback position, published on its own so only the progress bar redraws as it ticks.
+@MainActor
+final class PlaybackClock: ObservableObject {
+    @Published fileprivate(set) var progressMs = 0
+}
+
 @MainActor
 final class PlaybackCoordinator: ObservableObject {
     static let shared = PlaybackCoordinator()
     static let loadingStatus = "Loading lyrics…"
 
     @Published private(set) var lines: [LyricLine] = []
-    @Published private(set) var currentIndex: Int = 0
-    @Published private(set) var currentLine: LyricLine?
-    @Published private(set) var previousLine: LyricLine?
-    @Published private(set) var nextLine: LyricLine?
+    /// Lines being sung now: one, or several that share a timestamp. Between lines (the intro, an
+    /// instrumental break, the outro) it's empty, positioned at the next line to be sung
+    /// (`lines.count` once the last line has ended). Always `0..<0` for plain (unsynced) lyrics.
+    @Published private(set) var current: Range<Int> = 0..<0
     @Published private(set) var lyricsStatus: String?
+    /// True when loading failed for network or server reasons (never for "not found"), so the
+    /// status can offer Try Again.
+    @Published private(set) var canRetryLyrics = false
     /// Spotify polling error or idle message, shown when there is no track.
     @Published private(set) var playerStatus: String?
     @Published private(set) var accountName: String?
     @Published private(set) var playbackError: String?
-    /// Detected language of the loaded lyrics.
+    /// The language most of the lyrics are in.
     @Published private(set) var lyricsLanguage: NLLanguage?
+    /// Language of each line, keyed by line id; lines without letters are left out.
+    @Published private(set) var lineLanguages: [Int: NLLanguage] = [:]
     /// Romanized lyrics keyed by line id; empty for Latin-script songs.
     @Published private(set) var romanizedLines: [Int: String] = [:]
     @Published private(set) var romanizationSource = RomanizationSource.onDevice
     @Published private(set) var track: Track?
-    @Published private(set) var progressMs: Int = 0
     @Published private(set) var isPlaying: Bool = false
+    let clock = PlaybackClock()
 
     private let player = SpotifyPlayerService.shared
     private var cancellables = Set<AnyCancellable>()
     private var tickTask: Task<Void, Never>?
-    private var loadedTrackID: String?
+    /// The lyrics load in flight, retries included.
+    private var loadTask: Task<Void, Never>?
+    /// Bumped for every load, so one still in flight can't overwrite a newer one, even for the
+    /// same song (A, then B, then A again).
+    private var loadGeneration = 0
     /// Gets the next song in the queue ready while this one plays.
     private var upNextTask: Task<Void, Never>?
 
@@ -44,9 +59,7 @@ final class PlaybackCoordinator: ObservableObject {
         player.$track
             .removeDuplicates { $0?.id == $1?.id }
             .sink { [weak self] track in
-                self?.upNextTask?.cancel()
-                Task { await self?.handleTrackChange(track) }
-                self?.upNextTask = Task { await self?.prepareUpNext(after: track) }
+                self?.trackChanged(to: track)
             }
             .store(in: &cancellables)
 
@@ -70,9 +83,13 @@ final class PlaybackCoordinator: ObservableObject {
             .store(in: &cancellables)
 
         player.$isPlaying
+            .removeDuplicates()
             .receive(on: RunLoop.main)
             .sink { [weak self] playing in
-                self?.isPlaying = playing
+                // `tick()` may have caught up already.
+                if self?.isPlaying != playing {
+                    self?.isPlaying = playing
+                }
             }
             .store(in: &cancellables)
     }
@@ -116,62 +133,96 @@ final class PlaybackCoordinator: ObservableObject {
         tick()
     }
 
-    private func handleTrackChange(_ track: Track?) async {
+    // MARK: Lyrics
+
+    /// Tries loading the lyrics again now, after a network or server failure. If it fails too,
+    /// the 30 s retries carry on from here.
+    func retryLyrics() {
+        guard canRetryLyrics, let track else { return }
+        lyricsStatus = Self.loadingStatus
+        loadLyrics(for: track, quickAttempts: 1)
+    }
+
+    /// Clears the last song's lyrics and starts loading this one's.
+    private func trackChanged(to track: Track?) {
+        upNextTask?.cancel()
         self.track = track
-        currentIndex = 0
-        currentLine = nil
-        previousLine = nil
-        nextLine = nil
         lines = []
+        current = 0..<0
+        lineLanguages = [:]
         lyricsLanguage = nil
         romanizedLines = [:]
         romanizationSource = .onDevice
-        loadedTrackID = track?.id
-        lyricsStatus = nil
+        canRetryLyrics = false
+        lyricsStatus = track == nil ? "Nothing playing" : Self.loadingStatus
+        loadLyrics(for: track)
+        upNextTask = Task { [weak self] in await self?.prepareUpNext(after: track) }
+    }
 
+    /// Starts loading `track`'s lyrics in place of any load still in flight.
+    private func loadLyrics(for track: Track?, quickAttempts: Int = 3) {
+        loadTask?.cancel()
+        loadGeneration += 1
         guard let track else {
-            lyricsStatus = "Nothing playing"
+            loadTask = nil
             return
         }
+        let generation = loadGeneration
+        loadTask = Task { [weak self] in
+            await self?.load(track, generation: generation, quickAttempts: quickAttempts)
+        }
+    }
 
-        lyricsStatus = Self.loadingStatus
-        let maxAttempts = 3
-        for attempt in 1...maxAttempts {
+    /// After network and server failures (LRCLIB 503s under load), the first `quickAttempts`
+    /// tries come a few seconds apart, then one every 30 s for as long as the song is current.
+    private func load(_ track: Track, generation: Int, quickAttempts: Int) async {
+        for attempt in 1... {
             do {
                 let fetched = try await LyricsService.shared.lyrics(for: track)
-                guard loadedTrackID == track.id else { return }
+                guard generation == loadGeneration else { return }
+                let languages = Romanizer.lineLanguages(of: fetched)
                 lines = fetched
-                lyricsLanguage = Romanizer.language(of: fetched)
-                romanizedLines = Romanizer.romanize(fetched, language: lyricsLanguage)
+                lineLanguages = languages
+                romanizedLines = Romanizer.romanize(fetched, languages: languages)
+                lyricsLanguage = Romanizer.mainLanguage(of: fetched, languages: languages)
+                canRetryLyrics = false
                 lyricsStatus = fetched.isEmpty ? "No lyrics" : nil
                 tick()
-                await applyNetEaseRomanization(track: track, lines: fetched)
+                await applyNetEaseRomanization(track: track, lines: fetched, generation: generation)
                 return
             } catch LyricsError.notFound {
-                guard loadedTrackID == track.id else { return }
+                guard generation == loadGeneration else { return }
+                canRetryLyrics = false
                 lyricsStatus = LyricsError.notFound.localizedDescription
                 return
             } catch {
-                // Network or server trouble (LRCLIB 503s under load): back off and retry.
-                guard loadedTrackID == track.id else { return }
-                guard attempt < maxAttempts else {
-                    lyricsStatus = error.localizedDescription
-                    return
+                guard generation == loadGeneration else { return }
+                // Some messages end in a period, which the note after it would double up.
+                let message = error.localizedDescription.trimmingCharacters(in: CharacterSet(charactersIn: "."))
+                let wait: Int
+                if attempt < quickAttempts {
+                    lyricsStatus = "\(message), retrying…"
+                    wait = attempt * 3
+                } else {
+                    // An outage can last a while; keep trying quietly, and let Try Again skip the wait.
+                    canRetryLyrics = true
+                    lyricsStatus = "\(message). Trying again every 30 seconds."
+                    wait = 30
                 }
-                lyricsStatus = "\(error.localizedDescription), retrying…"
-                try? await Task.sleep(nanoseconds: UInt64(attempt) * 3_000_000_000)
-                guard loadedTrackID == track.id else { return }
+                try? await Task.sleep(for: .seconds(wait))
+                // A cancelled sleep returns at once, so this also keeps a cancelled load from spinning.
+                guard generation == loadGeneration, !Task.isCancelled else { return }
             }
         }
     }
 
     /// Prefers NetEase's romanization (it has Cantonese readings, for one); on-device
     /// romanization is already showing and stays for any lines NetEase can't match.
-    private func applyNetEaseRomanization(track: Track, lines: [LyricLine]) async {
+    private func applyNetEaseRomanization(track: Track, lines: [LyricLine], generation: Int) async {
         // Latin-script songs need no romanization, so their titles aren't sent to NetEase.
         guard !romanizedLines.isEmpty else { return }
         let remote = await NetEaseLyricsService.shared.romanization(for: track, lines: lines)
-        guard loadedTrackID == track.id else { return }
+        guard generation == loadGeneration else { return }
 
         let matched = remote.filter { romanizedLines[$0.key] != nil }
         // Below half coverage it's likely a different version; keep one consistent system.
@@ -208,44 +259,50 @@ final class PlaybackCoordinator: ObservableObject {
             return
         }
 
-        let language = Romanizer.language(of: lines)
+        let languages = Romanizer.lineLanguages(of: lines)
         // Like the playing song, Latin-script titles aren't sent to NetEase.
-        if !Romanizer.romanize(lines, language: language).isEmpty {
+        if !Romanizer.romanize(lines, languages: languages).isEmpty {
             _ = await NetEaseLyricsService.shared.romanization(for: next, lines: lines)
         }
         guard !Task.isCancelled, UserDefaults.standard.bool(forKey: "showTranslation") else { return }
         let preferred = UserDefaults.standard.string(forKey: "translationModel").flatMap(LyricsTranslation.Model.init) ?? .fast
-        await LyricsTranslation.prepare(lines: lines, trackID: next.id, language: language, preferred: preferred)
+        await LyricsTranslation.prepare(lines: lines, trackID: next.id, languages: languages, preferred: preferred)
     }
 
+    // MARK: Position
+
     private func tick() {
-        progressMs = player.interpolatedProgressMs
-        isPlaying = player.isPlaying
-        track = player.track
-
-        guard !lines.isEmpty else {
-            currentLine = nil
-            previousLine = nil
-            nextLine = nil
-            return
+        let progressMs = player.interpolatedProgressMs
+        // Only changes are published, so a paused or idle screen doesn't redraw five times a second.
+        if clock.progressMs != progressMs {
+            clock.progressMs = progressMs
+        }
+        if isPlaying != player.isPlaying {
+            isPlaying = player.isPlaying
+        }
+        if track != player.track {
+            track = player.track
         }
 
-        let seconds = Double(progressMs) / 1000.0
-        var index = 0
+        let sung = sungLines(at: progressMs)
+        if sung != current {
+            current = sung
+        }
+    }
+
+    /// The lines sung at `progressMs`, as `current` describes them.
+    private func sungLines(at progressMs: Int) -> Range<Int> {
         // Plain lyrics' times are evenly spaced placeholders, so there's no sung line to follow.
-        for (i, line) in lines.enumerated() where line.isSynced {
-            if line.time <= seconds {
-                index = i
-            } else {
-                break
-            }
+        guard lines.first?.isSynced == true else { return 0..<0 }
+        let seconds = Double(progressMs) / 1000
+        // Lines are sorted by time; before the first one starts, it's the intro.
+        guard let last = lines.lastIndex(where: { $0.time <= seconds }) else { return 0..<0 }
+        if let end = lines[last].endTime, seconds >= end {
+            // An instrumental break, or the outro after the last line.
+            return (last + 1)..<(last + 1)
         }
-
-        if index != currentIndex || currentLine == nil {
-            currentIndex = index
-            currentLine = lines[index]
-            previousLine = index > 0 ? lines[index - 1] : nil
-            nextLine = index + 1 < lines.count ? lines[index + 1] : nil
-        }
+        // Lines that share a timestamp are sung together, like a line and its translation.
+        let start = lines.firstIndex { $0.time == lines[last].time } ?? last
+        return start..<(last + 1)
     }
 }

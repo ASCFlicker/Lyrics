@@ -7,21 +7,25 @@ struct LoginView: View {
 
     var body: some View {
         GeometryReader { geo in
-            Group {
-                if geo.size.width > geo.size.height {
-                    HStack(spacing: 56) {
-                        hero
-                        actions
-                    }
-                } else {
-                    VStack(spacing: 40) {
-                        hero
-                        actions
+            // Centered on the screen, scrolling only when the largest text sizes make it taller.
+            ScrollView {
+                Group {
+                    if geo.size.width > geo.size.height {
+                        HStack(spacing: 56) {
+                            hero
+                            actions
+                        }
+                    } else {
+                        VStack(spacing: 40) {
+                            hero
+                            actions
+                        }
                     }
                 }
+                .padding(32)
+                .frame(maxWidth: .infinity, minHeight: geo.size.height)
             }
-            .padding(32)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .scrollBounceBehavior(.basedOnSize)
         }
         .background { MeshBackdrop(colors: MeshBackdrop.spotify) }
     }

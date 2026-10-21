@@ -5,7 +5,7 @@ import SwiftUI
 /// Latin-script song in the device language).
 struct LyricsOptionsMenu: View {
     @ObservedObject var coordinator: PlaybackCoordinator
-    /// Translation models for this song's language; `nil` when it needs no translation.
+    /// Translation models for this song's languages; `nil` when no line needs translation.
     let translationModels: [LyricsTranslation.Model]?
     @Binding var showRomanization: Bool
     @Binding var showTranslation: Bool

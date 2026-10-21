@@ -16,8 +16,11 @@ struct MeshBackdrop: View {
         Color(red: 0.01, green: 0.04, blue: 0.04), Color(red: 0.03, green: 0.12, blue: 0.08), Color(red: 0.01, green: 0.05, blue: 0.06)
     ]
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30)) { context in
+        // Holds still with Reduce Motion on.
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduceMotion)) { context in
             MeshGradient(
                 width: 3,
                 height: 3,

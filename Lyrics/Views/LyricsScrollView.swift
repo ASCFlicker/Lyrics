@@ -2,7 +2,9 @@ import SwiftUI
 
 struct LyricsScrollView: View {
     let lines: [LyricLine]
-    let currentIndex: Int
+    /// The lines being sung, as `PlaybackCoordinator.current` describes them: empty between
+    /// lines, positioned at the next one.
+    let current: Range<Int>
     /// Romanized text by line id, shown under each line.
     var romanized: [Int: String] = [:]
     /// Translated text by line id, shown under each line.
@@ -17,10 +19,15 @@ struct LyricsScrollView: View {
     var isPlaying = true
 
     @Environment(\.isLargeLayout) private var isLarge
+    /// VoiceOver reads the line its focus is on, and following the song would scroll that
+    /// focus away, so the view stays put while it runs.
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
     /// The user scrolled the lyrics to read them: every line shows clearly, and the view stops
     /// following the song until a few seconds after they let go.
     @State private var isBrowsing = false
     @State private var browsingEnd: Task<Void, Never>?
+    /// Whether the user's finger is on the lyrics, so a resize doesn't move them under it.
+    @State private var scrollPhase = ScrollPhase.idle
     @State private var position = ScrollPosition(idType: Int.self)
     /// The latest scroll offset, kept in a box so scrolling doesn't redraw the view every frame.
     @State private var offset = Offset()
@@ -40,6 +47,7 @@ struct LyricsScrollView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: isLarge ? 32 : 24) {
                     ForEach(Array(lines.enumerated()), id: \.element.id) { index, line in
+                        let canSelect = line.isSynced && onSelect != nil
                         LyricLineView(
                             text: line.text,
                             romanized: romanized[line.id],
@@ -47,16 +55,18 @@ struct LyricsScrollView: View {
                             isTranslating: translating.contains(line.id),
                             seed: line.id,
                             // Plain lyrics have no sung line, so every line shows clearly.
-                            offset: line.isSynced ? index - currentIndex : 0,
+                            offset: line.isSynced ? distance(of: index) : 0,
                             isLarge: isLarge,
                             isBrowsing: isBrowsing
                         )
                         .id(line.id)
                         .contentShape(.rect)
-                        .onTapGesture {
-                            guard line.isSynced else { return }
-                            onSelect?(line)
-                        }
+                        .onTapGesture { select(line) }
+                        // One element per line, read with its romanization and translation.
+                        .accessibilityElement(children: .combine)
+                        .accessibilityAddTraits(canSelect ? .isButton : [])
+                        .accessibilityHint(canSelect ? "Plays from this line" : "")
+                        .accessibilityAction { select(line) }
                     }
 
                     if let footer {
@@ -72,11 +82,17 @@ struct LyricsScrollView: View {
             .scrollIndicators(.hidden)
             .mask(edgeFade)
             .onAppear { scroll(proxy, animated: false) }
-            .onChange(of: currentIndex) { follow(proxy) }
+            .onChange(of: current) { follow(proxy) }
             .onChange(of: lines) {
                 stopBrowsing(proxy, animated: false)
             }
+            // Romanization and translation change the lines' heights, which pushes the sung line
+            // off its anchor (turning translation on while paused, say), so go back to it.
+            .onChange(of: romanized) { follow(proxy) }
+            .onChange(of: translated) { follow(proxy) }
+            .onChange(of: translating) { follow(proxy) }
             .onScrollPhaseChange { _, phase in
+                scrollPhase = phase
                 switch phase {
                 case .interacting:
                     browsingEnd?.cancel()
@@ -94,6 +110,11 @@ struct LyricsScrollView: View {
                     browsingEnd?.cancel()
                 }
             }
+            // Here rather than in the linger's task, which holds the view as it was when the
+            // user let go, so this goes to the line sung now.
+            .onChange(of: isBrowsing) {
+                if !isBrowsing { follow(proxy) }
+            }
             .scrollPosition($position)
             .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { _, y in
                 offset.y = y
@@ -103,9 +124,9 @@ struct LyricsScrollView: View {
             // mid-animation, since it measures the in-between size, so shift the offset by
             // what keeps the anchor's content at the anchor, gliding along with the resize.
             // Once it settles, scroll to the line itself, which only moves anything when a new
-            // width rewrapped the lines.
+            // width rewrapped the lines. Mid-drag the lines stay under the user's finger instead.
             .onGeometryChange(for: CGSize.self) { $0.size } action: { old, new in
-                guard old.height > 0, old != new else { return }
+                guard old.height > 0, old != new, scrollPhase != .interacting else { return }
                 withAnimation(.artworkResize) {
                     position.scrollTo(y: max(0, offset.y + Self.anchor.y * (old.height - new.height)))
                 } completion: {
@@ -120,9 +141,28 @@ struct LyricsScrollView: View {
         lines.first?.isSynced ?? true
     }
 
-    /// Keeps the sung line in view, unless the user is reading elsewhere.
+    /// How far line `index` is from the sung lines: negative once sung, 0 while being sung,
+    /// positive still to come. Between lines, the next one to be sung is 1.
+    private func distance(of index: Int) -> Int {
+        if index < current.lowerBound { return index - current.lowerBound }
+        return current.contains(index) ? 0 : index - current.upperBound + 1
+    }
+
+    /// The line kept at the anchor: the first one being sung, or the next one between lines
+    /// (the last line once they've all been sung).
+    private var anchorIndex: Int {
+        min(current.lowerBound, lines.count - 1)
+    }
+
+    /// Plays from `line`, when it's synced and playback can be controlled.
+    private func select(_ line: LyricLine) {
+        guard line.isSynced else { return }
+        onSelect?(line)
+    }
+
+    /// Keeps the sung line in view, unless the user is reading elsewhere or VoiceOver is on.
     private func follow(_ proxy: ScrollViewProxy) {
-        guard !isBrowsing, isSynced else { return }
+        guard !isBrowsing, isSynced, !voiceOverEnabled else { return }
         scroll(proxy, animated: true)
     }
 
@@ -132,10 +172,12 @@ struct LyricsScrollView: View {
         browsingEnd = Task {
             try? await Task.sleep(for: Self.browsingLinger)
             guard !Task.isCancelled else { return }
-            stopBrowsing(proxy, animated: true)
+            // `onChange(of: isBrowsing)` returns to the sung line, unless VoiceOver is on.
+            withAnimation(.easeInOut(duration: 0.4)) { isBrowsing = false }
         }
     }
 
+    /// Ends browsing and goes to the sung line, even under VoiceOver, for a new song's lyrics.
     private func stopBrowsing(_ proxy: ScrollViewProxy, animated: Bool) {
         browsingEnd?.cancel()
         withAnimation(.easeInOut(duration: 0.4)) { isBrowsing = false }
@@ -143,8 +185,9 @@ struct LyricsScrollView: View {
     }
 
     private func scroll(_ proxy: ScrollViewProxy, animated: Bool) {
-        guard lines.indices.contains(currentIndex) else { return }
-        let id = lines[currentIndex].id
+        let index = anchorIndex
+        guard lines.indices.contains(index) else { return }
+        let id = lines[index].id
         if animated {
             withAnimation(.spring(response: 0.6, dampingFraction: 0.9)) {
                 proxy.scrollTo(id, anchor: Self.anchor)
@@ -228,6 +271,13 @@ struct LyricsStatusView: View {
     /// `nil` shows a spinner.
     let symbol: String?
     let text: String
+    /// A button under the text, like Try Again after a failed load.
+    var action: Action?
+
+    struct Action {
+        let title: String
+        let perform: @MainActor () -> Void
+    }
 
     var body: some View {
         VStack(spacing: 14) {
@@ -242,6 +292,13 @@ struct LyricsStatusView: View {
             Text(text)
                 .font(.headline)
                 .multilineTextAlignment(.center)
+            if let action {
+                Button(action: action.perform) {
+                    Text(action.title)
+                        .font(.subheadline.weight(.semibold))
+                }
+                .buttonStyle(.glass)
+            }
         }
         .foregroundStyle(.white.opacity(0.85))
         .padding(.horizontal, 28)

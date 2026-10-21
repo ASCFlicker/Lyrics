@@ -6,4 +6,8 @@ struct LyricLine: Identifiable, Equatable, Hashable, Codable {
     let text: String
     /// False for plain lyrics, whose times are evenly spaced placeholders.
     var isSynced = true
+    /// When the line stops being sung, if the lyrics mark it (LRC does with an empty timestamped
+    /// line before the next one, for instrumental breaks and the outro); nil means it lasts until
+    /// the next line.
+    var endTime: TimeInterval? = nil
 }

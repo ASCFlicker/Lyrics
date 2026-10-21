@@ -16,6 +16,10 @@ actor NetEaseLyricsService {
         let romanized: String
     }
 
+    /// A saved "NetEase has none" is looked up again after this long, as NetEase may have added
+    /// a romanization since.
+    private static let noneMaxAge: TimeInterval = 7 * 24 * 60 * 60
+
     /// Spotify track id → NetEase's romanized lines.
     private var cache: [String: [RomanizedLine]] = [:]
 
@@ -25,9 +29,10 @@ actor NetEaseLyricsService {
         let netEase: [RomanizedLine]
         if let cached = cache[track.id] {
             netEase = cached
-        } else if let saved = await LyricsCache.shared.netEase(for: track.id) {
-            netEase = saved
-            cache[track.id] = saved
+        } else if let saved = await LyricsCache.shared.savedNetEase(for: track.id),
+                  !Self.shouldLookUpAgain(saved.lines, savedAt: saved.savedAt) {
+            netEase = saved.lines
+            cache[track.id] = saved.lines
         } else {
             do {
                 if let songID = try await songID(for: track) {
@@ -52,6 +57,14 @@ actor NetEaseLyricsService {
             }
         }
         return result
+    }
+
+    /// Whether a saved lookup should be made again: only "NetEase has none", once it's
+    /// `noneMaxAge` old or from before dates were kept.
+    private static func shouldLookUpAgain(_ lines: [RomanizedLine], savedAt: Date?) -> Bool {
+        guard lines.isEmpty else { return false }
+        guard let savedAt else { return true }
+        return Date().timeIntervalSince(savedAt) >= noneMaxAge
     }
 
     /// Finds `key` in NetEase's lines: as a whole line; as consecutive lines that together make
@@ -122,16 +135,20 @@ actor NetEaseLyricsService {
             return []
         }
 
-        // Romanized lines carry the same timestamps as NetEase's original lines.
-        var romanizedByTime: [Int: String] = [:]
-        for line in LRCParser.parse(romanized) {
-            romanizedByTime[Self.milliseconds(line.time)] = romanizedByTime[Self.milliseconds(line.time)] ?? line.text
-        }
-
+        // Romanized lines carry the same timestamps as NetEase's original lines, give or take
+        // rounding (one may say .345 where the other says .34), so the nearest one is taken.
+        let romanizations = LRCParser.parse(romanized).map { (ms: Self.milliseconds($0.time), text: $0.text) }
         return LRCParser.parse(original).compactMap { line in
             let key = Self.matchKey(line.text)
-            guard !key.isEmpty, let romanized = romanizedByTime[Self.milliseconds(line.time)] else { return nil }
-            return RomanizedLine(key: key, romanized: romanized)
+            let ms = Self.milliseconds(line.time)
+            guard
+                !key.isEmpty,
+                let nearest = romanizations.min(by: { abs($0.ms - ms) < abs($1.ms - ms) }),
+                abs(nearest.ms - ms) <= 50
+            else {
+                return nil
+            }
+            return RomanizedLine(key: key, romanized: nearest.text)
         }
     }
 

@@ -3,25 +3,86 @@ import NaturalLanguage
 
 /// On-device romanization: pinyin for Chinese, romaji for Japanese, Revised Romanization for
 /// Korean, BGN for Russian/Ukrainian, and ASCII transliteration for other non-Latin scripts.
+/// Each line is read in its own language, so a Korean song's Chinese verse gets pinyin.
 enum Romanizer {
-    /// Dominant language of a song's lyrics, or `nil` when it can't be told.
-    static func language(of lines: [LyricLine]) -> NLLanguage? {
-        let recognizer = NLLanguageRecognizer()
-        recognizer.processString(lines.map(\.text).joined(separator: "\n"))
-        return recognizer.dominantLanguage
+    /// Language of each line, keyed by line id. Lines are grouped by script and each group is
+    /// judged as a whole, since a short line alone is easy to misjudge. Lines without letters,
+    /// and lines whose language can't be told, are left out.
+    static func lineLanguages(of lines: [LyricLine]) -> [Int: NLLanguage] {
+        var groups: [Script: [LyricLine]] = [:]
+        for line in lines {
+            if let group = script(of: line.text) {
+                groups[group, default: []].append(line)
+            }
+        }
+
+        var languages: [Int: NLLanguage] = [:]
+        func assign(_ language: NLLanguage?, to group: Script) {
+            guard let language else { return }
+            for line in groups[group] ?? [] {
+                languages[line.id] = language
+            }
+        }
+
+        assign(.korean, to: .korean)
+        assign(.japanese, to: .japanese)
+        if let han = groups[.han] {
+            // Kanji-only lines in a Japanese song are Japanese, which the kana lines around them show.
+            // Without any kana it's a Chinese song.
+            let kana = groups[.japanese] ?? []
+            if !kana.isEmpty,
+               recognize(kana + han, among: [.japanese, .simplifiedChinese, .traditionalChinese]) == .japanese {
+                assign(.japanese, to: .han)
+            } else {
+                assign(recognize(han, among: [.simplifiedChinese, .traditionalChinese]), to: .han)
+            }
+        }
+        for group in [Script.cyrillic, .other, .latin] {
+            if let groupLines = groups[group] {
+                assign(recognize(groupLines), to: group)
+            }
+        }
+        return languages
     }
 
-    /// Romanized text keyed by line id. Lines already in Latin script are left out,
-    /// so the result is empty for English (and similar) songs.
-    static func romanize(_ lines: [LyricLine], language: NLLanguage?) -> [Int: String] {
+    /// Romanized text keyed by line id, each line read in its own language from `languages`.
+    /// Lines already in Latin script are left out, so the result is empty for English (and
+    /// similar) songs.
+    static func romanize(_ lines: [LyricLine], languages: [Int: NLLanguage]) -> [Int: String] {
         var result: [Int: String] = [:]
         for line in lines where containsNonLatinLetters(line.text) {
-            let latin = romanize(line.text, language: language)
+            let latin = romanize(line.text, language: languages[line.id])
             if !latin.isEmpty, latin != line.text {
                 result[line.id] = latin
             }
         }
         return result
+    }
+
+    /// The language a song is mostly in: the most common one among its non-Latin lines (so a
+    /// K-pop song with English hooks is Korean), else among all its lines. A tie goes to the
+    /// language whose first line comes earliest.
+    static func mainLanguage(of lines: [LyricLine], languages: [Int: NLLanguage]) -> NLLanguage? {
+        let nonLatin = lines.filter { containsNonLatinLetters($0.text) && languages[$0.id] != nil }
+        let counted = nonLatin.isEmpty ? lines : nonLatin
+        var counts: [NLLanguage: Int] = [:]
+        var firstHeard: [NLLanguage] = []
+        for line in counted {
+            guard let language = languages[line.id] else { continue }
+            if counts[language] == nil {
+                firstHeard.append(language)
+            }
+            counts[language, default: 0] += 1
+        }
+
+        var best: (language: NLLanguage, count: Int)?
+        for language in firstHeard {
+            let count = counts[language, default: 0]
+            if count > (best?.count ?? 0) {
+                best = (language, count)
+            }
+        }
+        return best?.language
     }
 
     /// Menu label for the romanization system used for `language`.
@@ -54,16 +115,47 @@ enum Romanizer {
             .split { !$0.isLetter }
     }
 
+    // MARK: Languages
+
+    /// The script that decides how a line's language is told.
+    private enum Script {
+        case korean, japanese, han, cyrillic, other, latin
+    }
+
+    /// Checked in this order because Japanese mixes kana with kanji, and Korean sometimes has
+    /// hanja; `nil` for a line without letters.
+    private static func script(of text: String) -> Script? {
+        let scalars = text.unicodeScalars
+        if scalars.contains(where: { hangulSyllable($0) != nil }) { return .korean }
+        if scalars.contains(where: isKana) { return .japanese }
+        if scalars.contains(where: isHan) { return .han }
+        if scalars.contains(where: isCyrillic) { return .cyrillic }
+        if containsNonLatinLetters(text) { return .other }
+        if scalars.contains(where: { $0.properties.isAlphabetic }) { return .latin }
+        return nil
+    }
+
+    /// The language of `lines` taken together, limited to `candidates` when given; `nil` when it
+    /// can't be told.
+    private static func recognize(_ lines: [LyricLine], among candidates: [NLLanguage] = []) -> NLLanguage? {
+        let recognizer = NLLanguageRecognizer()
+        if !candidates.isEmpty {
+            recognizer.languageConstraints = candidates
+        }
+        recognizer.processString(lines.map(\.text).joined(separator: "\n"))
+        guard let language = recognizer.dominantLanguage, language != .undetermined else { return nil }
+        return language
+    }
+
     // MARK: Transforms
 
     private static func romanize(_ text: String, language: NLLanguage?) -> String {
-        if language == .japanese {
-            return japanese(text)
-        }
         if text.unicodeScalars.contains(where: { hangulSyllable($0) != nil }) {
             return korean(text)
         }
         switch language {
+        case .japanese?:
+            return japanese(text)
         case .russian?:
             return cyrillic(text, system: "Russian-Latin/BGN")
         case .ukrainian?:
@@ -90,6 +182,10 @@ enum Romanizer {
         return latin.prefix(1).uppercased() + latin.dropFirst()
     }
 
+    /// The particles は, へ and を are said "wa", "e" and "o", but the tokenizer, which gives them as
+    /// tokens of their own, reads them as written.
+    private static let japaneseParticles = ["は": "wa", "へ": "e", "を": "o"]
+
     /// Kanji have context-dependent readings, so tokenize with the Japanese tokenizer and use
     /// each word's reading; a plain Any-Latin transform would read kanji as Chinese.
     private static func japanese(_ text: String) -> String {
@@ -106,7 +202,9 @@ enum Romanizer {
         while !CFStringTokenizerAdvanceToNextToken(tokenizer).isEmpty {
             let range = CFStringTokenizerGetCurrentTokenRange(tokenizer)
             let token = string.substring(with: NSRange(location: range.location, length: range.length))
-            if let reading = CFStringTokenizerCopyCurrentTokenAttribute(
+            if let particle = japaneseParticles[token] {
+                parts.append(particle)
+            } else if let reading = CFStringTokenizerCopyCurrentTokenAttribute(
                 tokenizer,
                 kCFStringTokenizerAttributeLatinTranscription
             ) as? String {
@@ -138,9 +236,13 @@ enum Romanizer {
         ("", "m"), ("", "b"), ("p", "s"), ("", "s"), ("", "ss"), ("ng", ""), ("", "j"), ("", "ch"),
         ("", "k"), ("", "t"), ("", "p"), ("", "")
     ]
+    /// ㄱ, ㄷ and ㅈ as initials (by choseong index) as they sound next to ㅎ.
+    private static let koreanAspiratedInitials = [0: "k", 3: "t", 12: "ch"]
+    /// Finals (by jongseong index) that merge with a following ㅎ into an aspirated initial.
+    private static let koreanAspiratedFinals = [1: "k", 7: "t", 17: "p", 19: "t", 22: "ch"]
 
     /// Revised Romanization with the common sound changes (liaison, ㄹ assimilation,
-    /// nasalization). ICU's Hangul transform is letter-by-letter, e.g. "naleul" for 나를.
+    /// nasalization, aspiration). ICU's Hangul transform is letter-by-letter, e.g. "naleul" for 나를.
     private static func korean(_ text: String) -> String {
         let scalars = Array(text.unicodeScalars)
         var output = ""
@@ -165,6 +267,14 @@ enum Romanizer {
             case 11?: // silent ㅇ
                 output += koreanLiaison[final].stay
                 carriedInitial = koreanLiaison[final].move
+            case let next? where [6, 15, 27].contains(final) && koreanAspiratedInitials[next] != nil:
+                // ㅎ goes silent and makes a following ㄱ/ㄷ/ㅈ aspirated, while ㄶ and ㅀ keep
+                // their ㄴ and ㄹ: 좋다 → jota, 많다 → manta.
+                output += final == 27 ? "" : koreanFinals[final]
+                carriedInitial = koreanAspiratedInitials[next]
+            case 18? where koreanAspiratedFinals[final] != nil:
+                // A following ㅎ merges with ㄱ/ㄷ/ㅂ/ㅅ/ㅈ the same way: 축하 → chuka.
+                carriedInitial = koreanAspiratedFinals[final]
             case 5? where final == 4 || final == 8, // ㄴ/ㄹ + ㄹ → ll
                  2? where final == 8:               // ㄹ + ㄴ → ll
                 output += "l"
@@ -195,6 +305,19 @@ enum Romanizer {
 
     private static func isHan(_ scalar: Unicode.Scalar) -> Bool {
         (0x4E00...0x9FFF).contains(scalar.value) || (0x3400...0x4DBF).contains(scalar.value)
+    }
+
+    /// Hiragana and katakana letters, full and halfwidth; not kana punctuation such as ・,
+    /// which Chinese lyrics use too.
+    private static func isKana(_ scalar: Unicode.Scalar) -> Bool {
+        guard scalar.properties.isAlphabetic else { return false }
+        return (0x3040...0x30FF).contains(scalar.value)
+            || (0x31F0...0x31FF).contains(scalar.value)
+            || (0xFF66...0xFF9F).contains(scalar.value)
+    }
+
+    private static func isCyrillic(_ scalar: Unicode.Scalar) -> Bool {
+        scalar.properties.isAlphabetic && (0x0400...0x052F).contains(scalar.value)
     }
 
     // MARK: Helpers

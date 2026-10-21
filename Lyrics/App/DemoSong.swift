@@ -13,6 +13,9 @@ enum DemoSong {
     /// The app keeps the paused demo song up this long instead of 5 minutes, so the whole
     /// hold can be watched: paused lyrics stay after the drop, then "Nothing playing" shows.
     static let pausedHold: TimeInterval = 30
+    /// Once "Nothing playing" has shown this long, the demo starts the song again from the
+    /// beginning, so the whole cycle can be watched again without relaunching.
+    static let restartsAfter: TimeInterval = 10
 
     static let track = Track(
         id: "DemoSong0000000000000",
@@ -22,9 +25,11 @@ enum DemoSong {
         album: Album(name: "Demo", images: [])
     )
 
-    /// One line every few seconds, with a mix of short and long lines to show wrapping.
+    /// One line every few seconds, with a mix of short and long lines to show wrapping. The last
+    /// line ends before the song does, so the outro, with no line being sung, shows too.
     static let lines: [LyricLine] = text.enumerated().map { index, line in
-        LyricLine(id: index, time: Double(2_000 + index * lineSpacingMs) / 1000, text: line)
+        let time = Double(2_000 + index * lineSpacingMs) / 1000
+        return LyricLine(id: index, time: time, text: line, endTime: index == text.count - 1 ? time + 3 : nil)
     }
 
     private static let lineSpacingMs = 3_500
