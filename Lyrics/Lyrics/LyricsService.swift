@@ -7,8 +7,8 @@ actor LyricsService {
     private static let syncedMaxAge: TimeInterval = 90 * 24 * 60 * 60
     /// Saved plain or instrumental lyrics are checked again sooner, as someone may have synced them.
     private static let plainMaxAge: TimeInterval = 7 * 24 * 60 * 60
-    /// How long a refresh of saved lyrics waits on each LRCLIB request before settling for them,
-    /// rather than the system's 60 s while lyrics already on the device wait to show.
+    /// How long a refresh of saved lyrics may take in all before settling for them, rather than
+    /// the system's 60 s per request while lyrics already on the device wait to show.
     private static let refreshTimeout: TimeInterval = 5
 
     private var cache: [String: [LyricLine]] = [:]
@@ -29,7 +29,11 @@ actor LyricsService {
 
         let fetched: [LyricLine]
         do {
-            fetched = try await fetch(track: track, timeout: saved == nil ? nil : Self.refreshTimeout)
+            if saved == nil {
+                fetched = try await fetch(track: track, timeout: nil)
+            } else {
+                fetched = try await fetch(track: track, within: Self.refreshTimeout)
+            }
         } catch {
             // A skip or Try Again cancelled this load, which says nothing about LRCLIB; keeping the
             // saved lines here would skip their refresh for the rest of the session.
@@ -60,6 +64,23 @@ actor LyricsService {
         guard let savedAt else { return false }
         let isSynced = lines.contains { $0.isSynced }
         return Date().timeIntervalSince(savedAt) < (isSynced ? syncedMaxAge : plainMaxAge)
+    }
+
+    /// `fetch(track:timeout:)`, given up on after `seconds` in all. A fetch can take two requests,
+    /// and a request's timeout only counts time without data, so per-request limits alone could
+    /// keep saved lyrics waiting far longer.
+    private func fetch(track: Track, within seconds: TimeInterval) async throws -> [LyricLine] {
+        try await withThrowingTaskGroup(of: [LyricLine].self) { group in
+            group.addTask { try await self.fetch(track: track, timeout: seconds) }
+            group.addTask {
+                try await Task.sleep(for: .seconds(seconds))
+                throw URLError(.timedOut)
+            }
+            // Whichever finishes first decides; the other is cancelled.
+            defer { group.cancelAll() }
+            guard let lines = try await group.next() else { throw URLError(.timedOut) }
+            return lines
+        }
     }
 
     /// `timeout` limits each request, or nil for the system's default.

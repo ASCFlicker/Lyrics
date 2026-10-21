@@ -194,7 +194,8 @@ final class PlaybackCoordinator: ObservableObject {
     private func load(_ track: Track, generation: Int, quickAttempts: Int) async {
         for attempt in 1... {
             do {
-                let fetched = try await LyricsService.shared.lyrics(for: track)
+                // Done here rather than when parsing, so lyrics saved before it get it too.
+                let fetched = try await LRCParser.markingNoteBreaks(LyricsService.shared.lyrics(for: track))
                 guard generation == loadGeneration else { return }
                 let languages = Romanizer.lineLanguages(of: fetched)
                 lines = fetched
