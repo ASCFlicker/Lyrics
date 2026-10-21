@@ -55,10 +55,10 @@ actor LyricsService {
 
     /// Whether saved lyrics can be used as they are, without asking LRCLIB again.
     private static func isFresh(_ lines: [LyricLine], savedAt: Date?) -> Bool {
+        // Saved before dates were kept, by a parser that dropped the empty lines marking where a
+        // line ends (and with them instrumental breaks), so fetched once more.
+        guard let savedAt else { return false }
         let isSynced = lines.contains { $0.isSynced }
-        // Saved before dates were kept: synced lyrics are as good as they get, but plain ones
-        // may have been synced since.
-        guard let savedAt else { return isSynced }
         return Date().timeIntervalSince(savedAt) < (isSynced ? syncedMaxAge : plainMaxAge)
     }
 

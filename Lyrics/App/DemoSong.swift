@@ -20,19 +20,28 @@ enum DemoSong {
     static let track = Track(
         id: "DemoSong0000000000000",
         name: "Demo Song",
-        durationMs: lines.count * lineSpacingMs + 8_000,
+        durationMs: introMs + text.count * lineSpacingMs + breakMs + 6_000,
         artists: [Artist(name: "Lyrics Demo")],
         album: Album(name: "Demo", images: [])
     )
 
-    /// One line every few seconds, with a mix of short and long lines to show wrapping. The last
-    /// line ends before the song does, so the outro, with no line being sung, shows too.
+    /// One line every few seconds, with a mix of short and long lines to show wrapping. A long
+    /// intro and an instrumental break midway show the dots, and the last line ends before the
+    /// song does, so the outro, with no line being sung, shows too.
     static let lines: [LyricLine] = text.enumerated().map { index, line in
-        let time = Double(2_000 + index * lineSpacingMs) / 1000
-        return LyricLine(id: index, time: time, text: line, endTime: index == text.count - 1 ? time + 3 : nil)
+        let startMs = introMs + index * lineSpacingMs + (index >= breakBeforeLine ? breakMs : 0)
+        let time = Double(startMs) / 1000
+        // The line before the break and the last line end early, leaving the break and the outro.
+        let endsEarly = index == breakBeforeLine - 1 || index == text.count - 1
+        return LyricLine(id: index, time: time, text: line, endTime: endsEarly ? time + 3 : nil)
     }
 
     private static let lineSpacingMs = 3_500
+    /// Long enough for dots before the first line.
+    private static let introMs = 6_000
+    /// The instrumental break comes before this line.
+    private static let breakBeforeLine = 26
+    private static let breakMs = 10_000
 
     private static let text = [
         "Streetlights hum a quiet tune",
@@ -61,7 +70,6 @@ enum DemoSong {
         "The record keeps on spinning round",
         "Hold on, hold on",
         "We're never coming down",
-        "♪",
         "Slow it down",
         "Feel the floor beneath our feet",
         "Every heartbeat keeps the beat",

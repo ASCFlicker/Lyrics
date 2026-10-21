@@ -136,6 +136,8 @@ struct NowPlayingView: View {
             LyricsScrollView(
                 lines: coordinator.lines,
                 current: coordinator.current,
+                clock: coordinator.clock,
+                instrumentalBreak: coordinator.instrumentalBreak,
                 romanized: shownRomanization,
                 translated: shownTranslation,
                 translating: showsTranslation ? translated.pending : [],

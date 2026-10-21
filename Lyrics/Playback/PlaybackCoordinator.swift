@@ -9,6 +9,16 @@ enum RomanizationSource: Equatable {
     case netEase(allLines: Bool)
 }
 
+/// A long stretch with nothing sung before the next line (the intro, or an instrumental break),
+/// which the lyrics fill with dots that light up until the line starts, as Apple Music does.
+struct InstrumentalBreak: Equatable {
+    /// The line sung when the break ends.
+    let nextIndex: Int
+    /// When the break starts and ends, in seconds into the song.
+    let start: TimeInterval
+    let end: TimeInterval
+}
+
 /// The playback position, published on its own so only the progress bar redraws as it ticks.
 @MainActor
 final class PlaybackClock: ObservableObject {
@@ -19,12 +29,17 @@ final class PlaybackClock: ObservableObject {
 final class PlaybackCoordinator: ObservableObject {
     static let shared = PlaybackCoordinator()
     static let loadingStatus = "Loading lyrics…"
+    /// Shorter gaps are just a breath between lines, and dots would only flicker.
+    static let minimumBreak: TimeInterval = 4
 
     @Published private(set) var lines: [LyricLine] = []
     /// Lines being sung now: one, or several that share a timestamp. Between lines (the intro, an
     /// instrumental break, the outro) it's empty, positioned at the next line to be sung
     /// (`lines.count` once the last line has ended). Always `0..<0` for plain (unsynced) lyrics.
     @Published private(set) var current: Range<Int> = 0..<0
+    /// The break being played through, if it's long enough to show dots; `nil` otherwise, the
+    /// outro included, which has no line to count down to.
+    @Published private(set) var instrumentalBreak: InstrumentalBreak?
     @Published private(set) var lyricsStatus: String?
     /// True when loading failed for network or server reasons (never for "not found"), so the
     /// status can offer Try Again.
@@ -149,6 +164,7 @@ final class PlaybackCoordinator: ObservableObject {
         self.track = track
         lines = []
         current = 0..<0
+        instrumentalBreak = nil
         lineLanguages = [:]
         lyricsLanguage = nil
         romanizedLines = [:]
@@ -288,6 +304,23 @@ final class PlaybackCoordinator: ObservableObject {
         if sung != current {
             current = sung
         }
+        let pause = breakBefore(sung)
+        if pause != instrumentalBreak {
+            instrumentalBreak = pause
+        }
+    }
+
+    /// The break before line `sung.lowerBound` when nothing is being sung, if it's long enough
+    /// for dots.
+    private func breakBefore(_ sung: Range<Int>) -> InstrumentalBreak? {
+        let next = sung.lowerBound
+        // Plain lyrics have no timing, and after the last line there's nothing to wait for.
+        guard sung.isEmpty, lines.indices.contains(next), lines[next].isSynced else { return nil }
+        // The intro starts with the song; a break, when the line before it was marked to end.
+        let start = next == 0 ? 0 : (lines[next - 1].endTime ?? lines[next - 1].time)
+        let end = lines[next].time
+        guard end - start >= Self.minimumBreak else { return nil }
+        return InstrumentalBreak(nextIndex: next, start: start, end: end)
     }
 
     /// The lines sung at `progressMs`, as `current` describes them.
