@@ -56,6 +56,7 @@ actor LyricsService {
             URLQueryItem(name: "album_name", value: track.album.name),
             URLQueryItem(name: "duration", value: String(track.durationSeconds))
         ]
+        components.encodePlusSigns()
 
         guard let url = components.url else { return nil }
         var request = URLRequest(url: url)
@@ -79,6 +80,7 @@ actor LyricsService {
             URLQueryItem(name: "track_name", value: track.name),
             URLQueryItem(name: "artist_name", value: artist)
         ]
+        components.encodePlusSigns()
 
         guard let url = components.url else { return nil }
         var request = URLRequest(url: url)
@@ -91,7 +93,11 @@ actor LyricsService {
         }
 
         let records = try JSONDecoder().decode([LRCLIBRecord].self, from: data)
-        guard let best = records.first(where: { $0.syncedLyrics != nil }) ?? records.first else {
+        // Search also turns up other versions (live, remixes, covers) and other songs with similar
+        // titles; only trust ones as long as this song, as /api/get does.
+        let seconds = Double(track.durationMs) / 1000
+        let sameLength = records.filter { abs(($0.duration ?? 0) - seconds) <= 3 }
+        guard let best = sameLength.first(where: { $0.syncedLyrics != nil }) ?? sameLength.first else {
             return nil
         }
         return lines(from: best)
@@ -105,10 +111,20 @@ actor LyricsService {
             let parsed = LRCParser.parse(synced)
             if !parsed.isEmpty { return parsed }
         }
-        if let plain = record.plainLyrics, !plain.isEmpty {
-            return LRCParser.plainLines(plain)
+        if let plain = record.plainLyrics {
+            // Whitespace-only lyrics have no lines, which would be saved as "No lyrics" for good.
+            let plainLines = LRCParser.plainLines(plain)
+            if !plainLines.isEmpty { return plainLines }
         }
         return nil
+    }
+}
+
+extension URLComponents {
+    /// `URLComponents` leaves `+` as is in query values, but servers read it as a space, so
+    /// "Florence + The Machine" would arrive as "Florence   The Machine".
+    mutating func encodePlusSigns() {
+        percentEncodedQuery = percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
     }
 }
 

@@ -3,6 +3,10 @@ import Foundation
 actor SpotifyAPI {
     static let shared = SpotifyAPI()
 
+    /// Until when Spotify asked us to back off (a 429's Retry-After). Requests before then fail
+    /// here, since sending them anyway would only extend the limit.
+    private var rateLimitedUntil = Date.distantPast
+
     func currentlyPlaying() async throws -> CurrentlyPlaying? {
         try await get("me/player/currently-playing")
     }
@@ -57,6 +61,9 @@ actor SpotifyAPI {
 
     /// Sends a request and returns the body (empty for 204), mapping Spotify's error bodies.
     private func send(_ method: String, _ path: String) async throws -> Data {
+        guard Date() >= rateLimitedUntil else {
+            throw SpotifyAPIError.rateLimited(seconds: Int(rateLimitedUntil.timeIntervalSinceNow.rounded(.up)))
+        }
         let token = try await SpotifyAuthService.shared.validAccessToken()
         var request = URLRequest(url: URL(string: "https://api.spotify.com/v1/\(path)")!)
         request.httpMethod = method
@@ -72,8 +79,16 @@ actor SpotifyAPI {
         }
 
         if http.statusCode == 401 {
-            // Force refresh path on next call
+            // Spotify no longer takes this token (access revoked, or the clock was off when it
+            // was saved), so make the next call refresh it rather than reuse it until it expires.
+            await SpotifyAuthService.shared.invalidateAccessToken(token)
             throw SpotifyAPIError.unauthorized
+        }
+
+        if http.statusCode == 429 {
+            let wait = http.value(forHTTPHeaderField: "Retry-After").flatMap(TimeInterval.init) ?? 5
+            rateLimitedUntil = Date().addingTimeInterval(wait)
+            throw SpotifyAPIError.rateLimited(seconds: Int(wait.rounded(.up)))
         }
 
         guard (200..<300).contains(http.statusCode) else {
@@ -99,6 +114,7 @@ enum SpotifyAPIError: LocalizedError {
     case server(Int, String)
     case premiumRequired
     case noActiveDevice
+    case rateLimited(seconds: Int)
 
     var errorDescription: String? {
         switch self {
@@ -107,6 +123,7 @@ enum SpotifyAPIError: LocalizedError {
         case .server(let code, let body): return "Spotify error \(code): \(body)"
         case .premiumRequired: return "Playback control needs Spotify Premium"
         case .noActiveDevice: return "Open Spotify on a device first"
+        case .rateLimited(let seconds): return "Spotify asked the app to slow down; trying again in \(max(1, seconds)) s"
         }
     }
 }

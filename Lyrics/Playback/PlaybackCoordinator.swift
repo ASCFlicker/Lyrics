@@ -232,7 +232,8 @@ final class PlaybackCoordinator: ObservableObject {
 
         let seconds = Double(progressMs) / 1000.0
         var index = 0
-        for (i, line) in lines.enumerated() {
+        // Plain lyrics' times are evenly spaced placeholders, so there's no sung line to follow.
+        for (i, line) in lines.enumerated() where line.isSynced {
             if line.time <= seconds {
                 index = i
             } else {

@@ -1,42 +1,39 @@
 import Foundation
 
 enum LRCParser {
-    /// Parses LRC timestamps like `[mm:ss.xx]` or `[mm:ss.xxx]`.
+    /// Parses LRC lines like `[mm:ss.xx]text` (or `.xxx`, or `:xx`), including lines sung at
+    /// several times, written `[00:12.00][01:30.00]text`.
     static func parse(_ syncedLyrics: String) -> [LyricLine] {
-        let pattern = #"\[(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?\](.*)"#
+        let pattern = #"\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]"#
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
 
         var lines: [LyricLine] = []
         let rawLines = syncedLyrics.components(separatedBy: .newlines)
 
+        // A byte order mark would keep the first line's timestamp from being at its start.
+        let trimmable = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{FEFF}"))
         for raw in rawLines {
-            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmed = raw.trimmingCharacters(in: trimmable)
             guard !trimmed.isEmpty else { continue }
 
-            let range = NSRange(trimmed.startIndex..., in: trimmed)
-            guard let match = regex.firstMatch(in: trimmed, range: range),
-                  let minutesRange = Range(match.range(at: 1), in: trimmed),
-                  let secondsRange = Range(match.range(at: 2), in: trimmed),
-                  let textRange = Range(match.range(at: 4), in: trimmed)
-            else {
-                continue
+            // Every timestamp at the start of the line; the text follows the last one.
+            var times: [TimeInterval] = []
+            var textStart = trimmed.startIndex
+            while let match = regex.firstMatch(
+                in: trimmed,
+                options: .anchored,
+                range: NSRange(textStart..., in: trimmed)
+            ), let tagRange = Range(match.range, in: trimmed) {
+                times.append(time(of: match, in: trimmed))
+                textStart = tagRange.upperBound
             }
 
-            let minutes = Double(trimmed[minutesRange]) ?? 0
-            let seconds = Double(trimmed[secondsRange]) ?? 0
-            var fraction = 0.0
-            if match.range(at: 3).location != NSNotFound,
-               let fracRange = Range(match.range(at: 3), in: trimmed) {
-                let fracText = String(trimmed[fracRange])
-                let padded = fracText.padding(toLength: 3, withPad: "0", startingAt: 0)
-                fraction = (Double(padded) ?? 0) / 1000.0
+            let text = trimmed[textStart...].trimmingCharacters(in: .whitespaces)
+            guard !times.isEmpty, !text.isEmpty else { continue }
+
+            for time in times {
+                lines.append(LyricLine(id: lines.count, time: time, text: text))
             }
-
-            let text = String(trimmed[textRange]).trimmingCharacters(in: .whitespaces)
-            guard !text.isEmpty else { continue }
-
-            let time = minutes * 60 + seconds + fraction
-            lines.append(LyricLine(id: lines.count, time: time, text: text))
         }
 
         return lines.sorted { $0.time < $1.time }
@@ -49,5 +46,18 @@ enum LRCParser {
             .filter { !$0.isEmpty }
             .enumerated()
             .map { LyricLine(id: $0.offset, time: Double($0.offset) * 5, text: $0.element, isSynced: false) }
+    }
+
+    /// Seconds for a matched `[mm:ss.xx]` tag.
+    private static func time(of match: NSTextCheckingResult, in string: String) -> TimeInterval {
+        func group(_ index: Int) -> String? {
+            Range(match.range(at: index), in: string).map { String(string[$0]) }
+        }
+        let minutes = group(1).flatMap(Double.init) ?? 0
+        let seconds = group(2).flatMap(Double.init) ?? 0
+        let fraction = group(3).map { digits in
+            (Double(digits.padding(toLength: 3, withPad: "0", startingAt: 0)) ?? 0) / 1000.0
+        } ?? 0
+        return minutes * 60 + seconds + fraction
     }
 }

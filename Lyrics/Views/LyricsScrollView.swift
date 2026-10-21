@@ -46,7 +46,8 @@ struct LyricsScrollView: View {
                             translated: translated[line.id],
                             isTranslating: translating.contains(line.id),
                             seed: line.id,
-                            offset: index - currentIndex,
+                            // Plain lyrics have no sung line, so every line shows clearly.
+                            offset: line.isSynced ? index - currentIndex : 0,
                             isLarge: isLarge,
                             isBrowsing: isBrowsing
                         )
@@ -114,13 +115,19 @@ struct LyricsScrollView: View {
         }
     }
 
+    /// Plain lyrics have no sung line to return to, so they stay wherever the user scrolls them.
+    private var isSynced: Bool {
+        lines.first?.isSynced ?? true
+    }
+
     /// Keeps the sung line in view, unless the user is reading elsewhere.
     private func follow(_ proxy: ScrollViewProxy) {
-        guard !isBrowsing else { return }
+        guard !isBrowsing, isSynced else { return }
         scroll(proxy, animated: true)
     }
 
     private func scheduleBrowsingEnd(_ proxy: ScrollViewProxy) {
+        guard isSynced else { return }
         browsingEnd?.cancel()
         browsingEnd = Task {
             try? await Task.sleep(for: Self.browsingLinger)

@@ -48,6 +48,13 @@ enum LyricsTranslation {
         return Locale.Language(identifier: language.rawValue)
     }
 
+    /// The device language, which lyrics are translated into. Not `Locale.current`: that follows
+    /// the app's own localization, which is English whenever the device language isn't one the
+    /// app has, so a French iPhone would get English translations (and none for English songs).
+    static var target: Locale.Language {
+        Locale.Language(identifier: Locale.preferredLanguages.first ?? Locale.current.identifier)
+    }
+
     enum Availability {
         /// Unknown language, or the lyrics are already in the device language.
         case notNeeded
@@ -65,7 +72,7 @@ enum LyricsTranslation {
     /// lyrics need no translation.
     static func models(from language: NLLanguage?) async -> [Model]? {
         guard let source = source(for: language) else { return nil }
-        let target = Locale.current.language
+        let target = Self.target
         guard source.languageCode != target.languageCode else { return nil }
 
         guard #available(iOS 26.4, *) else {
@@ -93,19 +100,19 @@ enum LyricsTranslation {
 
     static func configuration(source: Locale.Language, model: Model) -> TranslationSession.Configuration {
         if #available(iOS 26.4, *) {
-            return TranslationSession.Configuration(source: source, target: nil, preferredStrategy: strategy(for: model))
+            return TranslationSession.Configuration(source: source, target: target, preferredStrategy: strategy(for: model))
         }
-        return TranslationSession.Configuration(source: source, target: nil)
+        return TranslationSession.Configuration(source: source, target: target)
     }
 
     /// Where translations of `source` into the device language by `model` are saved.
     static func cacheKey(source: Locale.Language, model: Model) -> String {
-        "\(source.minimalIdentifier)>\(Locale.current.language.minimalIdentifier)|\(model.rawValue)"
+        "\(source.minimalIdentifier)>\(target.minimalIdentifier)|\(model.rawValue)"
     }
 
     /// Device language name for the menu, e.g. "English".
     static var targetLanguageName: String? {
-        Locale.current.language.languageCode.flatMap { Locale.current.localizedString(forLanguageCode: $0.identifier) }
+        target.languageCode.flatMap { Locale.current.localizedString(forLanguageCode: $0.identifier) }
     }
 
     // MARK: Lines
@@ -169,9 +176,9 @@ enum LyricsTranslation {
 
         let session: TranslationSession
         if #available(iOS 26.4, *) {
-            session = TranslationSession(installedSource: source, target: nil, preferredStrategy: strategy(for: model))
+            session = TranslationSession(installedSource: source, target: target, preferredStrategy: strategy(for: model))
         } else {
-            session = TranslationSession(installedSource: source, target: nil)
+            session = TranslationSession(installedSource: source, target: target)
         }
         let requests = texts.enumerated().map { TranslationSession.Request(sourceText: $1, clientIdentifier: String($0)) }
         do {

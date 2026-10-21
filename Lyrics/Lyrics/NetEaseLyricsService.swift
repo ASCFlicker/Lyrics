@@ -93,6 +93,7 @@ actor NetEaseLyricsService {
             URLQueryItem(name: "type", value: "1"),
             URLQueryItem(name: "limit", value: "10")
         ]
+        components.encodePlusSigns()
         let response: SearchResponse = try await get(components.url!)
         // Require a matching length so remixes and live versions are skipped, and prefer a
         // matching title. A wrong pick is still caught later: its lines won't match the lyrics.
@@ -142,6 +143,11 @@ actor NetEaseLyricsService {
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             throw URLError(.badServerResponse)
         }
+        // Rate limits and bot checks come back as HTTP 200 with an error `code`. Failing them
+        // means the song is asked about again later, rather than saved as having no romanization.
+        if let code = (try? JSONDecoder().decode(Status.self, from: data))?.code, code != 200 {
+            throw URLError(.badServerResponse)
+        }
         return try JSONDecoder().decode(T.self, from: data)
     }
 
@@ -159,6 +165,11 @@ actor NetEaseLyricsService {
             simplified.lowercased().unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }
         ))
     }
+}
+
+/// The status every NetEase response carries; 200 when it worked.
+private struct Status: Decodable {
+    let code: Int?
 }
 
 private struct SearchResponse: Decodable {

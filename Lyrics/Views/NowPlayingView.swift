@@ -24,7 +24,10 @@ struct NowPlayingView: View {
             await loadArtwork(from: coordinator.track?.artworkURL)
         }
         .task(id: coordinator.lyricsLanguage) {
-            translationModels = await LyricsTranslation.models(from: coordinator.lyricsLanguage)
+            let models = await LyricsTranslation.models(from: coordinator.lyricsLanguage)
+            // The check for the previous song's language can finish after this one's.
+            guard !Task.isCancelled else { return }
+            translationModels = models
         }
         .modifier(LyricsTranslationModifier(
             lines: coordinator.lines,
@@ -220,11 +223,15 @@ struct NowPlayingView: View {
         }
         guard
             let (data, _) = try? await URLSession.shared.data(from: url),
-            let image = UIImage(data: data),
-            !Task.isCancelled
+            let image = UIImage(data: data)
         else {
+            // Don't leave the previous song's art up for this one.
+            if !Task.isCancelled {
+                artwork = nil
+            }
             return
         }
+        guard !Task.isCancelled else { return }
         artwork = image
     }
 }

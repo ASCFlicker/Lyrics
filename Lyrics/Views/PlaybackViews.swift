@@ -49,6 +49,13 @@ struct PlaybackPanel: View {
                 }
                 .buttonStyle(.glass)
                 .disabled(auth.isAuthenticating)
+
+                if let error = auth.lastError {
+                    Text(error)
+                        .font(.footnote)
+                        .foregroundStyle(.white.opacity(0.7))
+                        .multilineTextAlignment(.center)
+                }
             }
         }
         .animation(.easeInOut(duration: 0.25), value: coordinator.playbackError)
@@ -163,6 +170,9 @@ struct PlaybackProgressView: View {
 
     private func formatTime(_ ms: Int) -> String {
         let total = max(0, ms / 1000)
+        if total >= 3600 {
+            return String(format: "%d:%02d:%02d", total / 3600, total / 60 % 60, total % 60)
+        }
         return String(format: "%d:%02d", total / 60, total % 60)
     }
 }

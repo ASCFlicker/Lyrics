@@ -11,10 +11,17 @@ final class SpotifyAuthService: NSObject, ObservableObject {
     @Published var lastError: String?
     /// False for sessions signed in before playback control was added; signing in again grants it.
     @Published private(set) var canControlPlayback = false
+    /// Bumped on each completed sign-in, which may be a different account ("Not you?").
+    private(set) var signInGeneration = 0
 
     private var codeVerifier: String?
+    /// The `state` sent with the sign-in; the callback must bring it back unchanged.
+    private var expectedState: String?
     private var authSession: ASWebAuthenticationSession?
     private var presentationContext: AuthPresentationContext?
+    /// The refresh in flight, shared by everyone who needs a token meanwhile, so the refresh
+    /// token isn't spent twice.
+    private var refreshTask: Task<Void, Error>?
 
     private let scopes = [
         "user-read-currently-playing",
@@ -54,6 +61,7 @@ final class SpotifyAuthService: NSObject, ObservableObject {
         codeVerifier = verifier
         let challenge = PKCE.makeCodeChallenge(from: verifier)
         let state = UUID().uuidString
+        expectedState = state
 
         var components = URLComponents(string: "https://accounts.spotify.com/authorize")!
         components.queryItems = [
@@ -83,7 +91,8 @@ final class SpotifyAuthService: NSObject, ObservableObject {
         ) { [weak self] callbackURL, error in
             Task { @MainActor in
                 guard let self else { return }
-                self.isAuthenticating = false
+                // Not until the token exchange is done, so the button can't start a second sign-in.
+                defer { self.isAuthenticating = false }
                 if let error {
                     if (error as NSError).code == ASWebAuthenticationSessionError.canceledLogin.rawValue {
                         return
@@ -101,7 +110,11 @@ final class SpotifyAuthService: NSObject, ObservableObject {
         session.presentationContextProvider = context
         session.prefersEphemeralWebBrowserSession = false
         authSession = session
-        session.start()
+        if !session.start() {
+            // The completion handler never runs in this case.
+            isAuthenticating = false
+            lastError = "Couldn't open the Spotify sign-in page"
+        }
     }
 
     func logout() {
@@ -125,9 +138,20 @@ final class SpotifyAuthService: NSObject, ObservableObject {
         return token
     }
 
+    /// Marks `token` expired after Spotify rejected it, so the next call refreshes it.
+    func invalidateAccessToken(_ token: String) {
+        guard KeychainStore.string(forKey: Keys.accessToken) == token else { return }
+        KeychainStore.delete(forKey: Keys.expiresAt)
+    }
+
     private func handleCallback(_ url: URL) async {
         guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
             lastError = "Invalid callback URL"
+            return
+        }
+        let state = components.queryItems?.first(where: { $0.name == "state" })?.value
+        guard state != nil, state == expectedState else {
+            lastError = "Sign-in response didn't match the request; try again"
             return
         }
         if let error = components.queryItems?.first(where: { $0.name == "error" })?.value {
@@ -140,10 +164,12 @@ final class SpotifyAuthService: NSObject, ObservableObject {
         }
         do {
             try await exchangeCode(code)
+            signInGeneration += 1
             isAuthenticated = true
         } catch {
             lastError = error.localizedDescription
-            isAuthenticated = false
+            // Signing in again to add playback control keeps the session that's still saved.
+            isAuthenticated = KeychainStore.string(forKey: Keys.accessToken) != nil
         }
     }
 
@@ -168,6 +194,16 @@ final class SpotifyAuthService: NSObject, ObservableObject {
     }
 
     private func refreshAccessToken() async throws {
+        if let refreshTask {
+            return try await refreshTask.value
+        }
+        let task = Task { try await performRefresh() }
+        refreshTask = task
+        defer { refreshTask = nil }
+        try await task.value
+    }
+
+    private func performRefresh() async throws {
         guard let refresh = KeychainStore.string(forKey: Keys.refreshToken) else {
             isAuthenticated = false
             throw AuthError.missingToken
@@ -185,6 +221,17 @@ final class SpotifyAuthService: NSObject, ObservableObject {
         request.httpBody = formEncode(body).data(using: .utf8)
 
         let (data, response) = try await URLSession.shared.data(for: request)
+        // Logged out (or signed in again) while this was in flight; don't bring the old session back.
+        guard KeychainStore.string(forKey: Keys.refreshToken) == refresh else {
+            throw AuthError.missingToken
+        }
+        if let http = response as? HTTPURLResponse, http.statusCode == 400 || http.statusCode == 401 {
+            // The refresh token was revoked (e.g. the app's access was removed in Spotify's
+            // settings) or has expired, so only signing in again helps.
+            logout()
+            lastError = "Spotify ended the session. Connect again to continue."
+            throw AuthError.missingToken
+        }
         try storeTokens(data: data, response: response, fallbackRefresh: refresh)
         isAuthenticated = true
     }
@@ -213,11 +260,16 @@ final class SpotifyAuthService: NSObject, ObservableObject {
         scope?.split(separator: " ").contains("user-modify-playback-state") ?? false
     }
 
+    /// Unreserved characters only; `+`, `&` and `=` mean something in a form body.
+    private static let formAllowed = CharacterSet(
+        charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~"
+    )
+
     private func formEncode(_ params: [String: String]) -> String {
         params
             .map { key, value in
-                let k = key.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? key
-                let v = value.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? value
+                let k = key.addingPercentEncoding(withAllowedCharacters: Self.formAllowed) ?? key
+                let v = value.addingPercentEncoding(withAllowedCharacters: Self.formAllowed) ?? value
                 return "\(k)=\(v)"
             }
             .joined(separator: "&")
