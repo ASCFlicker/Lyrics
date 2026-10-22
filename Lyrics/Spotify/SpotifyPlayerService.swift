@@ -1,6 +1,10 @@
 import Foundation
 import OSLog
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 
 @MainActor
 final class SpotifyPlayerService: ObservableObject {
@@ -57,6 +61,23 @@ final class SpotifyPlayerService: ObservableObject {
 
     private init() {
         let center = NotificationCenter.default
+        #if os(macOS)
+        // A Mac app isn't suspended off screen, but it stops polling while its window can't be
+        // seen (minimized, hidden, covered, or the screen locked), as the iOS app does.
+        lifecycleObservers = [
+            center.addObserver(forName: NSApplication.didChangeOcclusionStateNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    let isVisible = NSApp.occlusionState.contains(.visible)
+                    if isVisible, self.onScreenSince == nil {
+                        self.appWillEnterForeground()
+                    } else if !isVisible, self.onScreenSince != nil {
+                        self.appDidEnterBackground()
+                    }
+                }
+            }
+        ]
+        #else
         lifecycleObservers = [
             center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.appDidEnterBackground() }
@@ -65,6 +86,7 @@ final class SpotifyPlayerService: ObservableObject {
                 MainActor.assumeIsolated { self?.appWillEnterForeground() }
             }
         ]
+        #endif
     }
 
     func start() {

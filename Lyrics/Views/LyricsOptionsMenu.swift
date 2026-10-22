@@ -51,6 +51,8 @@ struct LyricsOptionsMenu: View {
             .buttonStyle(.glass)
             .buttonBorderShape(.circle)
             .controlSize(.large)
+            // The Mac otherwise adds a chevron beside the circle.
+            .menuIndicator(.hidden)
             .accessibilityLabel("Lyrics options")
         }
     }
