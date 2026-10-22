@@ -1,6 +1,10 @@
 import AuthenticationServices
 import Foundation
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 
 @MainActor
 final class SpotifyAuthService: NSObject, ObservableObject {
@@ -313,10 +317,14 @@ private struct TokenResponse: Decodable {
 
 private final class AuthPresentationContext: NSObject, ASWebAuthenticationPresentationContextProviding {
     func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
+        #if os(macOS)
+        return NSApp.keyWindow ?? NSApp.windows.first ?? ASPresentationAnchor()
+        #else
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         if let window = scenes.flatMap(\.windows).first(where: \.isKeyWindow) {
             return window
         }
         return scenes.first?.windows.first ?? ASPresentationAnchor()
+        #endif
     }
 }

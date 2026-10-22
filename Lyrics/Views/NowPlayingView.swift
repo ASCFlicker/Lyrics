@@ -4,7 +4,7 @@ struct NowPlayingView: View {
     @ObservedObject var coordinator: PlaybackCoordinator
     @ObservedObject var auth: SpotifyAuthService
 
-    @State private var artwork: UIImage?
+    @State private var artwork: PlatformImage?
     @State private var translated = TranslatedLyrics()
     /// Models that can translate this song; `nil` when it needs no translation.
     @State private var translationModels: [LyricsTranslation.Model]?
@@ -18,7 +18,12 @@ struct NowPlayingView: View {
     @State private var artworkEnlarged = false
     /// In landscape, the art, title, and controls were swiped off to the left, leaving the lyrics.
     @State private var playerHidden = false
+    #if os(macOS)
+    /// The window is big enough for the iPad's arrangements; smaller windows get the iPhone's.
+    @State private var isLarge = true
+    #else
     @Environment(\.isLargeLayout) private var isLarge
+    #endif
 
     var body: some View {
         GeometryReader { geo in
@@ -35,6 +40,10 @@ struct NowPlayingView: View {
                     if !isLandscape { playerHidden = false }
                 }
         }
+        #if os(macOS)
+        .onGeometryChange(for: Bool.self) { $0.size.width >= 720 && $0.size.height >= 540 } action: { isLarge = $0 }
+        .environment(\.isLargeLayout, isLarge)
+        #endif
         .background { ArtworkBackdrop(image: artwork) }
         .task(id: coordinator.track?.artworkURL) {
             await loadArtwork(from: coordinator.track?.artworkURL)
@@ -314,6 +323,8 @@ struct NowPlayingView: View {
         .buttonStyle(.glass)
         .buttonBorderShape(.circle)
         .controlSize(.large)
+        // The Mac otherwise adds a chevron beside the circle.
+        .menuIndicator(.hidden)
         .accessibilityLabel("Account")
     }
 
@@ -324,7 +335,7 @@ struct NowPlayingView: View {
         }
         guard
             let (data, _) = try? await URLSession.shared.data(from: url),
-            let image = UIImage(data: data)
+            let image = PlatformImage(data: data)
         else {
             // Don't leave the previous song's art up for this one.
             if !Task.isCancelled {
@@ -686,7 +697,8 @@ private struct NowPlayingLayout: Layout {
         let title = CGRect(x: x, y: artwork.maxY + 14, width: blockWidth, height: titleHeight)
         let controls = CGRect(x: x, y: title.maxY + 14, width: blockWidth, height: controlsHeight)
         let lyricsX = bounds.minX + 24 + columnWidth + 32
-        let lyrics = CGRect(x: lyricsX, y: top, width: bounds.maxX - 24 - lyricsX, height: bounds.maxY - top)
+        // Capped so the lines stay readable in wide Mac windows; full-screen iPads stay under it.
+        let lyrics = CGRect(x: lyricsX, y: top, width: min(880, bounds.maxX - 24 - lyricsX), height: bounds.maxY - top)
         return [.artwork: artwork, .title: title, .buttons: buttons, .lyrics: lyrics, .controls: controls]
     }
 

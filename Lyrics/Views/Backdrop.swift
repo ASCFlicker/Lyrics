@@ -1,4 +1,25 @@
 import SwiftUI
+#if os(macOS)
+import AppKit
+
+/// Album art as the platform decodes it.
+typealias PlatformImage = NSImage
+#else
+import UIKit
+
+/// Album art as the platform decodes it.
+typealias PlatformImage = UIImage
+#endif
+
+extension Image {
+    init(platformImage: PlatformImage) {
+        #if os(macOS)
+        self.init(nsImage: platformImage)
+        #else
+        self.init(uiImage: platformImage)
+        #endif
+    }
+}
 
 /// Slowly drifting mesh gradient, used behind the login screen and when there is no artwork.
 struct MeshBackdrop: View {
@@ -44,14 +65,14 @@ struct MeshBackdrop: View {
 
 /// Blurred album art behind Now Playing; falls back to the mesh when there is no artwork.
 struct ArtworkBackdrop: View {
-    let image: UIImage?
+    let image: PlatformImage?
 
     var body: some View {
         ZStack {
             if let image {
                 Color.clear
                     .overlay {
-                        Image(uiImage: image)
+                        Image(platformImage: image)
                             .resizable()
                             .scaledToFill()
                             .blur(radius: 60, opaque: true)
@@ -80,7 +101,7 @@ struct ArtworkBackdrop: View {
 
 /// Square album art with a soft shadow, or a placeholder note.
 struct ArtworkView: View {
-    let image: UIImage?
+    let image: PlatformImage?
     var cornerRadius: CGFloat = 12
 
     var body: some View {
@@ -88,7 +109,7 @@ struct ArtworkView: View {
             .aspectRatio(1, contentMode: .fit)
             .overlay {
                 if let image {
-                    Image(uiImage: image)
+                    Image(platformImage: image)
                         .resizable()
                         .scaledToFill()
                 } else {
@@ -107,9 +128,15 @@ struct ArtworkView: View {
 }
 
 extension EnvironmentValues {
+    #if os(macOS)
+    /// A Mac window big enough for the iPad's arrangements, set by `NowPlayingView` from the
+    /// window's size. Smaller windows get the iPhone's.
+    @Entry var isLargeLayout = true
+    #else
     /// Full-screen iPad: both size classes regular. iPhones (even Pro Max in landscape) and
     /// narrow iPad split views are compact in at least one direction and keep the phone layout.
     var isLargeLayout: Bool {
         horizontalSizeClass == .regular && verticalSizeClass == .regular
     }
+    #endif
 }

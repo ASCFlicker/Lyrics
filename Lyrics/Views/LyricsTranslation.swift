@@ -99,7 +99,7 @@ enum LyricsTranslation {
     /// Whether `model` can translate `source` into the device language, after a download if need be.
     static func canTranslate(_ source: Locale.Language, with model: Model) async -> Bool {
         let target = Self.target
-        guard #available(iOS 26.4, *) else {
+        guard #available(iOS 26.4, macOS 26.4, *) else {
             // Earlier systems only have the traditional models.
             guard model == .fast else { return false }
             return await LanguageAvailability().status(from: source, to: target) != .unsupported
@@ -111,13 +111,13 @@ enum LyricsTranslation {
         return status != .unsupported
     }
 
-    @available(iOS 26.4, *)
+    @available(iOS 26.4, macOS 26.4, *)
     static func strategy(for model: Model) -> TranslationSession.Strategy {
         model == .fast ? .lowLatency : .highFidelity
     }
 
     static func configuration(source: Locale.Language, model: Model) -> TranslationSession.Configuration {
-        if #available(iOS 26.4, *) {
+        if #available(iOS 26.4, macOS 26.4, *) {
             return TranslationSession.Configuration(source: source, target: target, preferredStrategy: strategy(for: model))
         }
         return TranslationSession.Configuration(source: source, target: target)
@@ -264,7 +264,7 @@ enum LyricsTranslation {
             guard !texts.isEmpty else { continue }
 
             let session: TranslationSession
-            if #available(iOS 26.4, *) {
+            if #available(iOS 26.4, macOS 26.4, *) {
                 session = TranslationSession(installedSource: group.source, target: target, preferredStrategy: strategy(for: model))
             } else {
                 session = TranslationSession(installedSource: group.source, target: target)
