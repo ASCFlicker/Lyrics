@@ -16,11 +16,24 @@ struct NowPlayingView: View {
     @AppStorage("translationModel") private var translationModel = LyricsTranslation.Model.fast
     /// The album art was tapped, so it's shown large beside or above the lyrics.
     @State private var artworkEnlarged = false
+    /// In landscape, the art, title, and controls were swiped off to the left, leaving the lyrics.
+    @State private var playerHidden = false
     @Environment(\.isLargeLayout) private var isLarge
 
     var body: some View {
         GeometryReader { geo in
-            layout(isLandscape: geo.size.width > geo.size.height)
+            let isLandscape = geo.size.width > geo.size.height
+            layout(isLandscape: isLandscape)
+                .overlay(alignment: .leading) {
+                    if isLandscape && playerHidden {
+                        showPlayerEdge
+                            .transition(.opacity)
+                    }
+                }
+                .onChange(of: isLandscape) {
+                    // Portrait always shows the player, so it comes back on rotation too.
+                    if !isLandscape { playerHidden = false }
+                }
         }
         .background { ArtworkBackdrop(image: artwork) }
         .task(id: coordinator.track?.artworkURL) {
@@ -61,18 +74,76 @@ struct NowPlayingView: View {
     /// art slides and resizes them into place.
     private func layout(isLandscape: Bool) -> some View {
         let style = trackInfoStyle(isLandscape: isLandscape)
-        return NowPlayingLayout(isLarge: isLarge, artworkEnlarged: artworkEnlarged) {
-            artworkButton(cornerRadius: isLandscape || artworkEnlarged ? 16 : (isLarge ? 12 : 10))
+        let hidesPlayer = isLandscape && playerHidden
+        return NowPlayingLayout(isLarge: isLarge, artworkEnlarged: artworkEnlarged, playerHidden: hidesPlayer) {
+            if isLandscape {
+                // Behind the player, so a swipe on the space around its pieces hides it too.
+                Color.clear
+                    .contentShape(.rect)
+                    .gesture(hidePlayerSwipe)
+                    .layoutValue(key: NowPlayingLayout.PieceKey.self, value: .playerArea)
+            }
+            artworkButton(cornerRadius: isLandscape || artworkEnlarged ? 16 : (isLarge ? 12 : 10), canHidePlayer: isLandscape)
+                .highPriorityGesture(hidePlayerSwipe, including: isLandscape ? .all : .subviews)
+                .playerPiece(hidden: hidesPlayer)
                 .layoutValue(key: NowPlayingLayout.PieceKey.self, value: .artwork)
             trackInfo(titleFont: style.title, artistFont: style.artist, titleLines: style.lines)
+                .contentShape(.rect)
+                .gesture(hidePlayerSwipe, including: isLandscape ? .all : .subviews)
+                .playerPiece(hidden: hidesPlayer)
                 .layoutValue(key: NowPlayingLayout.PieceKey.self, value: .title)
             headerButtons
                 .layoutValue(key: NowPlayingLayout.PieceKey.self, value: .buttons)
             lyrics
                 .layoutValue(key: NowPlayingLayout.PieceKey.self, value: .lyrics)
             PlaybackPanel(coordinator: coordinator, auth: auth)
+                .playerPiece(hidden: hidesPlayer)
                 .layoutValue(key: NowPlayingLayout.PieceKey.self, value: .controls)
         }
+    }
+
+    // MARK: Lyrics only
+
+    /// A swipe left on the art, title, or the space around the controls slides them off, so
+    /// the lyrics take the whole screen. Not on the controls themselves, where a sideways drag
+    /// scrubs. A drag on the art cancels its tap once it starts moving.
+    private var hidePlayerSwipe: some Gesture {
+        DragGesture(minimumDistance: 20)
+            .onEnded { value in
+                guard isSwipe(value, left: true, distance: 60) else { return }
+                withAnimation(.artworkResize) { playerHidden = true }
+            }
+    }
+
+    /// A strip along the left edge, where the player was, with a small handle; swiping right
+    /// from it brings the player back.
+    private var showPlayerEdge: some View {
+        Capsule()
+            .fill(.white.opacity(0.3))
+            .frame(width: 5, height: 44)
+            .frame(width: 28)
+            .frame(maxHeight: .infinity)
+            // Reaches past the safe area, so a swipe can start at the very edge of the screen.
+            .background { Color.clear.contentShape(.rect).ignoresSafeArea(edges: .horizontal) }
+            .gesture(
+                DragGesture(minimumDistance: 10)
+                    .onEnded { value in
+                        guard isSwipe(value, left: false, distance: 40) else { return }
+                        withAnimation(.artworkResize) { playerHidden = false }
+                    }
+            )
+            .accessibilityElement()
+            .accessibilityLabel("Show player")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { withAnimation(.artworkResize) { playerHidden = false } }
+    }
+
+    /// The drag went mostly sideways, at least `distance` to the left or right, counting a
+    /// quick flick by where it was headed.
+    private func isSwipe(_ value: DragGesture.Value, left: Bool, distance: CGFloat) -> Bool {
+        let direction: CGFloat = left ? -1 : 1
+        let moved = max(direction * value.translation.width, direction * value.predictedEndTranslation.width)
+        return moved >= distance && abs(value.translation.width) > abs(value.translation.height)
     }
 
     /// Type for the title and artist. It stays the same when the art is enlarged, so the text
@@ -88,7 +159,7 @@ struct NowPlayingView: View {
 
     /// Tapping the album art enlarges it in place, making room by trimming the lyrics; tapping
     /// it again brings the full lyrics back.
-    private func artworkButton(cornerRadius: CGFloat) -> some View {
+    private func artworkButton(cornerRadius: CGFloat, canHidePlayer: Bool) -> some View {
         Button {
             withAnimation(.artworkResize) {
                 artworkEnlarged.toggle()
@@ -100,6 +171,13 @@ struct NowPlayingView: View {
         // Large artwork stays tappable when playback stops, so it can always shrink back.
         .disabled(coordinator.track == nil && !artworkEnlarged)
         .accessibilityLabel(artworkEnlarged ? "Show all lyrics" : "Enlarge artwork")
+        .accessibilityActions {
+            if canHidePlayer {
+                Button("Show only lyrics") {
+                    withAnimation(.artworkResize) { playerHidden = true }
+                }
+            }
+        }
     }
 
     private func trackInfo(titleFont: Font, artistFont: Font, titleLines: Int) -> some View {
@@ -259,6 +337,16 @@ struct NowPlayingView: View {
     }
 }
 
+private extension View {
+    /// Fades a piece of the player as it slides off, and keeps it from taking touches or
+    /// VoiceOver focus while it's away.
+    func playerPiece(hidden: Bool) -> some View {
+        opacity(hidden ? 0 : 1)
+            .allowsHitTesting(!hidden)
+            .accessibilityHidden(hidden)
+    }
+}
+
 extension Animation {
     /// The album art growing or shrinking, which the lyrics' scroll follows.
     static let artworkResize = Animation.spring(response: 0.55, dampingFraction: 0.88)
@@ -275,9 +363,14 @@ private struct NowPlayingLayout: Layout {
     /// Full-screen iPad, which gets its own arrangements with wider margins.
     var isLarge: Bool
     var artworkEnlarged: Bool
+    /// Landscape only: the art, title, and controls are off to the left and the lyrics fill
+    /// the screen.
+    var playerHidden: Bool
 
     enum Piece {
         case artwork, title, buttons, lyrics, controls
+        /// Landscape only: an empty area behind the art, title, and controls that takes swipes.
+        case playerArea
     }
 
     struct PieceKey: LayoutValueKey {
@@ -301,11 +394,18 @@ private struct NowPlayingLayout: Layout {
                 pieces[piece] = subview
             }
         }
-        let frames = switch (isLarge, bounds.width > bounds.height) {
+        let isLandscape = bounds.width > bounds.height
+        var frames = switch (isLarge, isLandscape) {
         case (true, true): padLandscape(in: bounds, pieces)
         case (true, false): padPortrait(in: bounds, pieces)
         case (false, true): phoneLandscape(in: bounds, pieces)
         case (false, false): phonePortrait(in: bounds, pieces)
+        }
+        if isLandscape {
+            frames = withPlayerArea(frames)
+            if playerHidden {
+                frames = hidingPlayer(frames, in: bounds)
+            }
         }
         for (piece, subview) in pieces {
             if let frame = frames[piece] {
@@ -420,6 +520,45 @@ private struct NowPlayingLayout: Layout {
         let lyricsX = x + columnWidth + 32
         let lyrics = CGRect(x: lyricsX, y: top, width: max(0, bounds.maxX - 24 - lyricsX), height: max(0, bounds.maxY - top))
         return [.artwork: artwork, .title: title, .buttons: buttons, .lyrics: lyrics, .controls: controls]
+    }
+
+    // MARK: Landscape, lyrics only
+
+    private static let playerPieces: [Piece] = [.artwork, .title, .controls]
+
+    /// Adds the swipe area: the art, title, and controls with a margin around them.
+    private func withPlayerArea(_ frames: [Piece: CGRect]) -> [Piece: CGRect] {
+        var frames = frames
+        let player = Self.playerPieces.compactMap { frames[$0] }.reduce(CGRect.null) { $0.union($1) }
+        if !player.isNull {
+            frames[.playerArea] = player.insetBy(dx: -16, dy: -16)
+        }
+        return frames
+    }
+
+    /// Slides the art, title, and controls past the left edge, as one block so they keep their
+    /// places, and spreads the lyrics across the screen under the buttons. iPad caps their
+    /// width so the lines stay readable.
+    private func hidingPlayer(_ frames: [Piece: CGRect], in bounds: CGRect) -> [Piece: CGRect] {
+        var frames = frames
+        let player = ([.playerArea] + Self.playerPieces).compactMap { frames[$0] }.reduce(CGRect.null) { $0.union($1) }
+        if !player.isNull {
+            // Past the safe area on the left too, which these bounds don't include.
+            let shift = player.maxX - bounds.minX + 80
+            for piece in [.playerArea] + Self.playerPieces {
+                frames[piece] = frames[piece]?.offsetBy(dx: -shift, dy: 0)
+            }
+        }
+        if let lyrics = frames[.lyrics] {
+            let width = min(max(0, bounds.width - 48), isLarge ? 880 : .infinity)
+            frames[.lyrics] = CGRect(
+                x: bounds.midX - width / 2,
+                y: lyrics.minY,
+                width: width,
+                height: max(0, bounds.maxY - lyrics.minY)
+            )
+        }
+        return frames
     }
 
     // MARK: iPad
