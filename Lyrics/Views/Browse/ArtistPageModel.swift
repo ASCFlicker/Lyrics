@@ -1,0 +1,150 @@
+import Foundation
+
+/// What the artist page shows: the artist, a shelf per discography section (albums, singles
+/// and EPs, compilations, appears on), a "Latest release" card, and whether the user follows
+/// the artist. Spotify has no top-tracks list for apps in Development Mode, so there's no
+/// "Popular" section.
+@MainActor
+final class ArtistPageModel: ObservableObject {
+    let id: String
+
+    @Published private(set) var state = LoadState<Void>.idle
+    @Published private(set) var artist: FullArtist?
+    @Published private(set) var shelves: [ArtistAlbumGroup: Shelf] = [:]
+    /// The sections are still loading.
+    @Published private(set) var isLoadingShelves = false
+    /// `nil` until known, or when Spotify wouldn't say (the button is hidden then).
+    @Published private(set) var isFollowing: Bool?
+    @Published private(set) var isUpdatingFollow = false
+    @Published private(set) var followError: String?
+
+    struct Shelf: Equatable {
+        var albums: [SimplifiedAlbum] = []
+        var lastPage: Page<SimplifiedAlbum>?
+        var isLoadingMore = false
+        var hasMore: Bool { lastPage?.hasMore ?? false }
+
+        static func == (lhs: Shelf, rhs: Shelf) -> Bool {
+            lhs.albums == rhs.albums && lhs.hasMore == rhs.hasMore && lhs.isLoadingMore == rhs.isLoadingMore
+        }
+    }
+
+    private let api: SpotifyAPI
+    private let playService: PlayService
+
+    init(id: String, api: SpotifyAPI = .shared, playService: PlayService? = nil) {
+        self.id = id
+        self.api = api
+        self.playService = playService ?? .shared
+    }
+
+    func loadIfNeeded() async {
+        if case .idle = state { await load() }
+    }
+
+    /// Loads the artist and whether the user follows them together, then the first page of
+    /// each section, one after another in page order so the shelves fill in from the top and
+    /// the page never fires a burst of requests. Only the artist itself has to load; a section
+    /// or the follow check that fails is left out.
+    func load() async {
+        if artist == nil { state = .loading }
+        async let following = followState()
+        do {
+            artist = try await api.artist(id: id)
+            state = .loaded(())
+        } catch is CancellationError {
+            return
+        } catch {
+            if artist == nil { state = .failed(error.localizedDescription) }
+            return
+        }
+        isFollowing = await following
+
+        isLoadingShelves = true
+        defer { isLoadingShelves = false }
+        for group in ArtistAlbumGroup.allCases {
+            guard !Task.isCancelled else { return }
+            if let shelf = await firstShelf(group) {
+                shelves[group] = shelf
+            }
+        }
+    }
+
+    private func firstShelf(_ group: ArtistAlbumGroup) async -> Shelf? {
+        guard let page = try? await api.artistAlbums(id: id, group: group) else { return nil }
+        return Shelf(albums: page.items, lastPage: page)
+    }
+
+    private func followState() async -> Bool? {
+        try? await api.isFollowing(artistURI: "spotify:artist:\(id)")
+    }
+
+    /// Loads the next page of a section, from its last album's `onAppear`.
+    func loadMore(_ group: ArtistAlbumGroup) async {
+        guard var shelf = shelves[group], let page = shelf.lastPage, page.hasMore, !shelf.isLoadingMore else { return }
+        shelf.isLoadingMore = true
+        shelves[group] = shelf
+        let next = try? await api.nextPage(after: page)
+        shelf.isLoadingMore = false
+        if let next {
+            // Spotify sometimes repeats an album across pages.
+            let known = Set(shelf.albums.map(\.id))
+            shelf.albums += next.items.filter { !known.contains($0.id) }
+            shelf.lastPage = next
+        }
+        shelves[group] = shelf
+    }
+
+    // MARK: Display
+
+    /// The sections that have albums, in page order.
+    var visibleGroups: [ArtistAlbumGroup] {
+        ArtistAlbumGroup.allCases.filter { !(shelves[$0]?.albums.isEmpty ?? true) }
+    }
+
+    func albums(in group: ArtistAlbumGroup) -> [SimplifiedAlbum] {
+        shelves[group]?.albums ?? []
+    }
+
+    /// The artist's newest album or single, which stands in for the "Popular" section Spotify
+    /// no longer supports. Each section is newest first, so only the first of each counts.
+    var latestRelease: SimplifiedAlbum? {
+        [ArtistAlbumGroup.album, .single]
+            .compactMap { shelves[$0]?.albums.first }
+            .max { ($0.releaseDate ?? "") < ($1.releaseDate ?? "") }
+    }
+
+    /// "Indie Pop, Dream Pop", from the first few genres.
+    var genresText: String? {
+        guard let genres = artist?.genres, !genres.isEmpty else { return nil }
+        return genres.prefix(3).map(\.localizedCapitalized).joined(separator: ", ")
+    }
+
+    // MARK: Actions
+
+    func play() async {
+        guard let artist else { return }
+        await playService.play(contextURI: artist.uri)
+    }
+
+    func shuffle() async {
+        guard let artist else { return }
+        await playService.shuffle(contextURI: artist.uri)
+    }
+
+    /// Follows or unfollows, showing the new state straight away and putting it back if
+    /// Spotify refuses.
+    func toggleFollow() async {
+        guard let artist, let current = isFollowing, !isUpdatingFollow else { return }
+        isUpdatingFollow = true
+        followError = nil
+        isFollowing = !current
+        do {
+            try await api.setFollowing(!current, artistURI: artist.uri)
+        } catch {
+            isFollowing = current
+            followError = current ? "Couldn't unfollow \(artist.name)" : "Couldn't follow \(artist.name)"
+        }
+        isUpdatingFollow = false
+    }
+}

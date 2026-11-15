@@ -1,0 +1,36 @@
+{
+  "href": "https://api.spotify.com/v1/artists/ar1/albums?include_groups=album&offset=0&limit=10",
+  "limit": 10,
+  "next": "https://api.spotify.com/v1/artists/ar1/albums?include_groups=album&offset=10&limit=10",
+  "offset": 0,
+  "total": 12,
+  "items": [
+    {
+      "album_type": "album",
+      "album_group": "album",
+      "total_tracks": 3,
+      "id": "al1",
+      "images": [ { "url": "https://i.scdn.co/image/al1-300", "height": 300, "width": 300 } ],
+      "name": "Night Drive",
+      "release_date": "2024-05-17",
+      "release_date_precision": "day",
+      "type": "album",
+      "uri": "spotify:album:al1",
+      "artists": [ { "id": "ar1", "name": "The Testers", "uri": "spotify:artist:ar1" } ]
+    },
+    {
+      "album_type": "album",
+      "album_group": "album",
+      "total_tracks": 11,
+      "id": "al0",
+      "images": [],
+      "name": "First Light",
+      "release_date": "2019",
+      "release_date_precision": "year",
+      "type": "album",
+      "uri": "spotify:album:al0",
+      "artists": [ { "id": "ar1", "name": "The Testers", "uri": "spotify:artist:ar1" } ],
+      "available_markets": ["GB"]
+    }
+  ]
+}

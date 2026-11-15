@@ -1,0 +1,22 @@
+{
+  "href": "https://api.spotify.com/v1/artists/ar1/albums?include_groups=appears_on&offset=0&limit=10",
+  "limit": 10,
+  "next": null,
+  "offset": 0,
+  "total": 1,
+  "items": [
+    {
+      "album_type": "compilation",
+      "album_group": "appears_on",
+      "total_tracks": 20,
+      "id": "cp9",
+      "images": [],
+      "name": "Summer Mix",
+      "release_date": "2023-06-01",
+      "release_date_precision": "day",
+      "type": "album",
+      "uri": "spotify:album:cp9",
+      "artists": [ { "id": "va", "name": "Various Artists", "uri": "spotify:artist:va" } ]
+    }
+  ]
+}

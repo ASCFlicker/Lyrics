@@ -1,0 +1,195 @@
+import Foundation
+import Testing
+@testable import Lyrics
+
+@MainActor
+@Suite("Artist page")
+struct ArtistPageModelTests {
+    let spotify = StubSpotify()
+
+    static let emptyPage = StubResponse.json(#"{"items": [], "next": null, "offset": 0, "total": 0}"#)
+
+    func makeModel() -> ArtistPageModel {
+        ArtistPageModel(id: "ar1", api: spotify.api, playService: PlayService(api: spotify.api) {})
+    }
+
+    /// The artist, not followed, with albums (two pages), a single, no compilations, and one
+    /// album it appears on. The sections load in page order, so the responses play in that
+    /// order too.
+    func stubArtist(following: String = "[false]") {
+        spotify.stub("GET", "artists/ar1", fixture: "artist")
+        spotify.stub("GET", "me/library/contains", json: following)
+        spotify.stub(
+            "GET", "artists/ar1/albums",
+            .fixture("artist_albums_album"),
+            .fixture("artist_albums_single"),
+            Self.emptyPage,
+            .fixture("artist_albums_appears_on"),
+            .fixture("artist_albums_album_page2")
+        )
+    }
+
+    @Test func loadsTheArtistAndEachSectionInOrder() async {
+        stubArtist()
+        let model = makeModel()
+
+        await model.load()
+
+        #expect(model.state.value != nil)
+        #expect(model.artist?.name == "The Testers")
+        let groups = spotify.requests("GET", "artists/ar1/albums").map { $0.query["include_groups"] }
+        #expect(groups == ["album", "single", "compilation", "appears_on"])
+        #expect(model.albums(in: .album).map(\.id) == ["al1", "al0"])
+        #expect(model.albums(in: .single).map(\.id) == ["sg1"])
+        #expect(model.albums(in: .appearsOn).map(\.id) == ["cp9"])
+        // Empty sections aren't shown.
+        #expect(model.visibleGroups == [.album, .single, .appearsOn])
+        #expect(!model.isLoadingShelves)
+    }
+
+    @Test func neverAsksForTopTracks() async {
+        stubArtist()
+        let model = makeModel()
+
+        await model.load()
+
+        #expect(!spotify.requests.contains { $0.path.contains("top-tracks") })
+    }
+
+    @Test func latestReleaseIsTheNewestAlbumOrSingle() async {
+        stubArtist()
+        let model = makeModel()
+
+        await model.load()
+
+        #expect(model.latestRelease?.id == "sg1")
+    }
+
+    @Test func genresAreCapitalized() async {
+        stubArtist()
+        let model = makeModel()
+
+        await model.load()
+
+        #expect(model.genresText == "Indie Pop, Dream Pop")
+    }
+
+    @Test func aFailedSectionIsLeftOut() async {
+        spotify.stub("GET", "artists/ar1", fixture: "artist")
+        spotify.stub("GET", "me/library/contains", json: "[false]")
+        spotify.stub(
+            "GET", "artists/ar1/albums",
+            .error(500, message: "Oops"),
+            .fixture("artist_albums_single"),
+            Self.emptyPage,
+            Self.emptyPage
+        )
+        let model = makeModel()
+
+        await model.load()
+
+        #expect(model.state.value != nil)
+        #expect(model.visibleGroups == [.single])
+    }
+
+    @Test func aFailedArtistShowsTheError() async {
+        spotify.stub("GET", "artists/ar1", .error(404, message: "Non existing id"))
+        let model = makeModel()
+
+        await model.load()
+
+        guard case .failed = model.state else {
+            Issue.record("Expected a failure, got \(model.state)")
+            return
+        }
+        // Without the artist, the sections aren't fetched.
+        #expect(spotify.requests("GET", "artists/ar1/albums").isEmpty)
+    }
+
+    @Test func scrollingToTheEndLoadsTheNextPageWithoutRepeats() async {
+        stubArtist()
+        let model = makeModel()
+        await model.load()
+
+        await model.loadMore(.album)
+
+        // "al0" came back on the second page too, and is shown once.
+        #expect(model.albums(in: .album).map(\.id) == ["al1", "al0", "alx"])
+        #expect(model.shelves[.album]?.hasMore == false)
+        let last = spotify.requests("GET", "artists/ar1/albums").last
+        #expect(last?.query["offset"] == "10")
+
+        // Nothing more to load.
+        let count = spotify.requests.count
+        await model.loadMore(.album)
+        #expect(spotify.requests.count == count)
+    }
+
+    @Test func followStateComesFromTheLibrary() async throws {
+        stubArtist(following: "[true]")
+        let model = makeModel()
+
+        await model.load()
+
+        #expect(model.isFollowing == true)
+        let check = try #require(spotify.requests("GET", "me/library/contains").first)
+        #expect(check.query["uris"] == "spotify:artist:ar1")
+    }
+
+    @Test func followButtonIsHiddenWhenSpotifyWontSay() async {
+        stubArtist()
+        spotify.stub("GET", "me/library/contains", .error(403, message: "Insufficient client scope"))
+        let model = makeModel()
+
+        await model.load()
+
+        #expect(model.isFollowing == nil)
+        #expect(model.state.value != nil)
+    }
+
+    @Test func followingAndUnfollowing() async {
+        stubArtist()
+        spotify.stub("PUT", "me/library", .noContent)
+        spotify.stub("DELETE", "me/library", .noContent)
+        let model = makeModel()
+        await model.load()
+
+        await model.toggleFollow()
+        #expect(model.isFollowing == true)
+        await model.toggleFollow()
+        #expect(model.isFollowing == false)
+
+        #expect(spotify.requests("PUT", "me/library").first?.query["uris"] == "spotify:artist:ar1")
+        #expect(spotify.requests("DELETE", "me/library").first?.query["uris"] == "spotify:artist:ar1")
+        #expect(model.followError == nil)
+    }
+
+    @Test func aRefusedFollowIsUndone() async {
+        stubArtist()
+        spotify.stub("PUT", "me/library", .error(403, message: "Insufficient client scope"))
+        let model = makeModel()
+        await model.load()
+
+        await model.toggleFollow()
+
+        #expect(model.isFollowing == false)
+        #expect(model.followError == "Couldn't follow The Testers")
+        #expect(!model.isUpdatingFollow)
+    }
+
+    @Test func playAndShufflePlayTheArtistContext() async throws {
+        stubArtist()
+        spotify.stub("PUT", "me/player/play", .noContent)
+        spotify.stub("PUT", "me/player/shuffle", .noContent)
+        let model = makeModel()
+        await model.load()
+
+        await model.play()
+        await model.shuffle()
+
+        let plays = spotify.requests("PUT", "me/player/play").compactMap(\.json)
+        #expect(plays.count == 2)
+        #expect(plays.allSatisfy { $0["context_uri"] as? String == "spotify:artist:ar1" })
+        #expect(spotify.requests("PUT", "me/player/shuffle").count == 1)
+    }
+}
