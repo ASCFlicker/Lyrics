@@ -32,7 +32,7 @@ final class SpotifyAuthService: NSObject, ObservableObject {
 
     /// Everything the app asks for. Browsing features don't add scopes of their own, so people
     /// only have to sign in again once (feature 7 adds `app-remote-control`).
-    static let requiredScopes = [
+    nonisolated static let requiredScopes = [
         "user-read-currently-playing",
         "user-read-playback-state",
         "user-modify-playback-state",
@@ -291,11 +291,11 @@ final class SpotifyAuthService: NSObject, ObservableObject {
         missingScopes = Self.missingScopes(granted: granted)
     }
 
-    static func grantedScopes(_ scope: String?) -> Set<String> {
+    nonisolated static func grantedScopes(_ scope: String?) -> Set<String> {
         Set((scope ?? "").split(separator: " ").map(String.init))
     }
 
-    static func missingScopes(granted: Set<String>) -> Set<String> {
+    nonisolated static func missingScopes(granted: Set<String>) -> Set<String> {
         Set(requiredScopes).subtracting(granted)
     }
 

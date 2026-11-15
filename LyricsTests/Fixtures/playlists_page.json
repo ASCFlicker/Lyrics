@@ -1,0 +1,42 @@
+{
+  "href": "https://api.spotify.com/v1/me/playlists?offset=0&limit=2",
+  "limit": 2,
+  "next": "https://api.spotify.com/v1/me/playlists?offset=2&limit=2",
+  "offset": 0,
+  "previous": null,
+  "total": 3,
+  "items": [
+    {
+      "collaborative": false,
+      "description": "Songs for the drive",
+      "external_urls": { "spotify": "https://open.spotify.com/playlist/pl1" },
+      "href": "https://api.spotify.com/v1/playlists/pl1",
+      "id": "pl1",
+      "images": [
+        { "url": "https://i.scdn.co/image/pl1-640", "height": 640, "width": 640 },
+        { "url": "https://i.scdn.co/image/pl1-300", "height": 300, "width": 300 },
+        { "url": "https://i.scdn.co/image/pl1-60", "height": 60, "width": 60 }
+      ],
+      "name": "Road Trip",
+      "owner": { "id": "me", "display_name": "Test User", "type": "user", "uri": "spotify:user:me" },
+      "public": false,
+      "snapshot_id": "snap1",
+      "items": { "href": "https://api.spotify.com/v1/playlists/pl1/items", "total": 42 },
+      "type": "playlist",
+      "uri": "spotify:playlist:pl1"
+    },
+    {
+      "collaborative": true,
+      "description": "",
+      "id": "pl2",
+      "images": null,
+      "name": "Shared Mix",
+      "owner": { "id": "friend", "display_name": null },
+      "public": null,
+      "snapshot_id": "snap2",
+      "tracks": { "href": "https://api.spotify.com/v1/playlists/pl2/tracks", "total": 7 },
+      "type": "playlist",
+      "uri": "spotify:playlist:pl2"
+    }
+  ]
+}

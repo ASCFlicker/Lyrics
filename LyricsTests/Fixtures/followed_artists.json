@@ -1,0 +1,12 @@
+{
+  "artists": {
+    "href": "https://api.spotify.com/v1/me/following?type=artist&limit=1",
+    "limit": 1,
+    "next": "https://api.spotify.com/v1/me/following?type=artist&after=ar1&limit=1",
+    "cursors": { "after": "ar1" },
+    "total": 2,
+    "items": [
+      { "id": "ar1", "name": "The Testers", "genres": [], "images": [], "uri": "spotify:artist:ar1", "followers": { "total": 10 } }
+    ]
+  }
+}

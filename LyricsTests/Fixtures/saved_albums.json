@@ -1,0 +1,21 @@
+{
+  "limit": 20,
+  "next": null,
+  "offset": 0,
+  "total": 1,
+  "items": [
+    {
+      "added_at": "2026-03-04T05:06:07Z",
+      "album": {
+        "album_type": "single",
+        "id": "al2",
+        "name": "A Single",
+        "images": [],
+        "artists": [ { "id": "ar1", "name": "The Testers" } ],
+        "release_date": "2025",
+        "release_date_precision": "year",
+        "tracks": { "items": [ { "id": "tr9", "name": "Only Song", "duration_ms": 1000, "artists": [] } ], "total": 1 }
+      }
+    }
+  ]
+}

@@ -1,0 +1,19 @@
+{
+  "limit": 2,
+  "next": null,
+  "offset": 2,
+  "total": 3,
+  "items": [
+    {
+      "collaborative": false,
+      "id": "pl3",
+      "images": [],
+      "name": "Focus",
+      "owner": { "id": "me", "display_name": "Test User" },
+      "public": true,
+      "snapshot_id": "snap3",
+      "items": { "total": 0 },
+      "uri": "spotify:playlist:pl3"
+    }
+  ]
+}
