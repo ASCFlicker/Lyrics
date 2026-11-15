@@ -125,6 +125,9 @@ final class PlaybackCoordinator: ObservableObject {
         tickTask = nil
         upNextTask?.cancel()
         player.stop()
+        // The next sign-in may be another account.
+        PlayerQueue.shared.reset()
+        LikedTracks.shared.reset()
     }
 
     // MARK: Playback control
@@ -267,7 +270,8 @@ final class PlaybackCoordinator: ObservableObject {
         try? await Task.sleep(for: .seconds(20))
         guard
             !Task.isCancelled,
-            let next = try? await SpotifyAPI.shared.queue().first,
+            // Shared with the queue sheet, so an answer it just fetched is reused.
+            let next = try? await PlayerQueue.shared.upcoming(after: track.id, maxAge: 30).first,
             next.id != track.id,
             let lines = try? await LyricsService.shared.lyrics(for: next),
             !lines.isEmpty,

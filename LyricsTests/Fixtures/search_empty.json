@@ -1,0 +1,8 @@
+{
+  "tracks": { "limit": 10, "next": null, "offset": 0, "total": 0, "items": [] },
+  "artists": { "limit": 10, "next": null, "offset": 0, "total": 0, "items": [] },
+  "albums": { "limit": 10, "next": null, "offset": 0, "total": 0, "items": [] },
+  "playlists": { "limit": 10, "next": null, "offset": 0, "total": 0, "items": [] },
+  "shows": { "limit": 10, "next": null, "offset": 0, "total": 0, "items": [] },
+  "episodes": { "limit": 10, "next": null, "offset": 0, "total": 0, "items": [] }
+}

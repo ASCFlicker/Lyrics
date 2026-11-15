@@ -1,0 +1,307 @@
+import Foundation
+import Testing
+@testable import Lyrics
+
+/// A history in its own `UserDefaults` suite, so tests don't share or touch the app's.
+@MainActor
+func makeSearchHistory() -> SearchHistory {
+    let suite = "SearchTests.\(UUID().uuidString)"
+    return SearchHistory(defaults: UserDefaults(suiteName: suite)!)
+}
+
+@MainActor
+@Suite("SearchModel")
+struct SearchModelTests {
+    let spotify = StubSpotify()
+
+    func makeModel(debounce: Duration = .milliseconds(30)) -> SearchModel {
+        SearchModel(api: spotify.api, history: makeSearchHistory(), debounce: debounce)
+    }
+
+    @Test func typingSendsOneRequestAfterThePause() async throws {
+        spotify.stub("GET", "search", fixture: "search_all")
+        let model = makeModel()
+
+        model.query = "n"
+        model.query = "ni"
+        model.query = "nig"
+        model.query = "night"
+        #expect(model.isSearching)
+        await model.waitForSearch()
+
+        let requests = spotify.requests("GET", "search")
+        #expect(requests.count == 1)
+        #expect(requests.first?.query["q"] == "night")
+        #expect(model.resultsQuery == "night")
+        #expect(model.state.value?[.track].items.count == 2)
+        #expect(!model.isSearching)
+    }
+
+    @Test func nothingIsSentBeforeThePauseEnds() async throws {
+        spotify.stub("GET", "search", fixture: "search_all")
+        let model = makeModel(debounce: .seconds(30))
+
+        model.query = "night"
+        try await Task.sleep(for: .milliseconds(50))
+
+        #expect(spotify.requests.isEmpty)
+    }
+
+    @Test func clearingTheQueryCancelsAndShowsRecentSearches() async throws {
+        spotify.stub("GET", "search", fixture: "search_all")
+        let model = makeModel(debounce: .seconds(30))
+
+        model.query = "night"
+        model.query = "   "
+
+        #expect(model.trimmedQuery.isEmpty)
+        #expect(model.state == .idle)
+        #expect(!model.isSearching)
+        await model.waitForSearch()
+        #expect(spotify.requests.isEmpty)
+    }
+
+    @Test func submitSearchesAtOnceAndRemembersTheQuery() async throws {
+        spotify.stub("GET", "search", fixture: "search_all")
+        let model = makeModel(debounce: .seconds(30))
+
+        model.query = "  night "
+        model.submit()
+        await model.waitForSearch()
+
+        #expect(spotify.requests("GET", "search").count == 1)
+        #expect(model.resultsQuery == "night")
+        #expect(model.history.queries == ["night"])
+
+        // Return again on the same results doesn't search again.
+        model.submit()
+        await model.waitForSearch()
+        #expect(spotify.requests("GET", "search").count == 1)
+    }
+
+    @Test func spacesAtTheEndDontSearchAgain() async throws {
+        spotify.stub("GET", "search", fixture: "search_all")
+        let model = makeModel()
+        model.query = "night"
+        await model.waitForSearch()
+
+        model.query = "night "
+        await model.waitForSearch()
+
+        #expect(spotify.requests("GET", "search").count == 1)
+        #expect(!model.isSearching)
+    }
+
+    @Test func noResults() async throws {
+        spotify.stub("GET", "search", fixture: "search_empty")
+        let model = makeModel()
+
+        model.query = "zzzzqx"
+        await model.waitForSearch()
+
+        #expect(model.state.value?.isEmpty == true)
+        #expect(model.resultsQuery == "zzzzqx")
+    }
+
+    @Test func errorsShowAndTryAgainWorks() async throws {
+        spotify.stub("GET", "search", .error(500, message: "Server error"), .fixture("search_all"))
+        let model = makeModel()
+
+        model.query = "night"
+        await model.waitForSearch()
+        guard case .failed(let message) = model.state else {
+            Issue.record("Expected a failure, got \(model.state)")
+            return
+        }
+        #expect(message.contains("500"))
+
+        model.retry()
+        await model.waitForSearch()
+        #expect(model.state.value?.isEmpty == false)
+    }
+
+    @Test func rateLimitMessageComesFromTheTransport() async throws {
+        spotify.stub("GET", "search", .rateLimited(retryAfter: 9))
+        let model = makeModel()
+
+        model.query = "night"
+        await model.waitForSearch()
+
+        #expect(model.state == .failed(SpotifyAPIError.rateLimited(seconds: 9).localizedDescription))
+    }
+
+    @Test func newResultsReplaceOldOnesWithoutASpinner() async throws {
+        spotify.stub("GET", "search", .fixture("search_all"), .fixture("search_empty"))
+        let model = makeModel()
+        model.query = "night"
+        await model.waitForSearch()
+
+        model.query = "nights"
+        // The old results stay up while the new search waits.
+        #expect(model.state.value?.isEmpty == false)
+        await model.waitForSearch()
+
+        #expect(model.resultsQuery == "nights")
+        #expect(model.state.value?.isEmpty == true)
+    }
+
+    @Test func usingAResultRemembersTheSearch() async throws {
+        spotify.stub("GET", "search", fixture: "search_all")
+        let model = makeModel()
+        model.query = "night"
+        await model.waitForSearch()
+
+        model.recordQuery()
+
+        #expect(model.history.queries == ["night"])
+    }
+
+    @Test func searchingAgainFromHistory() async throws {
+        spotify.stub("GET", "search", fixture: "search_all")
+        let model = makeModel(debounce: .seconds(30))
+        model.history.add("older")
+        model.history.add("night")
+
+        model.searchAgain("older")
+        await model.waitForSearch()
+
+        #expect(model.query == "older")
+        #expect(spotify.requests.first?.query["q"] == "older")
+        #expect(model.history.queries == ["older", "night"])
+    }
+}
+
+@MainActor
+@Suite("SearchHistory")
+struct SearchHistoryTests {
+    @Test func newestFirstWithoutCaseDuplicates() {
+        let history = makeSearchHistory()
+
+        history.add("Daft Punk")
+        history.add("  radiohead ")
+        history.add("daft punk")
+        history.add("")
+
+        #expect(history.queries == ["daft punk", "radiohead"])
+    }
+
+    @Test func keepsTheLastTwenty() {
+        let history = makeSearchHistory()
+
+        for index in 1...25 {
+            history.add("query \(index)")
+        }
+
+        #expect(history.queries.count == SearchHistory.limit)
+        #expect(history.queries.first == "query 25")
+        #expect(history.queries.last == "query 6")
+    }
+
+    @Test func savedOnTheDevice() {
+        let defaults = UserDefaults(suiteName: "SearchTests.\(UUID().uuidString)")!
+        SearchHistory(defaults: defaults).add("night")
+
+        #expect(SearchHistory(defaults: defaults).queries == ["night"])
+    }
+
+    @Test func removeAndClear() {
+        let defaults = UserDefaults(suiteName: "SearchTests.\(UUID().uuidString)")!
+        let history = SearchHistory(defaults: defaults)
+        history.add("one")
+        history.add("two")
+        history.add("three")
+
+        history.remove("two")
+        #expect(history.queries == ["three", "one"])
+
+        history.clear()
+        #expect(history.queries.isEmpty)
+        #expect(SearchHistory(defaults: defaults).queries.isEmpty)
+    }
+}
+
+@MainActor
+@Suite("SearchCategoryLoader")
+struct SearchCategoryLoaderTests {
+    let spotify = StubSpotify()
+
+    func overviewTracks() async throws -> SearchPage {
+        spotify.stub("GET", "search", fixture: "search_all")
+        let page = try await spotify.api.search("night")[.track]
+        return page
+    }
+
+    @Test func startsFromTheOverviewWithoutARequest() async throws {
+        let first = try await overviewTracks()
+        let before = spotify.requests.count
+        let loader = SearchCategoryLoader(query: "night", type: .track, firstPage: first, api: spotify.api)
+
+        await loader.loadIfNeeded()
+
+        #expect(spotify.requests.count == before)
+        #expect(loader.items.count == 2)
+        #expect(loader.total == 25)
+        #expect(loader.hasMore)
+    }
+
+    @Test func loadsTenMoreAtATimeNearTheEnd() async throws {
+        let first = try await overviewTracks()
+        let loader = SearchCategoryLoader(query: "night", type: .track, firstPage: first, api: spotify.api)
+        spotify.stub("GET", "search", .fixture("search_tracks_page2"), .fixture("search_tracks_last"))
+
+        await loader.loadMore(after: 1)
+
+        let request = try #require(spotify.requests("GET", "search").last)
+        #expect(request.query["type"] == "track")
+        #expect(request.query["q"] == "night")
+        #expect(request.query["offset"] == "10")
+        #expect(request.query["limit"] == "10")
+        // tr1 came back again on page 2 and is shown once.
+        #expect(loader.items.map(\.id) == ["spotify:track:tr1", "spotify:track:tr9", "spotify:track:tr11"])
+
+        await loader.loadMore(after: 2)
+        #expect(spotify.requests("GET", "search").last?.query["offset"] == "20")
+        #expect(loader.items.last?.id == "spotify:track:tr21")
+        #expect(!loader.hasMore)
+
+        let count = spotify.requests.count
+        await loader.loadMore(after: 3)
+        #expect(spotify.requests.count == count)
+    }
+
+    @Test func doesNotLoadMoreFarFromTheEnd() async throws {
+        let first = try await overviewTracks()
+        let loader = SearchCategoryLoader(query: "night", type: .track, firstPage: first, api: spotify.api)
+        let count = spotify.requests.count
+
+        // Only two rows, so any row is near the end; pretend one much earlier appeared.
+        await loader.loadMore(after: -SearchCategoryLoader.prefetchDistance - 1)
+
+        #expect(spotify.requests.count == count)
+    }
+
+    @Test func loadsTheFirstPageWhenOpenedWithoutOne() async throws {
+        spotify.stub("GET", "search", fixture: "search_all")
+        let loader = SearchCategoryLoader(query: "night", type: .artist, api: spotify.api)
+
+        await loader.loadIfNeeded()
+
+        #expect(spotify.requests.first?.query["type"] == "artist")
+        #expect(spotify.requests.first?.query["offset"] == "0")
+        #expect(loader.items.map(\.title) == ["The Testers"])
+        #expect(!loader.hasMore)
+    }
+
+    @Test func firstPageFailureShowsTheError() async throws {
+        spotify.stub("GET", "search", .error(503, message: "Unavailable"))
+        let loader = SearchCategoryLoader(query: "night", type: .album, api: spotify.api)
+
+        await loader.loadIfNeeded()
+
+        guard case .failed(let message) = loader.state else {
+            Issue.record("Expected a failure, got \(loader.state)")
+            return
+        }
+        #expect(message.contains("503"))
+    }
+}
