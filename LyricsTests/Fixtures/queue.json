@@ -1,0 +1,36 @@
+{
+  "currently_playing": {
+    "id": "tr1",
+    "uri": "spotify:track:tr1",
+    "name": "First Song",
+    "duration_ms": 201000,
+    "artists": [{ "id": "ar1", "name": "Some Artist" }],
+    "album": { "id": "al1", "uri": "spotify:album:al1", "name": "Some Album", "images": [] }
+  },
+  "queue": [
+    {
+      "id": "tr2",
+      "uri": "spotify:track:tr2",
+      "name": "Second Song",
+      "duration_ms": 180000,
+      "artists": [{ "id": "ar1", "name": "Some Artist" }],
+      "album": { "id": "al1", "uri": "spotify:album:al1", "name": "Some Album", "images": [] }
+    },
+    {
+      "id": "ep1",
+      "uri": "spotify:episode:ep1",
+      "name": "A Podcast Episode",
+      "duration_ms": 1800000,
+      "type": "episode",
+      "show": { "id": "sh1", "name": "A Show" }
+    },
+    {
+      "id": "tr3",
+      "uri": "spotify:track:tr3",
+      "name": "Third Song",
+      "duration_ms": 240000,
+      "artists": [{ "id": "ar2", "name": "Another Artist" }],
+      "album": { "id": "al2", "uri": "spotify:album:al2", "name": "Another Album", "images": [] }
+    }
+  ]
+}

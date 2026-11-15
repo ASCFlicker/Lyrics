@@ -1,0 +1,41 @@
+{
+  "device": {
+    "id": "dev-kitchen",
+    "is_active": true,
+    "is_private_session": false,
+    "is_restricted": false,
+    "name": "Kitchen",
+    "type": "Speaker",
+    "volume_percent": 42,
+    "supports_volume": true
+  },
+  "repeat_state": "context",
+  "shuffle_state": true,
+  "context": {
+    "type": "playlist",
+    "href": "https://api.spotify.com/v1/playlists/pl1",
+    "external_urls": { "spotify": "https://open.spotify.com/playlist/pl1" },
+    "uri": "spotify:playlist:pl1"
+  },
+  "timestamp": 1794740000000,
+  "progress_ms": 61000,
+  "is_playing": true,
+  "item": {
+    "id": "tr1",
+    "uri": "spotify:track:tr1",
+    "name": "First Song",
+    "duration_ms": 201000,
+    "explicit": false,
+    "track_number": 1,
+    "disc_number": 1,
+    "artists": [{ "id": "ar1", "uri": "spotify:artist:ar1", "name": "Some Artist" }],
+    "album": {
+      "id": "al1",
+      "uri": "spotify:album:al1",
+      "name": "Some Album",
+      "images": [{ "url": "https://i.scdn.co/image/al1", "width": 640, "height": 640 }]
+    }
+  },
+  "currently_playing_type": "track",
+  "actions": { "disallows": { "resuming": true } }
+}

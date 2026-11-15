@@ -1,0 +1,306 @@
+import Foundation
+import Testing
+@testable import Lyrics
+
+@MainActor
+@Suite("Library model")
+struct LibraryModelTests {
+    let spotify = StubSpotify()
+
+    func makeModel() -> (LibraryModel, LibraryStore) {
+        let store = LibraryStore(api: spotify.api, isDemo: false)
+        let playService = PlayService(api: spotify.api) {}
+        return (LibraryModel(api: spotify.api, playService: playService, store: store, isDemo: false), store)
+    }
+
+    func isIdle(_ state: LoadState<Void>) -> Bool {
+        if case .idle = state { return true }
+        return false
+    }
+
+    // MARK: Loading
+
+    @Test func loadsOnlyTheSectionShowing() async {
+        spotify.stub("GET", "me/albums", fixture: "saved_albums")
+        let (model, _) = makeModel()
+
+        await model.load(.albums, sort: .recents)
+
+        #expect(model.albums.items.map(\.album.id) == ["al2"])
+        #expect(spotify.requests.map(\.path) == ["me/albums"])
+        #expect(isIdle(model.playlists.state))
+    }
+
+    @Test func followedArtistsPageThroughTheirCursor() async {
+        spotify.stub("GET", "me/following", fixture: "followed_artists")
+        let (model, _) = makeModel()
+        await model.load(.artists, sort: .recents)
+        spotify.stub("GET", "me/following", fixture: "followed_artists_page2")
+
+        await model.artists.loadMore(after: 0)
+
+        #expect(model.artists.items.map(\.id) == ["ar1", "ar2"])
+        #expect(!model.artists.hasMore)
+    }
+
+    @Test func podcastsLoad() async {
+        spotify.stub("GET", "me/shows", fixture: "saved_shows")
+        let (model, _) = makeModel()
+
+        await model.load(.podcasts, sort: .recents)
+
+        #expect(model.shows.items.map(\.show.name) == ["Songwriters Talk", "A Lyric a Day"])
+    }
+
+    @Test func alphabeticalOrderLoadsTheWholeList() async {
+        spotify.stub(
+            "GET", "me/albums",
+            .json(LibraryTestData.savedAlbumsPage(["beta", "Alpha"], hasNext: true)),
+            .json(LibraryTestData.savedAlbumsPage(["gamma"], hasNext: false))
+        )
+        let (model, _) = makeModel()
+
+        await model.load(.albums, sort: .alphabetical)
+
+        #expect(spotify.requests.count == 2)
+        let sorted = LibraryModel.sorted(model.albums.items, by: .alphabetical) { $0.album.album.name }
+        #expect(sorted.map(\.album.album.name) == ["Alpha", "beta", "gamma"])
+    }
+
+    @Test func pullToRefreshReloadsTheSectionAndTheShelf() async {
+        spotify.stub("GET", "me/playlists", fixture: "playlists_page")
+        spotify.stub("GET", "me/player/recently-played", fixture: "recently_played")
+        let (model, _) = makeModel()
+        await model.load(.playlists, sort: .recents)
+
+        await model.refresh(.playlists, sort: .recents)
+
+        #expect(spotify.requests("GET", "me/playlists").count == 2)
+        #expect(spotify.requests("GET", "me/player/recently-played").count == 1)
+        #expect(model.recentlyPlayed.value?.isEmpty == false)
+    }
+
+    @Test func savingOrRemovingReloadsListsWhenNextShown() async {
+        spotify.stub("GET", "me/albums", fixture: "saved_albums")
+        let (model, _) = makeModel()
+        await model.load(.albums, sort: .recents)
+        await model.load(.albums, sort: .recents)
+        #expect(spotify.requests.count == 1)
+
+        model.libraryChanged()
+        await model.load(.albums, sort: .recents)
+
+        #expect(spotify.requests.count == 2)
+        // Lists never shown stay unloaded.
+        #expect(isIdle(model.playlists.state))
+    }
+
+    @Test func likedSongsTellTheStoreTheyreSaved() async {
+        spotify.stub("GET", "me/tracks", fixture: "saved_tracks")
+        let (model, store) = makeModel()
+
+        await model.likedSongs.loadIfNeeded()
+
+        #expect(store.savedState(for: "spotify:track:tr2") == true)
+    }
+
+    @Test func removingFromTheLibraryUsesTheStore() async {
+        spotify.stub("DELETE", "me/library", .json("", status: 200))
+        let (model, store) = makeModel()
+
+        await model.remove(uri: "spotify:album:al2")
+
+        #expect(spotify.requests("DELETE", "me/library").first?.query["uris"] == "spotify:album:al2")
+        #expect(store.revision == 1)
+        #expect(model.message == nil)
+    }
+
+    @Test func aFailedRemovalShowsAMessage() async {
+        spotify.stub("DELETE", "me/library", .error(403, message: "Forbidden"))
+        let (model, _) = makeModel()
+
+        await model.remove(uri: "spotify:album:al2")
+
+        #expect(model.message?.contains("403") == true)
+    }
+
+    // MARK: Liked Songs playback
+
+    @Test func tappingALikedSongPlaysTheLoadedSongsFromIt() async throws {
+        spotify.stub("GET", "me/tracks", .json(LibraryTestData.savedTracksPage(0..<50, total: 50, hasNext: false)))
+        spotify.stub("PUT", "me/player/play", .noContent)
+        let (model, _) = makeModel()
+        await model.likedSongs.loadIfNeeded()
+
+        await model.playLikedSong(at: 7)
+
+        let json = try #require(spotify.requests("PUT", "me/player/play").first?.json)
+        #expect((json["uris"] as? [String])?.count == 50)
+        #expect((json["offset"] as? [String: Int]) == ["position": 7])
+        #expect(json["context_uri"] == nil)
+    }
+
+    @Test func playLoadsAFullWindowFirst() async throws {
+        spotify.stub(
+            "GET", "me/tracks",
+            .json(LibraryTestData.savedTracksPage(0..<50, total: 300, hasNext: true)),
+            .json(LibraryTestData.savedTracksPage(50..<100, total: 300, hasNext: true)),
+            .json(LibraryTestData.savedTracksPage(100..<150, total: 300, hasNext: true))
+        )
+        spotify.stub("PUT", "me/player/play", .noContent)
+        let (model, _) = makeModel()
+        await model.likedSongs.loadIfNeeded()
+
+        await model.playLikedSongs()
+
+        // Two pages give the 100 songs one play call can take; no more are fetched.
+        #expect(spotify.requests("GET", "me/tracks").count == 2)
+        let json = try #require(spotify.requests("PUT", "me/player/play").first?.json)
+        let uris = try #require(json["uris"] as? [String])
+        #expect(uris.count == LibraryModel.playWindow)
+        #expect(uris.first == LibraryTestData.trackURI(0))
+        #expect((json["offset"] as? [String: Int]) == ["position": 0])
+    }
+
+    @Test func shuffleTurnsShuffleOnAndPlaysARandomWindow() async throws {
+        spotify.stub(
+            "GET", "me/tracks",
+            .json(LibraryTestData.savedTracksPage(0..<50, total: 120, hasNext: true)),
+            .json(LibraryTestData.savedTracksPage(50..<100, total: 120, hasNext: true)),
+            .json(LibraryTestData.savedTracksPage(100..<120, total: 120, hasNext: false))
+        )
+        spotify.stub("PUT", "me/player/shuffle", .noContent)
+        spotify.stub("PUT", "me/player/play", .noContent)
+        let (model, _) = makeModel()
+
+        await model.shuffleLikedSongs()
+
+        #expect(spotify.requests("GET", "me/tracks").count == 3)
+        #expect(spotify.requests("PUT", "me/player/shuffle").first?.query["state"] == "true")
+        let json = try #require(spotify.requests("PUT", "me/player/play").first?.json)
+        let uris = try #require(json["uris"] as? [String])
+        #expect(uris.count == LibraryModel.playWindow)
+        #expect(Set(uris).count == uris.count)
+        let all = Set((0..<120).map(LibraryTestData.trackURI))
+        #expect(Set(uris).isSubset(of: all))
+    }
+
+    @Test func emptyLikedSongsPlayNothing() async {
+        spotify.stub("GET", "me/tracks", json: #"{"items": [], "total": 0}"#)
+        let (model, _) = makeModel()
+
+        await model.playLikedSongs()
+
+        #expect(spotify.requests("PUT", "me/player/play").isEmpty)
+    }
+
+    // MARK: Recently played
+
+    @Test func recentlyPlayedKeepsTheNewestPlayOfEachSong() async {
+        spotify.stub("GET", "me/player/recently-played", fixture: "recently_played")
+        let (model, _) = makeModel()
+
+        await model.loadRecentlyPlayedIfNeeded()
+        await model.loadRecentlyPlayedIfNeeded()
+
+        let items = model.recentlyPlayed.value ?? []
+        #expect(items.map(\.track.id) == ["tr1", "tr2", "tr3"])
+        // The newest play of tr1 was from its album.
+        #expect(items[0].context?.type == "album")
+        #expect(spotify.requests.count == 1)
+    }
+
+    @Test func recentlyPlayedIsCapped() {
+        let items = (0..<30).map { index in
+            PlayHistoryItem(track: Track(id: "t\(index)", name: "Song", durationMs: 1, artists: [], album: Album(name: "", images: [])))
+        }
+
+        #expect(LibraryModel.recentSongs(from: items).count == LibraryModel.recentlyPlayedCount)
+    }
+
+    @Test func aRecentSongReplaysWhereItWasPlayedFrom() async throws {
+        spotify.stub("GET", "me/player/recently-played", fixture: "recently_played")
+        spotify.stub("PUT", "me/player/play", .noContent)
+        let (model, _) = makeModel()
+        await model.loadRecentlyPlayedIfNeeded()
+        let items = try #require(model.recentlyPlayed.value)
+
+        // From its album, at that song.
+        #expect(items[0].replay == .context(uri: "spotify:album:al1", offset: .uri("spotify:track:tr1")))
+        // An artist context can't start at a song, so the song plays alone.
+        #expect(items[1].replay == .tracks(["spotify:track:tr2"]))
+        // From a playlist, at that song.
+        #expect(items[2].replay == .context(uri: "spotify:playlist:pl1", offset: .uri("spotify:track:tr3")))
+
+        await model.play(items[0].replay)
+        let json = try #require(spotify.requests("PUT", "me/player/play").first?.json)
+        #expect(json["context_uri"] as? String == "spotify:album:al1")
+        #expect((json["offset"] as? [String: String]) == ["uri": "spotify:track:tr1"])
+    }
+
+    @Test func aFailedShelfLoadIsRemembered() async {
+        spotify.stub("GET", "me/player/recently-played", .error(403, message: "Insufficient client scope"))
+        let (model, _) = makeModel()
+
+        await model.loadRecentlyPlayedIfNeeded()
+
+        if case .failed = model.recentlyPlayed {} else {
+            Issue.record("Expected a failure, got \(model.recentlyPlayed)")
+        }
+    }
+
+    @Test func playingAPodcastPlaysTheShow() async throws {
+        spotify.stub("GET", "me/shows", fixture: "saved_shows")
+        spotify.stub("PUT", "me/player/play", .noContent)
+        let (model, _) = makeModel()
+        await model.load(.podcasts, sort: .recents)
+
+        await model.playShow(model.shows.items[0].show)
+
+        let json = try #require(spotify.requests("PUT", "me/player/play").first?.json)
+        #expect(json["context_uri"] as? String == "spotify:show:sh1")
+    }
+
+    // MARK: Sorting and labels
+
+    @Test func alphabeticalSortingIsNaturalAndCaseInsensitive() {
+        let names = ["b side", "Track 10", "A side", "Track 2", "Ångström"]
+
+        let sorted = LibraryModel.sorted(names, by: .alphabetical) { $0 }
+        #expect(sorted == ["A side", "Ångström", "b side", "Track 2", "Track 10"])
+        #expect(LibraryModel.sorted(names, by: .recents) { $0 } == names)
+    }
+
+    @Test func likedSongsSubtitle() {
+        #expect(LibraryLikedSongsView.subtitle(total: nil) == "Songs you've liked")
+        #expect(LibraryLikedSongsView.subtitle(total: 1) == "1 song")
+        #expect(LibraryLikedSongsView.subtitle(total: 12) == "12 songs")
+    }
+
+    @Test func playlistSubtitleNamesTheOwner() throws {
+        let page = try Fixtures.decode(Page<SimplifiedPlaylist>.self, from: "playlists_page")
+
+        #expect(LibraryView.playlistSubtitle(page.items[0]) == "Playlist · Test User")
+    }
+
+    // MARK: Demo
+
+    @Test func demoLibraryNeverCallsSpotify() async {
+        let store = LibraryStore(api: spotify.api, isDemo: true)
+        let model = LibraryModel(api: spotify.api, playService: PlayService(api: spotify.api) {}, store: store, isDemo: true)
+
+        for filter in LibraryFilter.allCases {
+            await model.load(filter, sort: .alphabetical)
+        }
+        await model.likedSongs.loadIfNeeded()
+        await model.loadRecentlyPlayedIfNeeded()
+
+        #expect(!model.playlists.items.isEmpty)
+        #expect(!model.albums.items.isEmpty)
+        #expect(!model.artists.items.isEmpty)
+        #expect(!model.shows.items.isEmpty)
+        #expect(!model.likedSongs.items.isEmpty)
+        #expect(model.recentlyPlayed.value?.isEmpty == false)
+        #expect(spotify.requests.isEmpty)
+    }
+}

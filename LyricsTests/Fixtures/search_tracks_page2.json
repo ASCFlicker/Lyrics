@@ -1,0 +1,28 @@
+{
+  "tracks": {
+    "limit": 10,
+    "next": "https://api.spotify.com/v1/search?offset=20&limit=10&query=night&type=track",
+    "offset": 10,
+    "total": 25,
+    "items": [
+      {
+        "album": { "id": "al3", "name": "Later", "images": [], "uri": "spotify:album:al3" },
+        "artists": [ { "id": "ar1", "name": "The Testers" } ],
+        "duration_ms": 200000,
+        "id": "tr11",
+        "name": "Eleventh",
+        "type": "track",
+        "uri": "spotify:track:tr11"
+      },
+      {
+        "album": { "id": "al1", "name": "Night Drive", "images": [], "uri": "spotify:album:al1" },
+        "artists": [ { "id": "ar1", "name": "The Testers" } ],
+        "duration_ms": 187000,
+        "id": "tr1",
+        "name": "Opening",
+        "type": "track",
+        "uri": "spotify:track:tr1"
+      }
+    ]
+  }
+}
