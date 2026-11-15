@@ -19,6 +19,30 @@ An iPhone, iPad, and Mac app that signs into Spotify, reads the currently playin
 
 Spotify does not expose lyrics through its public API, so synced lines are loaded from [LRCLIB](https://lrclib.net).
 
+## Browsing Spotify
+
+The app is growing into a Spotify remote: search, your library and playlists, album and artist pages, the queue, and devices. Audio still plays in the Spotify app (or on another Spotify Connect device); this app browses and controls it. The **Now Playing**, **Library** and **Search** sections are tabs on iPhone and a sidebar on iPad and Mac, and a mini player along the bottom of Library and Search opens Now Playing.
+
+Sessions signed in before browsing existed see **Sign in again to enable browsing**; signing in once grants every new permission.
+
+Spotify apps in Development Mode follow the [February 2026 rules](https://developer.spotify.com/documentation/web-api/tutorials/february-2026-migration-guide), so:
+
+- Search returns at most 10 results per type and page.
+- Saving, removing and checking saved items goes through `/me/library` with Spotify URIs.
+- Only playlists you own or collaborate on show their songs. Other playlists show their details and an **Open in Spotify** button. Spotify's own editorial playlists don't appear.
+- There's no top-tracks list on artist pages, no recommendations, and no follower or popularity counts.
+- Playback control needs Premium, and at most 5 accounts can use the app (see step 3 of [Spotify setup](#spotify-setup)).
+
+## Tests
+
+**Product → Test** (⌘U) runs the `LyricsTests` unit tests on an iPhone Simulator or on **My Mac**. They never reach Spotify: `StubSpotify` answers with canned JSON from `LyricsTests/Fixtures`, and the app shows nothing while it hosts the tests. From the command line:
+
+```bash
+xcodebuild test -project Lyrics.xcodeproj -scheme Lyrics -destination 'platform=macOS'
+```
+
+The project uses folder-synchronized groups, so a new file under `Lyrics/`, `LyricsWidget/` or `LyricsTests/` joins its target without editing the project file.
+
 ## Requirements
 
 - Xcode 26+ / iOS 26+ / macOS 26+
@@ -49,7 +73,7 @@ Spotify does not expose lyrics through its public API, so synced lines are loade
 2. Under **Signing & Capabilities**, choose your Team for both the **Lyrics** and **LyricsWidgetExtension** targets. If you aren't the repo's owner, also give both targets bundle identifiers of your own (`lyrics.app` and `lyrics.app.LyricsWidget` are taken; the widget's has to start with the app's), and put your own Client ID in `Config.plist` as in [Spotify setup](#spotify-setup), since the one there belongs to the owner's Spotify app.
 3. Run on an iPhone Simulator or device, or on **My Mac**.
 4. Tap **Connect with Spotify**, authorize, then play any track in the Spotify app (or another Spotify device on the same account).
-5. If you signed in before playback control existed, tap **Enable playback controls** and approve the new permission.
+5. If you signed in before browsing existed, tap **Sign in again to enable browsing** and approve the new permissions.
 
 To try layouts without Spotify, tick `-DemoSong` under **Product → Scheme → Edit Scheme → Run → Arguments** (Debug builds only). The app then plays a made-up song on a local clock, with no sign-in and no calls to Spotify, LRCLIB, or NetEase, so repeated test launches can't trip Spotify's rate limit. Pause it to watch the paused-song hold: like Spotify, the demo stops reporting the song 10 seconds after a pause, and the app keeps it up for 30 seconds (instead of 5 minutes) before showing "Nothing playing". Ten seconds later the demo starts the song again from the beginning. The song opens with a 6-second intro and has a 10-second instrumental break about 1:35 in, which show the dots, and its last line ends a few seconds before the song does, so the outro, with no line highlighted, shows too.
 
@@ -66,6 +90,9 @@ To try layouts without Spotify, tick `-DemoSong` under **Product → Scheme → 
 | `LyricsTranslationModifier` | Translates lines with Apple's Translation framework, streaming them in from the current line |
 | `LyricsCache` | Saves each song's lyrics, NetEase romanization, and translations (keeps the 500 most recently played) |
 | `NowPlayingView` | Portrait and landscape layouts over `ArtworkBackdrop` (Liquid Glass controls, iOS 26); `NowPlayingLayout` places the pieces for iPhone and iPad (and Mac windows of either size), with the art normal or enlarged |
+| `AppShell` | Now Playing, Search and Library as tabs on iPhone and a sidebar on iPad and Mac; the browse sections share `MiniPlayer` and `AppRoute` navigation |
+| `SpotifyAPI` | The Web API transport (`get`, `send`, `nextPage`), shared 429 back-off, and player endpoints; features add theirs in `SpotifyAPI+<Feature>.swift` |
+| `PlayService` | The one place that starts playback from a browse screen, with the `ActiveDeviceResolver` hook for "no active device" |
 | `LyricsWidget` (extension) | Lock Screen launcher widget |
 
 ## Privacy / scopes
@@ -74,9 +101,13 @@ Requested Spotify scopes:
 
 - `user-read-currently-playing`
 - `user-read-playback-state`
-- `user-modify-playback-state` (play, pause, skip, seek)
+- `user-modify-playback-state` (play, pause, skip, seek, play an album or playlist, add to the queue)
+- `user-library-read`, `user-library-modify` (Liked Songs, saved albums, and saving or removing them)
+- `playlist-read-private`, `playlist-read-collaborative`, `playlist-modify-private`, `playlist-modify-public` (your playlists, and creating or editing them)
+- `user-follow-read`, `user-follow-modify` (artists you follow)
+- `user-read-recently-played`, `user-top-read` (recently played, and your favourites later on)
 
-The app only changes playback when you tap a control.
+The app only changes playback, your library or your playlists when you tap a control.
 
 Third parties that receive data:
 

@@ -99,31 +99,104 @@ struct ArtworkBackdrop: View {
     }
 }
 
-/// Square album art with a soft shadow, or a placeholder note.
+/// Square artwork, or a placeholder symbol. Give it an image already loaded (Now Playing) or a
+/// URL, which it loads through `ArtworkCache` (browse rows and headers).
 struct ArtworkView: View {
-    let image: PlatformImage?
+    var image: PlatformImage?
+    var url: URL?
     var cornerRadius: CGFloat = 12
+    var hasShadow = true
+    /// Shown when there's no image: `music.note` for songs, `person.fill` for artists, and so on.
+    var placeholderSymbol = "music.note"
+
+    @State private var loaded: PlatformImage?
+
+    init(image: PlatformImage?, cornerRadius: CGFloat = 12) {
+        self.image = image
+        self.cornerRadius = cornerRadius
+    }
+
+    init(url: URL?, cornerRadius: CGFloat = 6, hasShadow: Bool = false, placeholderSymbol: String = "music.note") {
+        self.url = url
+        self.cornerRadius = cornerRadius
+        self.hasShadow = hasShadow
+        self.placeholderSymbol = placeholderSymbol
+    }
 
     var body: some View {
         Color.clear
             .aspectRatio(1, contentMode: .fit)
             .overlay {
-                if let image {
-                    Image(platformImage: image)
+                if let shown = image ?? loaded {
+                    Image(platformImage: shown)
                         .resizable()
                         .scaledToFill()
                 } else {
                     Rectangle()
                         .fill(.white.opacity(0.1))
                         .overlay {
-                            Image(systemName: "music.note")
+                            Image(systemName: placeholderSymbol)
                                 .font(.title2.weight(.semibold))
                                 .foregroundStyle(.white.opacity(0.5))
                         }
                 }
             }
             .clipShape(.rect(cornerRadius: cornerRadius))
-            .shadow(color: .black.opacity(0.35), radius: 16, y: 8)
+            .shadow(color: .black.opacity(hasShadow ? 0.35 : 0), radius: 16, y: 8)
+            .task(id: url) {
+                guard let url else {
+                    loaded = nil
+                    return
+                }
+                if let cached = ArtworkCache.shared.cachedImage(for: url) {
+                    loaded = cached
+                    return
+                }
+                loaded = nil
+                let image = await ArtworkCache.shared.image(for: url)
+                guard !Task.isCancelled else { return }
+                loaded = image
+            }
+            .accessibilityHidden(true)
+    }
+}
+
+/// Artwork loaded from Spotify's image CDN, kept in memory so scrolling back doesn't load it
+/// again. The CDN isn't the Web API, so this doesn't count toward its rate limit.
+@MainActor
+final class ArtworkCache {
+    static let shared = ArtworkCache()
+
+    private let cache = NSCache<NSURL, PlatformImage>()
+    /// Loads in flight, shared by every view showing the same URL.
+    private var loads: [URL: Task<PlatformImage?, Never>] = [:]
+
+    init() {
+        cache.countLimit = 300
+    }
+
+    func cachedImage(for url: URL) -> PlatformImage? {
+        cache.object(forKey: url as NSURL)
+    }
+
+    func image(for url: URL) async -> PlatformImage? {
+        if let cached = cachedImage(for: url) {
+            return cached
+        }
+        if let load = loads[url] {
+            return await load.value
+        }
+        let load = Task<PlatformImage?, Never> {
+            guard let (data, _) = try? await URLSession.shared.data(from: url) else { return nil }
+            return PlatformImage(data: data)
+        }
+        loads[url] = load
+        let image = await load.value
+        loads[url] = nil
+        if let image {
+            cache.setObject(image, forKey: url as NSURL)
+        }
+        return image
     }
 }
 

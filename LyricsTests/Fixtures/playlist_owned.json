@@ -1,0 +1,66 @@
+{
+  "collaborative": false,
+  "description": "Songs for the drive",
+  "id": "pl1",
+  "images": [],
+  "name": "Road Trip",
+  "owner": { "id": "me", "display_name": "Test User" },
+  "public": false,
+  "snapshot_id": "snap1",
+  "uri": "spotify:playlist:pl1",
+  "items": {
+    "limit": 100,
+    "next": null,
+    "offset": 0,
+    "total": 4,
+    "items": [
+      {
+        "added_at": "2026-02-01T10:00:00Z",
+        "added_by": { "id": "me" },
+        "is_local": false,
+        "item": {
+          "type": "track",
+          "id": "tr1",
+          "name": "Opening",
+          "duration_ms": 187000,
+          "artists": [ { "id": "ar1", "name": "The Testers" } ],
+          "album": { "id": "al1", "name": "Night Drive", "images": [], "uri": "spotify:album:al1" },
+          "uri": "spotify:track:tr1"
+        }
+      },
+      {
+        "added_at": "2026-02-02T10:00:00Z",
+        "is_local": false,
+        "item": {
+          "type": "episode",
+          "id": "ep1",
+          "name": "Episode One",
+          "description": "A talk",
+          "duration_ms": 1800000,
+          "release_date": "2026-01-01",
+          "images": [],
+          "uri": "spotify:episode:ep1",
+          "show": { "id": "sh1", "name": "The Show", "publisher": "Someone", "images": [] }
+        }
+      },
+      {
+        "added_at": "2026-02-03T10:00:00Z",
+        "is_local": false,
+        "item": null
+      },
+      {
+        "added_at": "2026-02-04T10:00:00Z",
+        "is_local": true,
+        "track": {
+          "type": "track",
+          "id": null,
+          "name": "Home Recording",
+          "duration_ms": 120000,
+          "artists": [ { "id": null, "name": "Me" } ],
+          "album": { "id": null, "name": "Demos", "images": [] },
+          "uri": "spotify:local:Me:Demos:Home+Recording:120"
+        }
+      }
+    ]
+  }
+}

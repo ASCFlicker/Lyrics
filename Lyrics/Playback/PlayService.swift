@@ -1,0 +1,168 @@
+import Foundation
+import OSLog
+
+/// Called when Spotify says there's no active device to play on. Feature 6 (Devices) provides
+/// one that lists the devices, transfers playback or asks which to use; feature 7 wakes
+/// Spotify on the iPhone. The default does nothing, so the call fails with "Open Spotify on a
+/// device first".
+@MainActor
+protocol ActiveDeviceResolver: AnyObject {
+    /// A device ID to retry the request on once, or `nil` to give up.
+    func resolveNoActiveDevice() async -> String?
+}
+
+/// Gives up straight away.
+@MainActor
+final class NoActiveDeviceResolver: ActiveDeviceResolver {
+    func resolveNoActiveDevice() async -> String? { nil }
+}
+
+/// The one place that starts playback from a browse screen: "play this album", "play these
+/// songs from the third", "add to queue", "shuffle". It retries once through the
+/// `ActiveDeviceResolver` when no device is active, and asks Now Playing to catch up right
+/// after, rather than at its next poll.
+@MainActor
+final class PlayService: ObservableObject {
+    static let shared = PlayService()
+
+    /// The last failure, for a short message on screen; cleared after a few seconds.
+    @Published private(set) var errorMessage: String?
+    /// A short confirmation, such as "Added to queue"; cleared after a few seconds.
+    @Published private(set) var confirmation: String?
+
+    /// Swapped in by feature 6 (Devices).
+    var deviceResolver: ActiveDeviceResolver
+
+    private let api: SpotifyAPI
+    /// Run after each command that changed playback; the app's makes Now Playing poll soon.
+    private let onPlaybackChanged: @MainActor () -> Void
+    private let logger = Logger(subsystem: "lyrics.app", category: "PlayService")
+
+    /// Spotify plays at most this many URIs passed as a list, so longer lists are cut to a window
+    /// around the starting track.
+    nonisolated static let maxURIs = 100
+
+    init(
+        api: SpotifyAPI = .shared,
+        deviceResolver: ActiveDeviceResolver? = nil,
+        onPlaybackChanged: @escaping @MainActor () -> Void = { SpotifyPlayerService.shared.refreshSoon() }
+    ) {
+        self.api = api
+        self.deviceResolver = deviceResolver ?? NoActiveDeviceResolver()
+        self.onPlaybackChanged = onPlaybackChanged
+    }
+
+    // MARK: Commands
+
+    /// Plays a context (album, playlist, artist, show), from `offset` when given.
+    func play(contextURI: String, offset: PlayOffset? = nil) async {
+        await run("Play") { [api] device in
+            try await api.play(contextURI: contextURI, offset: offset, deviceID: device)
+        }
+    }
+
+    /// Plays a list of track or episode URIs, starting at `index`. For lists with no context
+    /// URI, such as Liked Songs. Lists longer than `maxURIs` are cut to a window that starts a
+    /// little before `index`.
+    func play(trackURIs: [String], startingAt index: Int = 0) async {
+        guard !trackURIs.isEmpty else { return }
+        let (uris, start) = Self.window(of: trackURIs, around: index)
+        await run("Play") { [api] device in
+            try await api.play(uris: uris, offset: .position(start), deviceID: device)
+        }
+    }
+
+    func addToQueue(uri: String) async {
+        let added = await run("Add to queue", changesPlayback: false) { [api] device in
+            try await api.addToQueue(uri: uri, deviceID: device)
+        }
+        if added {
+            show(confirmation: "Added to queue")
+        }
+    }
+
+    func setShuffle(_ isOn: Bool) async {
+        await run("Shuffle") { [api] device in
+            try await api.setShuffle(isOn, deviceID: device)
+        }
+    }
+
+    /// Turns shuffle on, then plays the context from a random spot, like a Shuffle button.
+    func shuffle(contextURI: String) async {
+        await setShuffle(true)
+        guard errorMessage == nil else { return }
+        await play(contextURI: contextURI)
+    }
+
+    /// Turns shuffle on, then plays the list from a random track.
+    func shuffle(trackURIs: [String]) async {
+        guard !trackURIs.isEmpty else { return }
+        await setShuffle(true)
+        guard errorMessage == nil else { return }
+        await play(trackURIs: trackURIs, startingAt: Int.random(in: 0..<trackURIs.count))
+    }
+
+    // MARK: Running a command
+
+    /// Runs `request`, retrying once on the device the resolver picks if Spotify has no active
+    /// device. Returns whether it succeeded.
+    @discardableResult
+    private func run(
+        _ name: String,
+        changesPlayback: Bool = true,
+        _ request: @escaping (_ deviceID: String?) async throws -> Void
+    ) async -> Bool {
+        #if DEBUG
+        if DemoSong.isActive {
+            // The demo has no Spotify to tell.
+            show(confirmation: "\(name) (demo)")
+            return true
+        }
+        #endif
+        errorMessage = nil
+        do {
+            do {
+                try await request(nil)
+            } catch SpotifyAPIError.noActiveDevice {
+                guard let device = await deviceResolver.resolveNoActiveDevice() else {
+                    throw SpotifyAPIError.noActiveDevice
+                }
+                try await request(device)
+            }
+            if changesPlayback {
+                onPlaybackChanged()
+            }
+            return true
+        } catch {
+            logger.error("\(name, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
+            show(error: error.localizedDescription)
+            return false
+        }
+    }
+
+    /// At most `maxURIs` of `uris` holding `index`, starting a few before it so Previous works,
+    /// and where `index` lands in that window.
+    nonisolated static func window(of uris: [String], around index: Int) -> (uris: [String], start: Int) {
+        let index = min(max(0, index), max(0, uris.count - 1))
+        guard uris.count > maxURIs else { return (uris, index) }
+        let lead = 10
+        let first = min(max(0, index - lead), uris.count - maxURIs)
+        return (Array(uris[first..<(first + maxURIs)]), index - first)
+    }
+
+    private func show(error message: String) {
+        errorMessage = message
+        Task {
+            try? await Task.sleep(for: .seconds(4))
+            if errorMessage == message { errorMessage = nil }
+        }
+    }
+
+    private func show(confirmation message: String) {
+        confirmation = message
+        Task {
+            try? await Task.sleep(for: .seconds(2))
+            if confirmation == message { confirmation = nil }
+        }
+    }
+}

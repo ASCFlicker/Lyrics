@@ -1,0 +1,115 @@
+import SwiftUI
+
+/// A song in a list: artwork (or its number on an album), title, artists and length. Tapping it
+/// runs `onPlay`, which the screen sets to play it in the right context through `PlayService`.
+/// Its context menu adds Add to Queue and links to the album and artists.
+struct TrackRow: View {
+    let track: Track
+    /// Shown in place of the artwork, as on an album page.
+    var number: Int? = nil
+    /// Marks the row of the song that's playing.
+    var isPlaying = false
+    let onPlay: () -> Void
+
+    @Environment(AppNavigation.self) private var navigation: AppNavigation?
+
+    var body: some View {
+        Button(action: onPlay) {
+            HStack(spacing: 12) {
+                leading
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 4) {
+                        Text(track.name)
+                            .font(.body)
+                            .foregroundStyle(isPlaying ? Color.accentColor : .primary)
+                            .lineLimit(1)
+                        if track.explicit {
+                            Image(systemName: "e.square.fill")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .accessibilityLabel("Explicit")
+                        }
+                    }
+                    Text(track.artistNames)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 8)
+                Text(Self.formatDuration(ms: track.durationMs))
+                    .font(.subheadline.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .contextMenu { menu }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(accessibilityLabel)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction(named: "Add to Queue", addToQueue)
+    }
+
+    @ViewBuilder
+    private var leading: some View {
+        if let number {
+            Text("\(number)")
+                .font(.subheadline.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .frame(minWidth: 28)
+        } else {
+            ArtworkView(url: track.artworkURL(fitting: 44), cornerRadius: 4)
+                .frame(width: 44, height: 44)
+        }
+    }
+
+    @ViewBuilder
+    private var menu: some View {
+        Button("Play", systemImage: "play.fill", action: onPlay)
+        Button("Add to Queue", systemImage: "text.line.last.and.arrowtriangle.forward", action: addToQueue)
+        // Feature 4 (Playlists) fills this in; it shows nothing until then.
+        AddToPlaylistMenuItem(uri: track.playURI)
+        Divider()
+        if let albumID = track.album.id {
+            Button("Go to Album", systemImage: "square.stack") { openRoute(.album(id: albumID)) }
+        }
+        let artists = track.artists.filter { $0.id != nil }
+        if artists.count == 1, let id = artists[0].id {
+            Button("Go to Artist", systemImage: "music.microphone") { openRoute(.artist(id: id)) }
+        } else if artists.count > 1 {
+            Menu("Go to Artist", systemImage: "music.microphone") {
+                ForEach(artists, id: \.id) { artist in
+                    Button(artist.name) { openRoute(.artist(id: artist.id!)) }
+                }
+            }
+        }
+    }
+
+    private func openRoute(_ route: AppRoute) {
+        navigation?.open(route)
+    }
+
+    private func addToQueue() {
+        Task { await PlayService.shared.addToQueue(uri: track.playURI) }
+    }
+
+    private var accessibilityLabel: String {
+        var parts = [track.name, track.artistNames, Self.spokenDuration(ms: track.durationMs)]
+        if let number { parts.insert("Track \(number)", at: 0) }
+        if isPlaying { parts.append("Playing") }
+        return parts.joined(separator: ", ")
+    }
+
+    /// `3:07`, or `1:02:45` past an hour.
+    static func formatDuration(ms: Int) -> String {
+        let total = max(0, ms / 1000)
+        if total >= 3600 {
+            return String(format: "%d:%02d:%02d", total / 3600, total / 60 % 60, total % 60)
+        }
+        return String(format: "%d:%02d", total / 60, total % 60)
+    }
+
+    static func spokenDuration(ms: Int) -> String {
+        Duration.milliseconds(ms).formatted(.units(allowed: [.hours, .minutes, .seconds], width: .wide))
+    }
+}

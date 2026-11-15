@@ -7,7 +7,7 @@ struct ContentView: View {
     var body: some View {
         Group {
             if auth.isAuthenticated || isDemo {
-                NowPlayingView(coordinator: coordinator, auth: auth)
+                AppShell(coordinator: coordinator, auth: auth)
             } else {
                 LoginView(auth: auth)
             }

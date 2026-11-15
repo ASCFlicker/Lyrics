@@ -10,7 +10,7 @@ struct LyricsApp: App {
         #if os(macOS)
         // One window, as a second would only follow the same song.
         Window("Lyrics", id: "lyrics") {
-            ContentView()
+            RootView()
                 .frame(minWidth: 360, minHeight: 440)
         }
         // The album art fills the window, title bar included.
@@ -23,9 +23,23 @@ struct LyricsApp: App {
         }
         #else
         WindowGroup {
-            ContentView()
+            RootView()
         }
         #endif
+    }
+}
+
+/// The app, or nothing while it's only hosting unit tests, so a test run doesn't sign in, poll
+/// Spotify or fetch lyrics.
+private struct RootView: View {
+    static let isHostingTests = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+
+    var body: some View {
+        if Self.isHostingTests {
+            Color.clear
+        } else {
+            ContentView()
+        }
     }
 }
 

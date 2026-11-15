@@ -1,0 +1,97 @@
+import SwiftUI
+
+/// Where a screen's data stands.
+enum LoadState<Value> {
+    case idle
+    case loading
+    case loaded(Value)
+    case failed(String)
+
+    var value: Value? {
+        if case .loaded(let value) = self { return value }
+        return nil
+    }
+
+    var isLoading: Bool {
+        if case .loading = self { return true }
+        return false
+    }
+}
+
+extension LoadState: Equatable where Value: Equatable {}
+
+/// Loads `Value` with `load` when it appears (and on pull to refresh), and shows a spinner, an
+/// error with Try Again, or `content`.
+struct LoadingContent<Value, Content: View>: View {
+    let load: () async throws -> Value
+    @ViewBuilder let content: (Value) -> Content
+
+    @State private var state = LoadState<Value>.idle
+
+    var body: some View {
+        Group {
+            switch state {
+            case .idle, .loading:
+                LoadingStateView()
+            case .failed(let message):
+                ErrorStateView(message: message) { Task { await reload() } }
+            case .loaded(let value):
+                content(value)
+            }
+        }
+        .task { if case .idle = state { await reload() } }
+        .refreshable { await reload() }
+    }
+
+    private func reload() async {
+        if state.value == nil { state = .loading }
+        do {
+            state = .loaded(try await load())
+        } catch is CancellationError {
+            // The view went away; keep what's there.
+        } catch {
+            state = .failed(error.localizedDescription)
+        }
+    }
+}
+
+struct LoadingStateView: View {
+    var body: some View {
+        ProgressView()
+            .controlSize(.large)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .accessibilityLabel("Loading")
+    }
+}
+
+struct ErrorStateView: View {
+    let message: String
+    var retry: (() -> Void)? = nil
+
+    var body: some View {
+        ContentUnavailableView {
+            Label("Couldn't Load", systemImage: "exclamationmark.triangle")
+        } description: {
+            Text(message)
+        } actions: {
+            if let retry {
+                Button("Try Again", action: retry)
+                    .buttonStyle(.glass)
+            }
+        }
+    }
+}
+
+struct EmptyStateView: View {
+    let title: String
+    let systemImage: String
+    var message: String? = nil
+
+    var body: some View {
+        ContentUnavailableView {
+            Label(title, systemImage: systemImage)
+        } description: {
+            if let message { Text(message) }
+        }
+    }
+}

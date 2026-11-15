@@ -1,0 +1,11 @@
+{
+  "collaborative": false,
+  "description": "Someone else's",
+  "id": "pl9",
+  "images": [ { "url": "https://i.scdn.co/image/pl9", "height": null, "width": null } ],
+  "name": "Their Playlist",
+  "owner": { "id": "someone", "display_name": "Someone" },
+  "public": true,
+  "snapshot_id": "snap9",
+  "uri": "spotify:playlist:pl9"
+}

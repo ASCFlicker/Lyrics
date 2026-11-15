@@ -1,0 +1,8 @@
+{
+  "genres": ["indie pop", "dream pop"],
+  "id": "ar1",
+  "images": [ { "url": "https://i.scdn.co/image/ar1-320", "height": 320, "width": 320 } ],
+  "name": "The Testers",
+  "type": "artist",
+  "uri": "spotify:artist:ar1"
+}
