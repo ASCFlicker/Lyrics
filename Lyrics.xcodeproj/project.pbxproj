@@ -3,38 +3,10 @@
 	archiveVersion = 1;
 	classes = {
 	};
-	objectVersion = 56;
+	objectVersion = 77;
 	objects = {
 
 /* Begin PBXBuildFile section */
-		A10000000000000000000001 /* LyricsApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000001 /* LyricsApp.swift */; };
-		A10000000000000000000003 /* Config.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000003 /* Config.swift */; };
-		A1000000000000000000001E /* DemoSong.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000020 /* DemoSong.swift */; };
-		A10000000000000000000004 /* PKCE.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000004 /* PKCE.swift */; };
-		A10000000000000000000005 /* KeychainStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000005 /* KeychainStore.swift */; };
-		A10000000000000000000006 /* SpotifyAuthService.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000006 /* SpotifyAuthService.swift */; };
-		A10000000000000000000007 /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000007 /* Models.swift */; };
-		A10000000000000000000008 /* SpotifyAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000008 /* SpotifyAPI.swift */; };
-		A10000000000000000000009 /* SpotifyPlayerService.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000009 /* SpotifyPlayerService.swift */; };
-		A1000000000000000000000A /* LyricLine.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000000A /* LyricLine.swift */; };
-		A1000000000000000000000B /* LRCParser.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000000B /* LRCParser.swift */; };
-		A1000000000000000000000C /* LyricsService.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000000C /* LyricsService.swift */; };
-		A1000000000000000000000D /* PlaybackCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000000D /* PlaybackCoordinator.swift */; };
-		A1000000000000000000000E /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000000E /* ContentView.swift */; };
-		A1000000000000000000000F /* LoginView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000000F /* LoginView.swift */; };
-		A10000000000000000000010 /* NowPlayingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000010 /* NowPlayingView.swift */; };
-		A10000000000000000000011 /* LyricsScrollView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000011 /* LyricsScrollView.swift */; };
-		A10000000000000000000015 /* Backdrop.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000017 /* Backdrop.swift */; };
-		A10000000000000000000016 /* Romanizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000018 /* Romanizer.swift */; };
-		A10000000000000000000018 /* NetEaseLyricsService.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000001A /* NetEaseLyricsService.swift */; };
-		A10000000000000000000017 /* LyricsTranslation.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000019 /* LyricsTranslation.swift */; };
-		A10000000000000000000019 /* PlaybackViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000001B /* PlaybackViews.swift */; };
-		A1000000000000000000001A /* LyricsOptionsMenu.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000001C /* LyricsOptionsMenu.swift */; };
-		A1000000000000000000001C /* LyricsCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000001E /* LyricsCache.swift */; };
-		A1000000000000000000001D /* TranslationShimmer.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000001F /* TranslationShimmer.swift */; };
-		A10000000000000000000013 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000013 /* Assets.xcassets */; };
-		A10000000000000000000014 /* Config.plist in Resources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000014 /* Config.plist */; };
-		A20000000000000000000001 /* LyricsWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000000000000000000001 /* LyricsWidget.swift */; };
 		A20000000000000000000002 /* LyricsWidgetExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = C20000000000000000000001 /* LyricsWidgetExtension.appex */; platformFilter = ios; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
@@ -63,40 +35,46 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
-		B10000000000000000000001 /* LyricsApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LyricsApp.swift; sourceTree = "<group>"; };
-		B10000000000000000000003 /* Config.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Config.swift; sourceTree = "<group>"; };
-		B10000000000000000000020 /* DemoSong.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DemoSong.swift; sourceTree = "<group>"; };
-		B10000000000000000000004 /* PKCE.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PKCE.swift; sourceTree = "<group>"; };
-		B10000000000000000000005 /* KeychainStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeychainStore.swift; sourceTree = "<group>"; };
-		B10000000000000000000006 /* SpotifyAuthService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpotifyAuthService.swift; sourceTree = "<group>"; };
-		B10000000000000000000007 /* Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models.swift; sourceTree = "<group>"; };
-		B10000000000000000000008 /* SpotifyAPI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpotifyAPI.swift; sourceTree = "<group>"; };
-		B10000000000000000000009 /* SpotifyPlayerService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpotifyPlayerService.swift; sourceTree = "<group>"; };
-		B1000000000000000000000A /* LyricLine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LyricLine.swift; sourceTree = "<group>"; };
-		B1000000000000000000000B /* LRCParser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LRCParser.swift; sourceTree = "<group>"; };
-		B1000000000000000000000C /* LyricsService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LyricsService.swift; sourceTree = "<group>"; };
-		B1000000000000000000000D /* PlaybackCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackCoordinator.swift; sourceTree = "<group>"; };
-		B1000000000000000000000E /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
-		B1000000000000000000000F /* LoginView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LoginView.swift; sourceTree = "<group>"; };
-		B10000000000000000000010 /* NowPlayingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NowPlayingView.swift; sourceTree = "<group>"; };
-		B10000000000000000000011 /* LyricsScrollView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LyricsScrollView.swift; sourceTree = "<group>"; };
-		B10000000000000000000017 /* Backdrop.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Backdrop.swift; sourceTree = "<group>"; };
-		B10000000000000000000018 /* Romanizer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Romanizer.swift; sourceTree = "<group>"; };
-		B1000000000000000000001A /* NetEaseLyricsService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetEaseLyricsService.swift; sourceTree = "<group>"; };
-		B10000000000000000000019 /* LyricsTranslation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LyricsTranslation.swift; sourceTree = "<group>"; };
-		B1000000000000000000001B /* PlaybackViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackViews.swift; sourceTree = "<group>"; };
-		B1000000000000000000001C /* LyricsOptionsMenu.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LyricsOptionsMenu.swift; sourceTree = "<group>"; };
-		B1000000000000000000001E /* LyricsCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LyricsCache.swift; sourceTree = "<group>"; };
-		B1000000000000000000001F /* TranslationShimmer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TranslationShimmer.swift; sourceTree = "<group>"; };
-		B10000000000000000000013 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
-		B10000000000000000000014 /* Config.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Config.plist; sourceTree = "<group>"; };
-		B10000000000000000000015 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
-		B10000000000000000000016 /* Lyrics.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Lyrics.entitlements; sourceTree = "<group>"; };
 		C10000000000000000000001 /* Lyrics.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Lyrics.app; sourceTree = BUILT_PRODUCTS_DIR; };
-		B20000000000000000000001 /* LyricsWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LyricsWidget.swift; sourceTree = "<group>"; };
-		B20000000000000000000002 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		C20000000000000000000001 /* LyricsWidgetExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = LyricsWidgetExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
+		E40000000000000000000001 /* Exceptions for "Lyrics" folder in "Lyrics" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Resources/Info.plist,
+				Resources/Lyrics.entitlements,
+			);
+			target = F10000000000000000000001 /* Lyrics */;
+		};
+		E40000000000000000000002 /* Exceptions for "LyricsWidget" folder in "LyricsWidgetExtension" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = F20000000000000000000001 /* LyricsWidgetExtension */;
+		};
+/* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
+
+/* Begin PBXFileSystemSynchronizedRootGroup section */
+		E30000000000000000000001 /* Lyrics */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				E40000000000000000000001 /* Exceptions for "Lyrics" folder in "Lyrics" target */,
+			);
+			path = Lyrics;
+			sourceTree = "<group>";
+		};
+		E30000000000000000000002 /* LyricsWidget */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				E40000000000000000000002 /* Exceptions for "LyricsWidget" folder in "LyricsWidgetExtension" target */,
+			);
+			path = LyricsWidget;
+			sourceTree = "<group>";
+		};
+/* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
 		D10000000000000000000001 /* Frameworks */ = {
@@ -119,25 +97,10 @@
 		E10000000000000000000001 = {
 			isa = PBXGroup;
 			children = (
-				E10000000000000000000002 /* Lyrics */,
-				E20000000000000000000001 /* LyricsWidget */,
+				E30000000000000000000001 /* Lyrics */,
+				E30000000000000000000002 /* LyricsWidget */,
 				E10000000000000000000003 /* Products */,
 			);
-			sourceTree = "<group>";
-		};
-		E10000000000000000000002 /* Lyrics */ = {
-			isa = PBXGroup;
-			children = (
-				E10000000000000000000004 /* App */,
-				E10000000000000000000005 /* Auth */,
-				E10000000000000000000006 /* Spotify */,
-				E10000000000000000000007 /* Lyrics */,
-				E10000000000000000000008 /* Playback */,
-				E10000000000000000000009 /* Views */,
-				E1000000000000000000000B /* Resources */,
-				B10000000000000000000013 /* Assets.xcassets */,
-			);
-			path = Lyrics;
 			sourceTree = "<group>";
 		};
 		E10000000000000000000003 /* Products */ = {
@@ -147,92 +110,6 @@
 				C20000000000000000000001 /* LyricsWidgetExtension.appex */,
 			);
 			name = Products;
-			sourceTree = "<group>";
-		};
-		E10000000000000000000004 /* App */ = {
-			isa = PBXGroup;
-			children = (
-				B10000000000000000000001 /* LyricsApp.swift */,
-				B10000000000000000000003 /* Config.swift */,
-				B10000000000000000000020 /* DemoSong.swift */,
-			);
-			path = App;
-			sourceTree = "<group>";
-		};
-		E10000000000000000000005 /* Auth */ = {
-			isa = PBXGroup;
-			children = (
-				B10000000000000000000004 /* PKCE.swift */,
-				B10000000000000000000005 /* KeychainStore.swift */,
-				B10000000000000000000006 /* SpotifyAuthService.swift */,
-			);
-			path = Auth;
-			sourceTree = "<group>";
-		};
-		E10000000000000000000006 /* Spotify */ = {
-			isa = PBXGroup;
-			children = (
-				B10000000000000000000007 /* Models.swift */,
-				B10000000000000000000008 /* SpotifyAPI.swift */,
-				B10000000000000000000009 /* SpotifyPlayerService.swift */,
-			);
-			path = Spotify;
-			sourceTree = "<group>";
-		};
-		E10000000000000000000007 /* Lyrics */ = {
-			isa = PBXGroup;
-			children = (
-				B1000000000000000000000A /* LyricLine.swift */,
-				B1000000000000000000000B /* LRCParser.swift */,
-				B10000000000000000000018 /* Romanizer.swift */,
-				B1000000000000000000001A /* NetEaseLyricsService.swift */,
-				B1000000000000000000001E /* LyricsCache.swift */,
-				B1000000000000000000000C /* LyricsService.swift */,
-			);
-			path = Lyrics;
-			sourceTree = "<group>";
-		};
-		E10000000000000000000008 /* Playback */ = {
-			isa = PBXGroup;
-			children = (
-				B1000000000000000000000D /* PlaybackCoordinator.swift */,
-			);
-			path = Playback;
-			sourceTree = "<group>";
-		};
-		E10000000000000000000009 /* Views */ = {
-			isa = PBXGroup;
-			children = (
-				B1000000000000000000000E /* ContentView.swift */,
-				B1000000000000000000000F /* LoginView.swift */,
-				B10000000000000000000010 /* NowPlayingView.swift */,
-				B10000000000000000000011 /* LyricsScrollView.swift */,
-				B10000000000000000000017 /* Backdrop.swift */,
-				B10000000000000000000019 /* LyricsTranslation.swift */,
-				B1000000000000000000001B /* PlaybackViews.swift */,
-				B1000000000000000000001C /* LyricsOptionsMenu.swift */,
-				B1000000000000000000001F /* TranslationShimmer.swift */,
-			);
-			path = Views;
-			sourceTree = "<group>";
-		};
-		E1000000000000000000000B /* Resources */ = {
-			isa = PBXGroup;
-			children = (
-				B10000000000000000000014 /* Config.plist */,
-				B10000000000000000000015 /* Info.plist */,
-				B10000000000000000000016 /* Lyrics.entitlements */,
-			);
-			path = Resources;
-			sourceTree = "<group>";
-		};
-		E20000000000000000000001 /* LyricsWidget */ = {
-			isa = PBXGroup;
-			children = (
-				B20000000000000000000001 /* LyricsWidget.swift */,
-				B20000000000000000000002 /* Info.plist */,
-			);
-			path = LyricsWidget;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -252,6 +129,9 @@
 			dependencies = (
 				F20000000000000000000009 /* PBXTargetDependency */,
 			);
+			fileSystemSynchronizedGroups = (
+				E30000000000000000000001 /* Lyrics */,
+			);
 			name = Lyrics;
 			productName = Lyrics;
 			productReference = C10000000000000000000001 /* Lyrics.app */;
@@ -268,6 +148,9 @@
 			buildRules = (
 			);
 			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				E30000000000000000000002 /* LyricsWidget */,
 			);
 			name = LyricsWidgetExtension;
 			productName = LyricsWidgetExtension;
@@ -293,14 +176,15 @@
 				};
 			};
 			buildConfigurationList = F10000000000000000000006 /* Build configuration list for PBXProject "Lyrics" */;
-			compatibilityVersion = "Xcode 14.0";
-			developmentRegion = en;
+						developmentRegion = en;
 			hasScannedForEncodings = 0;
 			knownRegions = (
 				en,
 				Base,
 			);
 			mainGroup = E10000000000000000000001;
+			minimizedProjectReferenceProxies = 1;
+			preferredProjectObjectVersion = 77;
 			productRefGroup = E10000000000000000000003 /* Products */;
 			projectDirPath = "";
 			projectRoot = "";
@@ -316,8 +200,6 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				A10000000000000000000013 /* Assets.xcassets in Resources */,
-				A10000000000000000000014 /* Config.plist in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -335,31 +217,6 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				A10000000000000000000001 /* LyricsApp.swift in Sources */,
-				A10000000000000000000003 /* Config.swift in Sources */,
-				A1000000000000000000001E /* DemoSong.swift in Sources */,
-				A10000000000000000000004 /* PKCE.swift in Sources */,
-				A10000000000000000000005 /* KeychainStore.swift in Sources */,
-				A10000000000000000000006 /* SpotifyAuthService.swift in Sources */,
-				A10000000000000000000007 /* Models.swift in Sources */,
-				A10000000000000000000008 /* SpotifyAPI.swift in Sources */,
-				A10000000000000000000009 /* SpotifyPlayerService.swift in Sources */,
-				A1000000000000000000000A /* LyricLine.swift in Sources */,
-				A1000000000000000000000B /* LRCParser.swift in Sources */,
-				A1000000000000000000000C /* LyricsService.swift in Sources */,
-				A1000000000000000000000D /* PlaybackCoordinator.swift in Sources */,
-				A1000000000000000000000E /* ContentView.swift in Sources */,
-				A1000000000000000000000F /* LoginView.swift in Sources */,
-				A10000000000000000000010 /* NowPlayingView.swift in Sources */,
-				A10000000000000000000011 /* LyricsScrollView.swift in Sources */,
-				A10000000000000000000015 /* Backdrop.swift in Sources */,
-				A10000000000000000000016 /* Romanizer.swift in Sources */,
-				A10000000000000000000018 /* NetEaseLyricsService.swift in Sources */,
-				A10000000000000000000017 /* LyricsTranslation.swift in Sources */,
-				A10000000000000000000019 /* PlaybackViews.swift in Sources */,
-				A1000000000000000000001A /* LyricsOptionsMenu.swift in Sources */,
-				A1000000000000000000001C /* LyricsCache.swift in Sources */,
-				A1000000000000000000001D /* TranslationShimmer.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -367,7 +224,6 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				A20000000000000000000001 /* LyricsWidget.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
