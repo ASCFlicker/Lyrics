@@ -1,0 +1,126 @@
+import Foundation
+
+/// The Search screen's state: the query being typed, and the results for it. Searches wait
+/// `debounce` after typing stops, and a new query cancels the search still in flight, so typing
+/// a word costs one request rather than one per letter.
+@MainActor
+@Observable
+final class SearchModel {
+    /// What's in the search field.
+    var query = "" {
+        didSet {
+            if query != oldValue { queryChanged() }
+        }
+    }
+
+    /// The results showing. While a new query loads, the last results stay up rather than
+    /// flashing a spinner on every pause in typing.
+    private(set) var state = LoadState<SearchResults>.idle
+    /// The query `state`'s results are for.
+    private(set) var resultsQuery: String?
+    /// A search is in flight (or waiting out the debounce).
+    private(set) var isSearching = false
+
+    let history: SearchHistory
+    @ObservationIgnored let api: SpotifyAPI
+    @ObservationIgnored private let debounce: Duration
+    @ObservationIgnored private var task: Task<Void, Never>?
+
+    init(api: SpotifyAPI = .shared, history: SearchHistory = .shared, debounce: Duration = .milliseconds(300)) {
+        self.api = api
+        self.history = history
+        self.debounce = debounce
+    }
+
+    /// The query without surrounding spaces; empty means "show recent searches".
+    var trimmedQuery: String {
+        query.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Return pressed in the search field: search now (unless these results are already up)
+    /// and remember the query.
+    func submit() {
+        let query = trimmedQuery
+        guard !query.isEmpty else { return }
+        history.add(query)
+        guard resultsQuery != query || state.value == nil else { return }
+        search(query, after: nil)
+    }
+
+    /// Searches for a recent search again.
+    func searchAgain(_ query: String) {
+        self.query = query
+        submit()
+    }
+
+    /// Try Again after an error.
+    func retry() {
+        let query = trimmedQuery
+        guard !query.isEmpty else { return }
+        search(query, after: nil)
+    }
+
+    /// The user opened or played a result, so the query was worth remembering.
+    func recordQuery() {
+        let query = resultsQuery ?? trimmedQuery
+        if !query.isEmpty { history.add(query) }
+    }
+
+    /// Waits for the search in flight, for tests.
+    func waitForSearch() async {
+        await task?.value
+    }
+
+    private func queryChanged() {
+        let query = trimmedQuery
+        guard !query.isEmpty else {
+            task?.cancel()
+            task = nil
+            isSearching = false
+            state = .idle
+            resultsQuery = nil
+            return
+        }
+        // Only spaces changed at the ends: nothing new to look for.
+        if query == resultsQuery, state.value != nil {
+            task?.cancel()
+            isSearching = false
+            return
+        }
+        search(query, after: debounce)
+    }
+
+    private func search(_ query: String, after delay: Duration?) {
+        task?.cancel()
+        isSearching = true
+        task = Task { [weak self] in
+            if let delay {
+                try? await Task.sleep(for: delay)
+                guard !Task.isCancelled else { return }
+            }
+            await self?.load(query)
+        }
+    }
+
+    private func load(_ query: String) async {
+        if state.value == nil {
+            state = .loading
+        }
+        do {
+            let results = try await api.search(query)
+            guard !Task.isCancelled else { return }
+            state = .loaded(results)
+            resultsQuery = query
+        } catch {
+            // Cancelled because the query changed: the newer search takes over.
+            guard !Task.isCancelled, !Self.isCancellation(error) else { return }
+            state = .failed(error.localizedDescription)
+            resultsQuery = query
+        }
+        isSearching = false
+    }
+
+    private static func isCancellation(_ error: Error) -> Bool {
+        error is CancellationError || (error as? URLError)?.code == .cancelled
+    }
+}
