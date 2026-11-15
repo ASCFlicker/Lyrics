@@ -10,8 +10,20 @@ struct SearchView: View {
         @Bindable var model = model
         content
             .navigationTitle("Search")
-            .searchable(text: $model.query, prompt: "Songs, artists, albums, podcasts")
+            .searchable(text: $model.query, placement: Self.fieldPlacement, prompt: "Songs, artists, albums, podcasts")
             .onSubmit(of: .search) { model.submit() }
+    }
+
+    /// Always shown on iPhone and iPad. With the default placement, the field slides away
+    /// under the title as a list scrolls, and when the screen swaps one list for another (results
+    /// back to recent searches) it stays hidden, leaving no way to search again short of
+    /// pulling the list down.
+    static var fieldPlacement: SearchFieldPlacement {
+        #if os(iOS)
+        .navigationBarDrawer(displayMode: .always)
+        #else
+        .automatic
+        #endif
     }
 
     @ViewBuilder
