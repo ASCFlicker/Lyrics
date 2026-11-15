@@ -33,6 +33,16 @@ Spotify apps in Development Mode follow the [February 2026 rules](https://develo
 - There's no top-tracks list on artist pages, no recommendations, and no follower or popularity counts.
 - Playback control needs Premium, and at most 5 accounts can use the app (see step 3 of [Spotify setup](#spotify-setup)).
 
+### Album and artist pages
+
+"Go to Album" and "Go to Artist" in any song's menu, and albums on an artist page, open these pages.
+
+- **Album:** the cover, artists, type, year, song count and total time, Play and Shuffle, and the numbered songs, under disc headers when there's more than one disc. Tapping a song plays the album from that song. Albums longer than one page of songs load the rest straight away, one page at a time.
+- **Artist:** the picture and genres, Play and Shuffle (the artist's context), Follow, a **Latest Release** card, and shelves of Albums, Singles and EPs, Compilations and Appears On. Each shelf loads 10 at a time, Spotify's limit, and more as you scroll to its end. The shelves load one after another rather than all at once, to keep the request rate low.
+- There's no "Popular" section, because Spotify removed the top-tracks endpoint for apps in Development Mode.
+- Follow and Unfollow use `PUT` and `DELETE /me/library` with the artist's URI, and `GET /me/library/contains` tells the page which to show. The button is hidden when Spotify won't say.
+- Saving an album will join the album page's menu once the Library feature's `LibraryStore` lands.
+
 ### Devices
 
 The speaker button under Now Playing's controls and in the mini player opens the Spotify Connect device picker (`GET /me/player/devices`): each device's name, type icon and volume support, with a check on the active one. Tapping a device moves playback there (`PUT /me/player`), keeping it playing or paused as it was. When another device is playing, the button turns green and names it, like **Living Room**. Which device is "this one" is a guess: on the Mac it's the Spotify device with the computer's name, and on iPhone and iPad it's any phone or tablet, since iOS doesn't share the device's name.

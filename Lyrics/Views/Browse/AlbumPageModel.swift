@@ -1,0 +1,142 @@
+import Foundation
+
+/// What the album page shows: the album, all its tracks (the first page comes with the album,
+/// the rest load right after, one page at a time), and what Play, Shuffle and a tap on a track
+/// do.
+@MainActor
+final class AlbumPageModel: ObservableObject {
+    let id: String
+
+    @Published private(set) var state = LoadState<Void>.idle
+    @Published private(set) var album: SimplifiedAlbum?
+    /// In album order, with `album` filled in.
+    @Published private(set) var tracks: [Track] = []
+    /// Every page of tracks has loaded, so the total time is known.
+    @Published private(set) var hasAllTracks = false
+
+    private let api: SpotifyAPI
+    private let playService: PlayService
+
+    /// Albums with more pages than this stop loading there; no real album gets close.
+    static let maxTrackPages = 20
+
+    init(id: String, api: SpotifyAPI = .shared, playService: PlayService? = nil) {
+        self.id = id
+        self.api = api
+        self.playService = playService ?? .shared
+    }
+
+    func loadIfNeeded() async {
+        if case .idle = state { await load() }
+    }
+
+    func load() async {
+        if album == nil { state = .loading }
+        do {
+            let full = try await api.album(id: id)
+            album = full.album
+            tracks = full.tracksWithAlbum
+            hasAllTracks = !full.tracks.hasMore
+            state = .loaded(())
+            await loadRemainingTracks(after: full.tracks, album: full.album)
+        } catch is CancellationError {
+            // The page went away.
+        } catch {
+            if album == nil { state = .failed(error.localizedDescription) }
+        }
+    }
+
+    /// Pages through the rest of the tracks. A failure leaves the tracks loaded so far, and
+    /// the total time unknown.
+    private func loadRemainingTracks(after first: Page<Track>, album: SimplifiedAlbum) async {
+        var page = first
+        var pages = 1
+        while page.hasMore, pages < Self.maxTrackPages {
+            guard let next = try? await api.nextPage(after: page), !Task.isCancelled else { return }
+            tracks += next.items.map { $0.inAlbum(album) }
+            page = next
+            pages += 1
+        }
+        hasAllTracks = !page.hasMore
+    }
+
+    // MARK: Playing
+
+    func play() async {
+        guard let album else { return }
+        await playService.play(contextURI: album.uri)
+    }
+
+    func shuffle() async {
+        guard let album else { return }
+        await playService.shuffle(contextURI: album.uri)
+    }
+
+    /// Plays the album from the track at `index` in `tracks`, so the rest of the album follows.
+    func play(trackAt index: Int) async {
+        guard let album, tracks.indices.contains(index) else { return }
+        await playService.play(contextURI: album.uri, offset: .position(index))
+    }
+
+    // MARK: Display
+
+    /// The tracks of one disc, with each one's index in `tracks`.
+    struct Disc: Identifiable, Equatable {
+        let number: Int
+        let tracks: [IndexedTrack]
+        var id: Int { number }
+    }
+
+    struct IndexedTrack: Identifiable, Equatable {
+        let index: Int
+        let track: Track
+        var id: Int { index }
+        /// The number shown in the row: Spotify's track number on its disc.
+        var number: Int { track.trackNumber ?? index + 1 }
+    }
+
+    /// Tracks grouped by disc, in disc order.
+    var discs: [Disc] {
+        let indexed = tracks.enumerated().map { IndexedTrack(index: $0.offset, track: $0.element) }
+        let grouped = Dictionary(grouping: indexed) { $0.track.discNumber ?? 1 }
+        return grouped.keys.sorted().map { Disc(number: $0, tracks: grouped[$0]!) }
+    }
+
+    /// Disc headers only make sense when there's more than one disc.
+    var showsDiscHeaders: Bool { discs.count > 1 }
+
+    /// "Album · 2024 · 12 songs, 48 min". The time is left out until every track has loaded.
+    var detail: String? {
+        guard let album else { return nil }
+        var parts: [String] = []
+        if let type = album.albumType, !type.isEmpty {
+            parts.append(type.capitalized)
+        }
+        if let year = album.releaseYear, !year.isEmpty {
+            parts.append(year)
+        }
+        let count = album.totalTracks ?? tracks.count
+        var songs = count == 1 ? "1 song" : "\(count) songs"
+        if hasAllTracks, !tracks.isEmpty {
+            songs += ", " + Self.formatTotal(ms: tracks.reduce(0) { $0 + $1.durationMs })
+        }
+        parts.append(songs)
+        return parts.joined(separator: " · ")
+    }
+
+    /// The full release date, such as "May 17, 2024", as precise as Spotify says.
+    var releaseDateText: String? {
+        guard let album, let date = album.releaseDate, !date.isEmpty else { return nil }
+        return AlbumReleaseDate.text(date, precision: album.releaseDatePrecision)
+    }
+
+    /// "48 min", or "1 hr 12 min".
+    static func formatTotal(ms: Int) -> String {
+        let minutes = Int((Double(ms) / 60_000).rounded())
+        if minutes >= 60 {
+            let rest = minutes % 60
+            return rest == 0 ? "\(minutes / 60) hr" : "\(minutes / 60) hr \(rest) min"
+        }
+        return "\(max(minutes, ms > 0 ? 1 : 0)) min"
+    }
+}

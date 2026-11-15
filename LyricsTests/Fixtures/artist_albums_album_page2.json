@@ -1,0 +1,29 @@
+{
+  "href": "https://api.spotify.com/v1/artists/ar1/albums?include_groups=album&offset=10&limit=10",
+  "limit": 10,
+  "next": null,
+  "offset": 10,
+  "total": 12,
+  "items": [
+    {
+      "album_type": "album",
+      "album_group": "album",
+      "id": "al0",
+      "name": "First Light",
+      "release_date": "2019",
+      "release_date_precision": "year",
+      "uri": "spotify:album:al0",
+      "artists": [ { "id": "ar1", "name": "The Testers" } ]
+    },
+    {
+      "album_type": "album",
+      "album_group": "album",
+      "id": "alx",
+      "name": "Demos",
+      "release_date": "2017-03",
+      "release_date_precision": "month",
+      "uri": "spotify:album:alx",
+      "artists": [ { "id": "ar1", "name": "The Testers" } ]
+    }
+  ]
+}
