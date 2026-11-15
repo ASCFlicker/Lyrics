@@ -33,6 +33,11 @@ Spotify apps in Development Mode follow the [February 2026 rules](https://develo
 - There's no top-tracks list on artist pages, no recommendations, and no follower or popularity counts.
 - Playback control needs Premium, and at most 5 accounts can use the app (see step 3 of [Spotify setup](#spotify-setup)).
 
+### Devices
+
+The speaker button under Now Playing's controls and in the mini player opens the Spotify Connect device picker (`GET /me/player/devices`): each device's name, type icon and volume support, with a check on the active one. Tapping a device moves playback there (`PUT /me/player`), keeping it playing or paused as it was. When another device is playing, the button turns green and names it, like **Living Room**. Which device is "this one" is a guess: on the Mac it's the Spotify device with the computer's name, and on iPhone and iPad it's any phone or tablet, since iOS doesn't share the device's name.
+
+When a play request finds no active device, the app lists the devices. With exactly one it moves playback there and plays; with several it asks which to use; with none it shows **Open Spotify** (the app, or the App Store or web player if it isn't installed) and a **Try Again** button. The device list refreshes at most every 10 seconds, on each new song and every 30 seconds while a device button is on screen.
 ### Library
 
 The **Library** section has chips for **Playlists**, **Albums**, **Artists** and **Podcasts**, with **Liked Songs** pinned at the top and a **Recently Played** shelf above. Lists load 50 at a time as you scroll, sort by **Recents** (Spotify's order) or **Alphabetical** (which loads up to 1,000 items first), and refresh when pulled down. Long-press an album, artist or podcast to remove it from your library.
