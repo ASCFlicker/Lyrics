@@ -33,6 +33,15 @@ Spotify apps in Development Mode follow the [February 2026 rules](https://develo
 - There's no top-tracks list on artist pages, no recommendations, and no follower or popularity counts.
 - Playback control needs Premium, and at most 5 accounts can use the app (see step 3 of [Spotify setup](#spotify-setup)).
 
+### Queue and player controls
+
+Under Now Playing's transport controls is a row with a heart (save to or remove from Liked Songs), shuffle, repeat (off, all, one song), volume, the queue, and a **More** menu (Add to Playlist, Go to Album, Go to Artist, Open in Spotify).
+
+- The player polls `GET /me/player` instead of `currently-playing`. It answers the same once a second, plus shuffle, repeat, the device and the context, so the new controls cost no extra requests.
+- **Queue** opens a sheet with the song playing and `GET /me/player/queue`. The sheet and the coordinator's "get the next song's lyrics ready" share one fetch (`PlayerQueue`). Spotify has no "jump to queue item" call, so tapping a queued song plays it in the album or playlist that's playing, starting at that song, and on its own when it isn't from there (songs queued by hand, artist contexts, local files).
+- **Volume** shows a slider only for devices that report `supports_volume`; a drag sends at most about three requests a second.
+- The heart uses `/me/library/contains` and `PUT`/`DELETE /me/library` with the song's URI.
+
 ## Tests
 
 **Product → Test** (⌘U) runs the `LyricsTests` unit tests on an iPhone Simulator or on **My Mac**. They never reach Spotify: `StubSpotify` answers with canned JSON from `LyricsTests/Fixtures`, and the app shows nothing while it hosts the tests. From the command line:
@@ -82,7 +91,7 @@ To try layouts without Spotify, tick `-DemoSong` under **Product → Scheme → 
 | Piece | Role |
 | --- | --- |
 | `SpotifyAuthService` | Authorization Code + PKCE via `ASWebAuthenticationSession`; tokens in Keychain |
-| `SpotifyPlayerService` | Polls `/v1/me/player/currently-playing` about once per second |
+| `SpotifyPlayerService` | Polls `/v1/me/player` about once per second (song, position, shuffle, repeat, device); sends playback, shuffle, repeat and volume commands |
 | `LyricsService` | Fetches synced LRC from LRCLIB (`/api/get`, falling back to `/api/search`, which stays up when `/api/get` is overloaded) |
 | `PlaybackCoordinator` | Maps interpolated progress → current lyric line; retries lyrics on server errors; forwards playback commands; prepares the next song in `/v1/me/player/queue` |
 | `Romanizer` | Detects the lyrics language and romanizes non-Latin lines on device |

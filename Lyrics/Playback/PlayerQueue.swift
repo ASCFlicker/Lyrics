@@ -1,0 +1,116 @@
+import Foundation
+import Observation
+
+/// Spotify's queue (`GET /me/player/queue`), fetched in one place for both the queue sheet and
+/// the coordinator, which reads the next song early to get its lyrics ready. An answer is
+/// reused while it's fresh enough for the asker and still belongs to the playing song, and
+/// callers asking at the same time share one request.
+@MainActor
+@Observable
+final class PlayerQueue {
+    static let shared = PlayerQueue()
+
+    /// Songs coming up next, in order. Podcast episodes are left out, as `Track` can't hold them.
+    private(set) var upNext: [Track] = []
+    /// The playing song's id when `upNext` was fetched; `nil` before the first fetch.
+    private(set) var loadedFor: String?
+    private(set) var hasLoaded = false
+    private(set) var isLoading = false
+
+    private let api: SpotifyAPI
+    private let now: () -> Date
+    private var fetchedAt = Date.distantPast
+    private var inFlight: Task<[Track], Error>?
+
+    init(api: SpotifyAPI = .shared, now: @escaping () -> Date = Date.init) {
+        self.api = api
+        self.now = now
+    }
+
+    /// The queue as of at most `maxAge` seconds ago, while `trackID` is playing.
+    func upcoming(after trackID: String?, maxAge: TimeInterval) async throws -> [Track] {
+        if hasLoaded, loadedFor == trackID, now().timeIntervalSince(fetchedAt) < maxAge {
+            return upNext
+        }
+        if let inFlight {
+            return try await inFlight.value
+        }
+        let task = Task { [api] in try await api.queue() }
+        inFlight = task
+        isLoading = true
+        defer {
+            inFlight = nil
+            isLoading = false
+        }
+        let tracks = try await task.value
+        upNext = tracks
+        loadedFor = trackID
+        fetchedAt = now()
+        hasLoaded = true
+        return tracks
+    }
+
+    /// The next fetch goes to Spotify, after playback changed here.
+    func invalidate() {
+        fetchedAt = .distantPast
+    }
+
+    /// Forgets everything, as after logging out.
+    func reset() {
+        inFlight?.cancel()
+        inFlight = nil
+        upNext = []
+        loadedFor = nil
+        hasLoaded = false
+        isLoading = false
+        fetchedAt = .distantPast
+    }
+}
+
+/// How tapping a song in the queue plays it. Spotify has no "jump to this queue item" call,
+/// and skipping forward until it plays would send a request per song, so the song is played
+/// in the context it's queued from where that can be told, and on its own otherwise.
+enum QueuePlayback: Equatable {
+    /// Play `contextURI` starting at `trackURI`, so the rest of the album or playlist follows.
+    case context(String, startingAt: String)
+    /// Play just this song.
+    case track(String)
+
+    static func forQueued(_ track: Track, context: PlaybackContext?) -> QueuePlayback {
+        let uri = track.playURI
+        guard let context, context.acceptsTrackOffset, !uri.hasPrefix("spotify:local:") else {
+            return .track(uri)
+        }
+        if context.type == "album" {
+            // Songs added to the queue by hand come from other albums; they'd fail to start here.
+            guard let albumURI = track.album.uri, albumURI == context.uri else { return .track(uri) }
+        }
+        // A playlist's songs aren't known here without fetching the playlist; Spotify answers
+        // with an error when the song isn't in it, and `play` then plays the song on its own.
+        return .context(context.uri, startingAt: uri)
+    }
+
+    /// Starts the song through `service`. When starting it in the context fails for a reason
+    /// other than the device or the account, plays it on its own instead.
+    @MainActor
+    func play(with service: PlayService) async {
+        switch self {
+        case .track(let uri):
+            await service.play(trackURIs: [uri])
+        case .context(let contextURI, let trackURI):
+            await service.play(contextURI: contextURI, offset: .uri(trackURI))
+            guard let message = service.errorMessage, Self.shouldFallBack(after: message) else { return }
+            await service.play(trackURIs: [trackURI])
+        }
+    }
+
+    /// Errors that playing the song on its own wouldn't fix.
+    static func shouldFallBack(after message: String) -> Bool {
+        let final: [SpotifyAPIError] = [.noActiveDevice, .premiumRequired, .unauthorized]
+        if final.contains(where: { $0.errorDescription == message }) {
+            return false
+        }
+        // Rate limiting says when it ends, so it's matched by its start.
+        return !message.hasPrefix("Spotify asked the app to slow down")
+    }
+}
