@@ -33,6 +33,10 @@ Spotify apps in Development Mode follow the [February 2026 rules](https://develo
 - There's no top-tracks list on artist pages, no recommendations, and no follower or popularity counts.
 - Playback control needs Premium, and at most 5 accounts can use the app (see step 3 of [Spotify setup](#spotify-setup)).
 
+### Search
+
+Type in **Search** and results come in about 300 ms after you stop typing, a section each for songs, artists, albums, playlists, podcasts and episodes. **See All** under a section loads more of that type, 10 at a time as you scroll. Tapping a song plays it in its album from that song; artists, albums and playlists open their page; podcasts and episodes play straight away. Your last 20 searches stay on this device (swipe one to remove it, or **Clear**).
+
 ### Queue and player controls
 
 Under Now Playing's transport controls is a row with a heart (save to or remove from Liked Songs), shuffle, repeat (off, all, one song), volume, the queue, and a **More** menu (Add to Playlist, Go to Album, Go to Artist, Open in Spotify).
@@ -101,6 +105,7 @@ To try layouts without Spotify, tick `-DemoSong` under **Product → Scheme → 
 | `NowPlayingView` | Portrait and landscape layouts over `ArtworkBackdrop` (Liquid Glass controls, iOS 26); `NowPlayingLayout` places the pieces for iPhone and iPad (and Mac windows of either size), with the art normal or enlarged |
 | `AppShell` | Now Playing, Search and Library as tabs on iPhone and a sidebar on iPad and Mac; the browse sections share `MiniPlayer` and `AppRoute` navigation |
 | `SpotifyAPI` | The Web API transport (`get`, `send`, `nextPage`), shared 429 back-off, and player endpoints; features add theirs in `SpotifyAPI+<Feature>.swift` |
+| `SearchModel` | Debounced `GET /search` (a new query cancels the one in flight), recent searches in `SearchHistory`, and "See All" paging in `SearchCategoryLoader` |
 | `PlayService` | The one place that starts playback from a browse screen, with the `ActiveDeviceResolver` hook for "no active device" |
 | `LyricsWidget` (extension) | Lock Screen launcher widget |
 

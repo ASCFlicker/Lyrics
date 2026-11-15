@@ -1,0 +1,91 @@
+import Foundation
+
+/// "See All" for one type of result: the results for `query` loaded 10 at a time with
+/// `offset` as the list scrolls. Starts from the page the overview already has, so opening it
+/// costs no request until the user scrolls near the end. One request at a time, like
+/// `PagedLoader` (which can't be used here: search pages come wrapped in `{"tracks": …}`).
+@MainActor
+@Observable
+final class SearchCategoryLoader {
+    let query: String
+    let type: SearchType
+
+    private(set) var items: [SearchItem] = []
+    private(set) var state = LoadState<Void>.idle
+    /// A later page is loading (the first uses `state`).
+    private(set) var isLoadingMore = false
+    private(set) var total: Int?
+
+    @ObservationIgnored private let api: SpotifyAPI
+    @ObservationIgnored private var nextOffset: Int? = 0
+    /// Bumped by `reload`, so a page still loading for the old list is dropped.
+    @ObservationIgnored private var generation = 0
+
+    /// Starts loading more this many rows before the end.
+    static let prefetchDistance = 3
+
+    init(query: String, type: SearchType, firstPage: SearchPage? = nil, api: SpotifyAPI = .shared) {
+        self.query = query
+        self.type = type
+        self.api = api
+        if let firstPage, firstPage.offset == 0 {
+            apply(firstPage, replacing: true)
+            state = .loaded(())
+        }
+    }
+
+    var hasMore: Bool { nextOffset != nil }
+
+    func loadIfNeeded() async {
+        if case .idle = state { await reload() }
+    }
+
+    /// Loads the first page again, replacing the list.
+    func reload() async {
+        generation += 1
+        let generation = generation
+        if items.isEmpty { state = .loading }
+        do {
+            let page = try await fetch(offset: 0)
+            guard generation == self.generation else { return }
+            apply(page, replacing: true)
+            state = .loaded(())
+        } catch {
+            guard generation == self.generation, !(error is CancellationError) else { return }
+            state = .failed(error.localizedDescription)
+        }
+    }
+
+    /// Loads the next page once `index` is within `prefetchDistance` of the end.
+    func loadMore(after index: Int) async {
+        guard index >= items.count - Self.prefetchDistance else { return }
+        await loadMore()
+    }
+
+    func loadMore() async {
+        guard let offset = nextOffset, offset > 0, !isLoadingMore, state.value != nil else { return }
+        let generation = generation
+        isLoadingMore = true
+        defer { if generation == self.generation { isLoadingMore = false } }
+        do {
+            let page = try await fetch(offset: offset)
+            guard generation == self.generation else { return }
+            apply(page, replacing: false)
+        } catch {
+            // Leaves the list as it is; scrolling to the end tries again.
+        }
+    }
+
+    private func fetch(offset: Int) async throws -> SearchPage {
+        try await api.search(query, types: [type], offset: offset)[type]
+    }
+
+    private func apply(_ page: SearchPage, replacing: Bool) {
+        // Spotify's results can shift between pages (and repeat within one); show each once.
+        var known = replacing ? [] : Set(items.map(\.id))
+        let fresh = page.items.filter { known.insert($0.id).inserted }
+        items = replacing ? fresh : items + fresh
+        total = page.total ?? total
+        nextOffset = page.nextOffset
+    }
+}
