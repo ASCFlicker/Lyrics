@@ -23,7 +23,8 @@ final class NoActiveDeviceResolver: ActiveDeviceResolver {
 /// after, rather than at its next poll.
 @MainActor
 final class PlayService: ObservableObject {
-    static let shared = PlayService()
+    /// Asks Spotify Connect for a device when none is active (feature 6, Devices).
+    static let shared = PlayService(deviceResolver: ConnectDeviceResolver.shared)
 
     /// The last failure, for a short message on screen; cleared after a few seconds.
     @Published private(set) var errorMessage: String?

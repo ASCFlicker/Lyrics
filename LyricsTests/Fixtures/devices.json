@@ -1,0 +1,43 @@
+{
+  "devices": [
+    {
+      "id": "dev-phone",
+      "is_active": false,
+      "is_private_session": false,
+      "is_restricted": false,
+      "name": "Pocket Phone",
+      "type": "Smartphone",
+      "volume_percent": 100,
+      "supports_volume": false
+    },
+    {
+      "id": "dev-speaker",
+      "is_active": true,
+      "is_private_session": false,
+      "is_restricted": false,
+      "name": "Living Room",
+      "type": "Speaker",
+      "volume_percent": 35,
+      "supports_volume": true
+    },
+    {
+      "id": null,
+      "is_active": false,
+      "is_private_session": false,
+      "is_restricted": true,
+      "name": "Bedroom TV",
+      "type": "TV",
+      "volume_percent": null,
+      "supports_volume": false
+    },
+    {
+      "id": "dev-mystery",
+      "name": "Garage Thing",
+      "type": "SomethingNew"
+    },
+    {
+      "id": "dev-broken",
+      "type": "Speaker"
+    }
+  ]
+}
