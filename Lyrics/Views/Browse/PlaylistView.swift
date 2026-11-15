@@ -1,22 +1,334 @@
 import SwiftUI
 
-/// A playlist page, opened through `AppRoute.playlist`. Placeholder until feature 4
-/// (Playlists) replaces this file's contents.
+/// A playlist page, opened through `AppRoute.playlist`: its header with Play and Shuffle, then
+/// its songs a page at a time. The user's own and collaborative playlists can be edited (songs
+/// removed and reordered; the owner can also rename it and change its description and
+/// visibility). Other people's playlists show their details and an Open in Spotify button,
+/// since Spotify doesn't share their songs with apps in Development Mode.
 struct PlaylistView: View {
     let id: String
 
+    @StateObject private var model: PlaylistPageModel
+    @ObservedObject private var service = PlaylistService.shared
+    @State private var isEditingDetails = false
+
+    init(id: String) {
+        self.id = id
+        _model = StateObject(wrappedValue: PlaylistPageModel(id: id))
+    }
+
     var body: some View {
-        EmptyStateView(title: "Playlist", systemImage: "music.note.list", message: "Coming soon.")
+        content
+            .navigationTitle(model.playlist?.name ?? "Playlist")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar { toolbar }
+            .task { await model.loadIfNeeded() }
+            .onChange(of: service.changes[id]) {
+                Task { await model.reload() }
+            }
+            .sheet(isPresented: $isEditingDetails) {
+                if let playlist = model.playlist {
+                    PlaylistDetailsForm(
+                        title: "Edit Details",
+                        confirmTitle: "Save",
+                        name: playlist.name,
+                        description: playlist.plainDescription ?? "",
+                        isPublic: playlist.isPublic ?? false,
+                        allowsPublic: !playlist.collaborative
+                    ) { name, description, isPublic in
+                        let saved = await model.updateDetails(name: name, description: description, isPublic: isPublic)
+                        if !saved {
+                            // Shown in the form rather than in an alert behind it.
+                            PlaylistDetailsForm.lastError = model.editError
+                            model.editError = nil
+                        }
+                        return saved
+                    }
+                }
+            }
+            .alert("Couldn't Change the Playlist", isPresented: Binding(
+                get: { model.editError != nil },
+                set: { if !$0 { model.editError = nil } }
+            )) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(model.editError ?? "")
+            }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        if let message = model.state.failureMessage, model.playlist == nil {
+            ErrorStateView(message: message) { Task { await model.reload() } }
+        } else if model.playlist == nil {
+            LoadingStateView()
+        } else {
+            list
+        }
+    }
+
+    private var list: some View {
+        List {
+            if let playlist = model.playlist {
+                Section {
+                    header(playlist)
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+                }
+            }
+
+            switch model.state.value {
+            case .hiddenBySpotify:
+                if let playlist = model.playlist {
+                    PlaylistSongsHiddenView(playlist: playlist)
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+                }
+            case .visible where model.entries.isEmpty:
+                EmptyStateView(title: "No Songs Yet", systemImage: "music.note.list", message: "Add songs from any song's menu with Add to Playlist.")
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+            case .visible:
+                Section {
+                    ForEach(Array(model.entries.enumerated()), id: \.element.id) { index, entry in
+                        row(entry, at: index)
+                            .onAppear { Task { await model.loadMore(after: index) } }
+                            .moveDisabled(!model.canEditSongs)
+                            .deleteDisabled(!model.canEditSongs || entry.item.removableURI == nil)
+                            .swipeActions(edge: .trailing) {
+                                if model.canEditSongs, entry.item.removableURI != nil {
+                                    Button("Remove", systemImage: "trash", role: .destructive) {
+                                        model.remove(at: [index])
+                                    }
+                                }
+                            }
+                    }
+                    .onDelete(perform: deleteAction)
+                    .onMove(perform: moveAction)
+
+                    if model.isLoadingMore {
+                        ProgressView()
+                            .frame(maxWidth: .infinity)
+                            .listRowSeparator(.hidden)
+                    }
+                }
+            case nil:
+                EmptyView()
+            }
+        }
+        .listStyle(.plain)
+        .refreshable { await model.reload() }
+    }
+
+    private var deleteAction: ((IndexSet) -> Void)? {
+        guard model.canEditSongs else { return nil }
+        return { model.remove(at: $0) }
+    }
+
+    private var moveAction: ((IndexSet, Int) -> Void)? {
+        guard model.canEditSongs else { return nil }
+        return { model.move(from: $0, to: $1) }
+    }
+
+    private func header(_ playlist: SimplifiedPlaylist) -> some View {
+        let canPlay = model.state.value == .visible && !model.entries.isEmpty
+        return VStack(spacing: 8) {
+            CollectionHeader(
+                artworkURL: playlist.images.url(fitting: CollectionHeader.artworkSide),
+                title: playlist.name,
+                subtitle: playlist.owner.map { "By \($0.displayName ?? $0.id)" },
+                detail: detailLine(playlist),
+                placeholderSymbol: "music.note.list",
+                onPlay: canPlay ? { Task { await model.play() } } : nil,
+                onShuffle: canPlay ? { Task { await model.shuffle() } } : nil
+            )
+            if let description = playlist.plainDescription {
+                Text(description)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 480)
+            }
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private func detailLine(_ playlist: SimplifiedPlaylist) -> String {
+        var parts: [String] = []
+        if playlist.collaborative {
+            parts.append("Collaborative")
+        } else if let isPublic = playlist.isPublic {
+            parts.append(isPublic ? "Public" : "Private")
+        }
+        let count = model.total ?? playlist.itemCount
+        if let count {
+            var songs = count == 1 ? "1 song" : "\(count) songs"
+            if !model.hasMore, model.loadedDurationMs > 0 {
+                songs += ", " + Self.formatTotal(ms: model.loadedDurationMs)
+            }
+            parts.append(songs)
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    /// `48 min`, or `2 hr 10 min`.
+    static func formatTotal(ms: Int) -> String {
+        let minutes = max(1, Int((Double(ms) / 60_000).rounded()))
+        return minutes >= 60 ? "\(minutes / 60) hr \(minutes % 60) min" : "\(minutes) min"
+    }
+
+    @ViewBuilder
+    private func row(_ entry: PlaylistEntry, at index: Int) -> some View {
+        switch entry.item.item {
+        case .track(let track):
+            TrackRow(track: track) { Task { await model.play(at: index) } }
+        case .episode(let episode):
+            PlaylistEpisodeRow(episode: episode) { Task { await model.play(at: index) } }
+        case nil:
+            Label("Unavailable song", systemImage: "nosign")
+                .font(.body)
+                .foregroundStyle(.secondary)
+                .frame(minHeight: 44)
+                .accessibilityLabel("Unavailable song")
+        }
+    }
+
+    @ToolbarContentBuilder
+    private var toolbar: some ToolbarContent {
+        if let playlist = model.playlist {
+            #if os(iOS)
+            if model.canEditSongs, !model.entries.isEmpty {
+                ToolbarItem(placement: .topBarTrailing) {
+                    EditButton()
+                }
+            }
+            #endif
+            ToolbarItem(placement: .primaryAction) {
+                Menu("More", systemImage: "ellipsis") {
+                    if model.canEditDetails {
+                        Button("Edit Details…", systemImage: "pencil") { isEditingDetails = true }
+                    }
+                    OpenInSpotifyButton(playlist: playlist)
+                    if let url = playlist.webURL {
+                        ShareLink(item: url)
+                    }
+                }
+            }
+        }
     }
 }
 
-/// "Add to Playlist…" in `TrackRow`'s context menu. Feature 4 (Playlists) fills it in; until
-/// then it adds nothing to the menu.
+/// Shown in place of the songs of a playlist the user neither owns nor collaborates on.
+struct PlaylistSongsHiddenView: View {
+    let playlist: SimplifiedPlaylist
+
+    var body: some View {
+        VStack(spacing: 12) {
+            Text("Spotify only shares the songs of playlists you own or collaborate on. You can still play this one, or open it in Spotify to see what's in it.")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 12) {
+                Button {
+                    Task { await PlayService.shared.play(contextURI: playlist.uri) }
+                } label: {
+                    Label("Play", systemImage: "play.fill")
+                }
+                .buttonStyle(.glassProminent)
+                OpenInSpotifyButton(playlist: playlist)
+                    .buttonStyle(.glass)
+            }
+            .font(.body.weight(.semibold))
+            .controlSize(.large)
+        }
+        .frame(maxWidth: 480)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 8)
+    }
+}
+
+/// Opens the playlist in the Spotify app, or on the web when the app isn't there.
+struct OpenInSpotifyButton: View {
+    let playlist: SimplifiedPlaylist
+
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        Button("Open in Spotify", systemImage: "arrow.up.forward.app") {
+            guard let app = playlist.spotifyAppURL else {
+                playlist.webURL.map { openURL($0) }
+                return
+            }
+            openURL(app) { accepted in
+                if !accepted, let web = playlist.webURL {
+                    openURL(web)
+                }
+            }
+        }
+    }
+}
+
+/// A podcast episode in a playlist.
+struct PlaylistEpisodeRow: View {
+    let episode: Episode
+    let onPlay: () -> Void
+
+    var body: some View {
+        Button(action: onPlay) {
+            HStack(spacing: 12) {
+                ArtworkView(url: (episode.images.isEmpty ? episode.show?.images ?? [] : episode.images).url(fitting: 44), cornerRadius: 4, placeholderSymbol: "mic")
+                    .frame(width: 44, height: 44)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(episode.name)
+                        .lineLimit(1)
+                    Text(episode.show?.name ?? "Podcast episode")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 8)
+                Text(TrackRow.formatDuration(ms: episode.durationMs))
+                    .font(.subheadline.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            Button("Play", systemImage: "play.fill", action: onPlay)
+            Button("Add to Queue", systemImage: "text.line.last.and.arrowtriangle.forward") {
+                Task { await PlayService.shared.addToQueue(uri: episode.uri) }
+            }
+            AddToPlaylistMenuItem(uri: episode.uri)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel([episode.name, episode.show?.name ?? "Podcast episode", TrackRow.spokenDuration(ms: episode.durationMs)].joined(separator: ", "))
+        .accessibilityAddTraits(.isButton)
+    }
+}
+
+/// "Add to Playlist…" in `TrackRow`'s context menu: opens the Add to Playlist sheet, which
+/// `.addToPlaylistSheetHost()` on the app shell presents.
 struct AddToPlaylistMenuItem: View {
     /// The track or episode to add.
     let uri: String
 
     var body: some View {
-        EmptyView()
+        // Local files can't be added through the Web API.
+        if !uri.hasPrefix("spotify:local:") {
+            Button("Add to Playlist…", systemImage: "text.badge.plus") {
+                AddToPlaylistPresenter.shared.present(uris: [uri])
+            }
+        }
+    }
+}
+
+fileprivate extension LoadState {
+    var failureMessage: String? {
+        if case .failed(let message) = self { return message }
+        return nil
     }
 }

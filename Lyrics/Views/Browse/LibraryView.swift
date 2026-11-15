@@ -33,6 +33,16 @@ struct LibraryView: View {
         }
         .listStyle(.plain)
         .navigationTitle("Library")
+        .toolbar {
+            if filter == .playlists {
+                ToolbarItem(placement: .primaryAction) {
+                    // Creates a playlist and opens it; the list picks it up on the way back.
+                    NewPlaylistButton { _ in
+                        Task { await model.playlists.reload() }
+                    }
+                }
+            }
+        }
         .task(id: LoadKey(filter: filter, sort: sort)) {
             await model.load(filter, sort: sort)
         }

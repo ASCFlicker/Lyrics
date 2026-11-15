@@ -1,0 +1,63 @@
+import Foundation
+
+/// The playlists a song can be added to, for the "Add to Playlist" sheet: the user's own and
+/// collaborative ones, in the order Spotify lists them (most recently created or added first).
+/// Loads pages of `GET /me/playlists` until a screenful is found, then more as the list scrolls.
+@MainActor
+final class PlaylistPickerModel: ObservableObject {
+    @Published private(set) var state = LoadState<Void>.idle
+    @Published private(set) var playlists: [SimplifiedPlaylist] = []
+    @Published private(set) var isLoadingMore = false
+
+    private let service: PlaylistService
+    private var userID: String?
+    private var nextOffset = 0
+    private var hasMorePages = true
+
+    /// Keeps loading pages until at least this many playlists are found or none are left.
+    static let screenful = 20
+
+    init(service: PlaylistService? = nil) {
+        self.service = service ?? .shared
+    }
+
+    var hasMore: Bool { hasMorePages }
+
+    func loadIfNeeded() async {
+        guard case .idle = state else { return }
+        state = .loading
+        userID = await service.currentUserID()
+        do {
+            try await fill(upTo: Self.screenful)
+            state = .loaded(())
+        } catch {
+            state = .failed(error.localizedDescription)
+        }
+    }
+
+    func loadMore(after index: Int) async {
+        guard index >= playlists.count - 5, hasMorePages, !isLoadingMore, state.value != nil else { return }
+        isLoadingMore = true
+        defer { isLoadingMore = false }
+        try? await fill(upTo: playlists.count + Self.screenful)
+    }
+
+    /// Puts a playlist just created at the top.
+    func insert(_ playlist: SimplifiedPlaylist) {
+        playlists.removeAll { $0.id == playlist.id }
+        playlists.insert(playlist, at: 0)
+    }
+
+    private func fill(upTo count: Int) async throws {
+        while playlists.count < count, hasMorePages {
+            guard let page = try await service.api.playlistsOfCurrentUser(offset: nextOffset) else {
+                hasMorePages = false
+                break
+            }
+            nextOffset += page.items.count
+            hasMorePages = page.hasMore && !page.items.isEmpty
+            let known = Set(playlists.map(\.id))
+            playlists += page.items.filter { $0.isEditable(byUserID: userID) && !known.contains($0.id) }
+        }
+    }
+}

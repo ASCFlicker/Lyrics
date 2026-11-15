@@ -26,6 +26,7 @@ struct AppShell: View {
         }
         .tabViewStyle(.sidebarAdaptable)
         .environment(navigation)
+        .addToPlaylistSheetHost()
         .onAppear {
             // Now Playing starts it too, but the app may open on another section one day.
             coordinator.start()

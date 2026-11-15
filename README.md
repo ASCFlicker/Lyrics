@@ -59,6 +59,15 @@ Under Now Playing's transport controls is a row with a heart (save to or remove 
 - **Volume** shows a slider only for devices that report `supports_volume`; a drag sends at most about three requests a second.
 - The heart uses `/me/library/contains` and `PUT`/`DELETE /me/library` with the song's URI.
 
+### Playlists
+
+A playlist page shows its cover, owner, visibility and song count, with **Play** and **Shuffle**. Tapping a song plays the playlist from that song. Songs load 50 at a time as you scroll; songs Spotify no longer has keep their place as "Unavailable song".
+
+- **Your own and collaborative playlists** can be edited: swipe a song to remove it (Spotify removes every copy of that song), or drag to reorder (tap **Edit** on iPhone and iPad; drag directly on the Mac). Changes show straight away and are sent in order with the playlist's `snapshot_id`; if Spotify refuses one, the list is put back and reloaded. Local files can't be removed through the Web API.
+- **Your own playlists** can also be renamed, given a new description, and made public or private from **⋯ → Edit Details**. Collaborative playlists stay private, as Spotify requires.
+- **Other people's playlists** show their details, **Play**, and **Open in Spotify** (the Spotify app, or the web page when the app isn't installed), since Spotify doesn't share their songs.
+- **Add to Playlist…** in any song's menu opens a sheet with your own and collaborative playlists (in Spotify's order, newest first) and **New Playlist…**, which creates one and adds the song to it.
+
 ## Tests
 
 **Product → Test** (⌘U) runs the `LyricsTests` unit tests on an iPhone Simulator or on **My Mac**. They never reach Spotify: `StubSpotify` answers with canned JSON from `LyricsTests/Fixtures`, and the app shows nothing while it hosts the tests. From the command line:
