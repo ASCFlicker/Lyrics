@@ -1,9 +1,272 @@
 import SwiftUI
 
-/// Search. Placeholder until feature 1 (Search) replaces this file's contents.
+/// Search: songs, artists, albums, playlists, podcasts and episodes. Empty, it lists recent
+/// searches; while typing, it searches 300 ms after the last keystroke and shows a section per
+/// type with "See All" for more.
 struct SearchView: View {
+    @State private var model = SearchModel()
+
     var body: some View {
-        EmptyStateView(title: "Search", systemImage: "magnifyingglass", message: "Coming soon.")
+        @Bindable var model = model
+        content
             .navigationTitle("Search")
+            .searchable(text: $model.query, prompt: "Songs, artists, albums, podcasts")
+            .onSubmit(of: .search) { model.submit() }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        if model.trimmedQuery.isEmpty {
+            SearchHistoryList(history: model.history) { model.searchAgain($0) }
+        } else {
+            switch model.state {
+            case .idle, .loading:
+                LoadingStateView()
+            case .failed(let message):
+                ErrorStateView(message: message) { model.retry() }
+            case .loaded(let results):
+                if results.isEmpty {
+                    if model.isSearching {
+                        LoadingStateView()
+                    } else {
+                        ContentUnavailableView.search(text: model.resultsQuery ?? model.trimmedQuery)
+                    }
+                } else {
+                    SearchResultsList(results: results, model: model)
+                }
+            }
+        }
+    }
+}
+
+/// The overview: a few of each type, with "See All" for the rest.
+private struct SearchResultsList: View {
+    let results: SearchResults
+    let model: SearchModel
+
+    var body: some View {
+        List {
+            ForEach(results.typesFound) { type in
+                let page = results[type]
+                Section {
+                    ForEach(Array(page.items.prefix(type.overviewCount).enumerated()), id: \.offset) { _, item in
+                        SearchResultRow(item: item, onUse: model.recordQuery)
+                    }
+                    if page.items.count > type.overviewCount || page.hasMore {
+                        NavigationLink {
+                            SearchCategoryView(
+                                loader: SearchCategoryLoader(
+                                    query: model.resultsQuery ?? model.trimmedQuery,
+                                    type: type,
+                                    firstPage: page,
+                                    api: model.api
+                                ),
+                                onUse: model.recordQuery
+                            )
+                        } label: {
+                            Text("See All \(type.title)")
+                        }
+                        .accessibilityHint("Shows more \(type.title.lowercased())")
+                    }
+                } header: {
+                    Text(type.title)
+                        .font(.title3.bold())
+                        .foregroundStyle(.primary)
+                        .textCase(nil)
+                        .accessibilityAddTraits(.isHeader)
+                }
+            }
+        }
+        .listStyle(.plain)
+        .scrollDismissesKeyboard(.immediately)
+        .overlay(alignment: .top) {
+            if model.isSearching {
+                ProgressView()
+                    .padding(8)
+                    .accessibilityLabel("Searching")
+            }
+        }
+    }
+}
+
+/// Every result of one type, loaded 10 at a time as you scroll.
+struct SearchCategoryView: View {
+    @State var loader: SearchCategoryLoader
+    var onUse: () -> Void = {}
+
+    var body: some View {
+        Group {
+            switch loader.state {
+            case .idle, .loading:
+                LoadingStateView()
+            case .failed(let message):
+                ErrorStateView(message: message) { Task { await loader.reload() } }
+            case .loaded:
+                if loader.items.isEmpty {
+                    ContentUnavailableView.search(text: loader.query)
+                } else {
+                    list
+                }
+            }
+        }
+        .navigationTitle(loader.type.title)
+        .task { await loader.loadIfNeeded() }
+    }
+
+    private var list: some View {
+        List {
+            ForEach(Array(loader.items.enumerated()), id: \.element.id) { index, item in
+                SearchResultRow(item: item, onUse: onUse)
+                    .task { await loader.loadMore(after: index) }
+            }
+            if loader.isLoadingMore {
+                ProgressView()
+                    .frame(maxWidth: .infinity)
+                    .listRowSeparator(.hidden)
+                    .accessibilityLabel("Loading more")
+            }
+        }
+        .listStyle(.plain)
+    }
+}
+
+/// One result. Songs, podcasts and episodes play when tapped; artists, albums and playlists
+/// open their page. `onUse` runs on either, so the search is remembered.
+struct SearchResultRow: View {
+    let item: SearchItem
+    var onUse: () -> Void = {}
+
+    @Environment(AppNavigation.self) private var navigation: AppNavigation?
+
+    var body: some View {
+        switch item {
+        case .track(let track):
+            TrackRow(track: track) {
+                onUse()
+                play()
+            }
+        default:
+            Button(action: activate) {
+                SearchResultLabel(item: item, isPlayable: item.route == nil)
+            }
+            .buttonStyle(.plain)
+            .contextMenu {
+                Button("Play", systemImage: "play.fill") {
+                    onUse()
+                    play()
+                }
+                // Spotify's queue takes songs and episodes, not whole albums or playlists.
+                if case .episode = item {
+                    Button("Add to Queue", systemImage: "text.line.last.and.arrowtriangle.forward") {
+                        Task { await PlayService.shared.addToQueue(uri: item.uri) }
+                    }
+                }
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(item.title), \(item.subtitle)")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityHint(item.route == nil ? "Plays" : "Opens")
+        }
+    }
+
+    private func activate() {
+        onUse()
+        if let route = item.route {
+            navigation?.open(route)
+        } else {
+            play()
+        }
+    }
+
+    private func play() {
+        Task { await item.play(with: PlayService.shared) }
+    }
+}
+
+/// Artwork, title and subtitle, with a chevron for pages and a play symbol for things that play.
+private struct SearchResultLabel: View {
+    let item: SearchItem
+    let isPlayable: Bool
+
+    var body: some View {
+        HStack(spacing: 12) {
+            ArtworkView(
+                url: item.artworkURL(fitting: 44),
+                cornerRadius: item.isRound ? 22 : 4,
+                placeholderSymbol: item.placeholderSymbol
+            )
+            .frame(width: 44, height: 44)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.title)
+                    .font(.body)
+                    .lineLimit(1)
+                Text(item.subtitle)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 8)
+            Image(systemName: isPlayable ? "play.circle" : "chevron.forward")
+                .font(isPlayable ? .title3 : .footnote.weight(.semibold))
+                .foregroundStyle(.secondary)
+        }
+        .contentShape(.rect)
+    }
+}
+
+/// Recent searches, newest first, with Clear; or a prompt when there are none.
+private struct SearchHistoryList: View {
+    let history: SearchHistory
+    let onSelect: (String) -> Void
+
+    var body: some View {
+        if history.queries.isEmpty {
+            EmptyStateView(
+                title: "Search Spotify",
+                systemImage: "magnifyingglass",
+                message: "Find songs, artists, albums, playlists and podcasts."
+            )
+        } else {
+            List {
+                Section {
+                    ForEach(history.queries, id: \.self) { query in
+                        Button {
+                            onSelect(query)
+                        } label: {
+                            Label(query, systemImage: "clock.arrow.circlepath")
+                                .foregroundStyle(.primary)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityHint("Searches again")
+                        .swipeActions {
+                            Button("Remove", role: .destructive) { history.remove(query) }
+                        }
+                        .contextMenu {
+                            Button("Remove", systemImage: "trash", role: .destructive) { history.remove(query) }
+                        }
+                    }
+                } header: {
+                    HStack {
+                        Text("Recent Searches")
+                            .font(.title3.bold())
+                            .foregroundStyle(.primary)
+                            .textCase(nil)
+                            .accessibilityAddTraits(.isHeader)
+                        Spacer()
+                        Button("Clear") { history.clear() }
+                            .font(.subheadline)
+                            .textCase(nil)
+                            .accessibilityLabel("Clear recent searches")
+                    }
+                }
+            }
+            .listStyle(.plain)
+        }
+    }
+}
+
+#Preview {
+    NavigationStack {
+        SearchView()
     }
 }

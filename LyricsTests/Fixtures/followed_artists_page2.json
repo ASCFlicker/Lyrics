@@ -1,0 +1,12 @@
+{
+  "artists": {
+    "href": "https://api.spotify.com/v1/me/following?type=artist&after=ar1&limit=1",
+    "limit": 1,
+    "next": null,
+    "cursors": { "after": null },
+    "total": 2,
+    "items": [
+      { "id": "ar2", "name": "Another Band", "genres": ["indie"], "images": [], "uri": "spotify:artist:ar2" }
+    ]
+  }
+}

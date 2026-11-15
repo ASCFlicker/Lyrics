@@ -19,6 +19,8 @@ final class SpotifyPlayerService: ObservableObject {
     @Published private(set) var accountName: String?
     /// Last failed playback command, cleared after a few seconds.
     @Published private(set) var commandError: String?
+    /// Shuffle, repeat, the device and the context, from `GET /me/player`; `nil` while nothing plays.
+    @Published private(set) var options: PlayerOptions?
 
     private let logger = Logger(subsystem: "lyrics.app", category: "SpotifyPlayer")
     private var pollTask: Task<Void, Never>?
@@ -117,6 +119,7 @@ final class SpotifyPlayerService: ObservableObject {
         commandError = nil
         currentlyPlaying = nil
         track = nil
+        options = nil
         isPlaying = false
         pausedSince = nil
         seekedAt = nil
@@ -203,6 +206,31 @@ final class SpotifyPlayerService: ObservableObject {
         send { try await SpotifyAPI.shared.seek(to: clamped) }
     }
 
+    func setShuffle(_ isOn: Bool) {
+        guard var options else { return }
+        options.shuffle = isOn
+        self.options = options
+        send { try await SpotifyAPI.shared.setShuffle(isOn) }
+    }
+
+    /// Off, then the whole album or playlist, then this song, then off again.
+    func cycleRepeat() {
+        guard var options else { return }
+        let mode = options.repeatMode.next
+        options.repeatMode = mode
+        self.options = options
+        send { try await SpotifyAPI.shared.setRepeat(mode) }
+    }
+
+    /// Sets the device's volume, 0 to 100. Callers throttle drags.
+    func setVolume(_ percent: Int) {
+        guard var options, options.canSetVolume else { return }
+        let percent = min(100, max(0, percent))
+        options.device?.volumePercent = percent
+        self.options = options
+        send { try await SpotifyAPI.shared.setVolume(percent) }
+    }
+
     /// Playback was changed outside these controls (`PlayService` started an album, say), so
     /// polls already in flight are stale; polls again once Spotify has had a moment to apply it.
     func refreshSoon() {
@@ -269,6 +297,7 @@ final class SpotifyPlayerService: ObservableObject {
     private func startDemo() {
         accountName = "Demo"
         isPlaying = true
+        options = PlayerOptions(device: PlayerDevice(id: nil, name: "Demo", type: "Smartphone", volumePercent: 60, supportsVolume: true))
         freezeProgress(at: 0)
         pollTask = Task { [weak self] in
             var pausedAt: Date?
@@ -303,6 +332,7 @@ final class SpotifyPlayerService: ObservableObject {
         guard SpotifyAuthService.shared.isAuthenticated else {
             currentlyPlaying = nil
             track = nil
+            options = nil
             isPlaying = false
             progressMs = 0
             accountName = nil
@@ -329,7 +359,9 @@ final class SpotifyPlayerService: ObservableObject {
         let sentAt = Date()
 
         do {
-            let playing = try await SpotifyAPI.shared.currentlyPlaying()
+            // `/me/player` answers what `currently-playing` does plus shuffle, repeat and the
+            // device, so the controls cost no extra requests.
+            let state = try await SpotifyAPI.shared.playbackState()
             let receivedAt = Date()
             // A command (or logout) happened while this request was in flight, so its answer is
             // stale. So is one to a request sent before the app last came on screen, which may
@@ -337,7 +369,8 @@ final class SpotifyPlayerService: ObservableObject {
             guard generation == commandGeneration, pendingCommands == 0, onScreenSince == shownSince else { return }
             backgroundedAt = nil
             // The position was true somewhere between sending and receiving; the middle is the best guess.
-            await apply(playing, polledAt: sentAt.addingTimeInterval(receivedAt.timeIntervalSince(sentAt) / 2))
+            await apply(state?.nowPlaying, polledAt: sentAt.addingTimeInterval(receivedAt.timeIntervalSince(sentAt) / 2))
+            options = Self.options(from: state, keeping: options, showingSong: track != nil)
         } catch SpotifyAPIError.unauthorized {
             guard generation == commandGeneration else { return }
             do {
@@ -351,9 +384,18 @@ final class SpotifyPlayerService: ObservableObject {
             // Includes the cancellation from a logout, which shouldn't greet the next sign-in, and
             // requests cut off by a suspension.
             guard generation == commandGeneration, onScreenSince == shownSince else { return }
-            logger.error("currently-playing failed: \(error.localizedDescription, privacy: .public)")
+            logger.error("Player state failed: \(error.localizedDescription, privacy: .public)")
             statusMessage = error.localizedDescription
         }
+    }
+
+    /// The settings to show after a poll. While a recently paused song stays up after Spotify
+    /// stops reporting it, so do its settings.
+    static func options(from state: PlaybackState?, keeping current: PlayerOptions?, showingSong: Bool) -> PlayerOptions? {
+        if let state {
+            return state.options
+        }
+        return showingSong ? current : nil
     }
 
     /// Shows what Spotify reports, except that a recently paused song stays up after Spotify
