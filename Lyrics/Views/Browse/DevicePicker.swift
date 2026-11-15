@@ -268,7 +268,7 @@ struct DeviceButton: View {
         .help(remote.map { "Playing on \($0.name)" } ?? "Devices")
         .animation(.easeInOut(duration: 0.2), value: remote?.id)
         .sheet(isPresented: $isPickerShown) {
-            DevicePicker(store: store) { isPickerShown = false }
+            DevicePicker(store: store, onClose: { isPickerShown = false })
                 .presentationDetents([.medium, .large])
         }
         // A new song is a good moment to check, as playback may have moved with it.
