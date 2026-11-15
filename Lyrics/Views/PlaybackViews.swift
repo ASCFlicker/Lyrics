@@ -5,6 +5,8 @@ import SwiftUI
 struct PlaybackPanel: View {
     @ObservedObject var coordinator: PlaybackCoordinator
     @ObservedObject var auth: SpotifyAuthService
+    @ObservedObject private var player = SpotifyPlayerService.shared
+    @State private var showsQueue = false
 
     var body: some View {
         if let track = coordinator.track {
@@ -39,6 +41,9 @@ struct PlaybackPanel: View {
                     onPlayPause: { coordinator.togglePlayPause() },
                     onNext: { coordinator.skipToNext() }
                 )
+                if let track = coordinator.track {
+                    PlayerOptionsBar(player: player, track: track) { showsQueue = true }
+                }
                 // Slot for feature 6 (Devices); shows nothing until then.
                 DeviceButton()
             } else {
@@ -48,6 +53,241 @@ struct PlaybackPanel: View {
             }
         }
         .animation(.easeInOut(duration: 0.25), value: coordinator.playbackError)
+        .sheet(isPresented: $showsQueue) {
+            QueueView(player: player)
+        }
+    }
+}
+
+/// The row under the transport controls: like, shuffle, repeat, volume, the queue, and a menu
+/// with Add to Playlist, Go to Album and Go to Artist, and Open in Spotify. Spread across the
+/// width it's given, so it fits the narrow landscape column too.
+struct PlayerOptionsBar: View {
+    @ObservedObject var player: SpotifyPlayerService
+    let track: Track
+    let onShowQueue: () -> Void
+
+    private var liked = LikedTracks.shared
+    @Environment(AppNavigation.self) private var navigation: AppNavigation?
+    @Environment(\.openURL) private var openURL
+
+    init(player: SpotifyPlayerService, track: Track, onShowQueue: @escaping () -> Void) {
+        self.player = player
+        self.track = track
+        self.onShowQueue = onShowQueue
+    }
+
+    private var options: PlayerOptions? { player.options }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            likeButton
+            Spacer(minLength: 0)
+            toggle(
+                "shuffle",
+                label: "Shuffle",
+                isOn: options?.shuffle == true,
+                value: options?.shuffle == true ? "On" : "Off"
+            ) {
+                player.setShuffle(!(options?.shuffle ?? false))
+            }
+            Spacer(minLength: 0)
+            toggle(
+                options?.repeatMode.symbol ?? "repeat",
+                label: "Repeat",
+                isOn: (options?.repeatMode ?? .off) != .off,
+                value: (options?.repeatMode ?? .off).accessibilityValue
+            ) {
+                player.cycleRepeat()
+            }
+            Spacer(minLength: 0)
+            VolumeButton(player: player)
+            Spacer(minLength: 0)
+            Button(action: onShowQueue) {
+                icon("list.bullet")
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.white.opacity(0.75))
+            .accessibilityLabel("Queue")
+            #if os(macOS)
+            .help("Queue")
+            #endif
+            Spacer(minLength: 0)
+            moreMenu
+        }
+        .disabled(options == nil)
+        .task(id: track.playURI) { await liked.check(track.playURI) }
+    }
+
+    // MARK: Buttons
+
+    @ViewBuilder
+    private var likeButton: some View {
+        let uri = track.playURI
+        let isSaved = liked.isSaved(uri)
+        Button {
+            Task { await liked.toggle(uri) }
+        } label: {
+            icon(isSaved == true ? "heart.fill" : "heart")
+                .symbolEffect(.bounce, value: isSaved == true)
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.white.opacity(isSaved == true ? 1 : 0.75))
+        // Until the answer comes, or for local files, which can't be saved.
+        .disabled(isSaved == nil || liked.pending.contains(uri))
+        .opacity(isSaved == nil ? 0.35 : 1)
+        .accessibilityLabel(isSaved == true ? "Remove from Liked Songs" : "Save to Liked Songs")
+        #if os(macOS)
+        .help(isSaved == true ? "Remove from Liked Songs" : "Save to Liked Songs")
+        #endif
+    }
+
+    private func toggle(_ symbol: String, label: String, isOn: Bool, value: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            icon(symbol)
+                .background {
+                    if isOn {
+                        Circle().fill(.white.opacity(0.18))
+                            .frame(width: 34, height: 34)
+                    }
+                }
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.white.opacity(isOn ? 1 : 0.75))
+        .accessibilityLabel(label)
+        .accessibilityValue(value)
+        #if os(macOS)
+        .help(label)
+        #endif
+    }
+
+    private var moreMenu: some View {
+        Menu {
+            // Feature 4 (Playlists) fills this in; it shows nothing until then.
+            AddToPlaylistMenuItem(uri: track.playURI)
+            if let albumID = track.album.id {
+                Button("Go to Album", systemImage: "square.stack") { navigation?.open(.album(id: albumID)) }
+            }
+            ForEach(track.artists.filter { $0.id != nil }, id: \.id) { artist in
+                Button(track.artists.count > 1 ? "Go to \(artist.name)" : "Go to Artist", systemImage: "music.microphone") {
+                    navigation?.open(.artist(id: artist.id!))
+                }
+            }
+            if let url = Self.spotifyURL(for: track) {
+                Button("Open in Spotify", systemImage: "arrow.up.forward.app") {
+                    openURL(url) { opened in
+                        // Spotify isn't installed; the web player shows the song instead.
+                        if !opened, let web = Self.webURL(for: track) { openURL(web) }
+                    }
+                }
+            }
+        } label: {
+            icon("ellipsis")
+        }
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .foregroundStyle(.white.opacity(0.75))
+        .accessibilityLabel("More")
+    }
+
+    private func icon(_ symbol: String) -> some View {
+        Image(systemName: symbol)
+            .font(.system(size: 17, weight: .semibold))
+            .contentTransition(.symbolEffect(.replace))
+            .frame(minWidth: 36, idealWidth: 44, maxWidth: 44, minHeight: 44)
+            .contentShape(.rect)
+    }
+
+    static func spotifyURL(for track: Track) -> URL? {
+        guard let uri = track.uri ?? (track.id.isEmpty ? nil : "spotify:track:\(track.id)"),
+              !uri.hasPrefix("spotify:local:") else { return nil }
+        return URL(string: uri)
+    }
+
+    static func webURL(for track: Track) -> URL? {
+        guard let uri = spotifyURL(for: track)?.absoluteString else { return nil }
+        let parts = uri.split(separator: ":")
+        guard parts.count == 3 else { return nil }
+        return URL(string: "https://open.spotify.com/\(parts[1])/\(parts[2])")
+    }
+}
+
+/// A speaker button that opens a volume slider, shown only for devices that let apps set the
+/// volume. A drag sends a few requests a second rather than one per frame.
+struct VolumeButton: View {
+    @ObservedObject var player: SpotifyPlayerService
+    @State private var showsSlider = false
+    /// The slider's value while dragging, so polls don't pull it back under the finger.
+    @State private var dragValue: Double?
+    @State private var throttled = Throttle<Int>(interval: .milliseconds(300)) { SpotifyPlayerService.shared.setVolume($0) }
+
+    private var volume: Int { player.options?.device?.volumePercent ?? 0 }
+
+    var body: some View {
+        Button {
+            showsSlider = true
+        } label: {
+            Image(systemName: Self.symbol(for: volume))
+                .font(.system(size: 17, weight: .semibold))
+                .contentTransition(.symbolEffect(.replace))
+                .frame(minWidth: 36, idealWidth: 44, maxWidth: 44, minHeight: 44)
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.white.opacity(0.75))
+        .disabled(player.options?.canSetVolume != true)
+        .opacity(player.options?.canSetVolume == true ? 1 : 0.35)
+        .accessibilityLabel("Volume")
+        .accessibilityValue(player.options?.canSetVolume == true ? "\(volume)%" : "Can't be set on this device")
+        .accessibilityAdjustableAction { direction in
+            player.setVolume(volume + (direction == .increment ? 10 : -10))
+        }
+        #if os(macOS)
+        .help("Volume")
+        #endif
+        .popover(isPresented: $showsSlider, arrowEdge: .bottom) {
+            slider
+                .presentationCompactAdaptation(.popover)
+        }
+    }
+
+    private var slider: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "speaker.fill")
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            Slider(
+                value: Binding(
+                    get: { dragValue ?? Double(volume) },
+                    set: { value in
+                        dragValue = value
+                        throttled.send(Int(value.rounded()))
+                    }
+                ),
+                in: 0...100
+            ) { editing in
+                if !editing {
+                    throttled.flush()
+                    dragValue = nil
+                }
+            }
+            .accessibilityLabel("Volume")
+            Image(systemName: "speaker.wave.3.fill")
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+        }
+        .padding()
+        .frame(width: 280)
+        .disabled(player.options?.canSetVolume != true)
+    }
+
+    static func symbol(for volume: Int) -> String {
+        switch volume {
+        case ..<1: "speaker.slash.fill"
+        case ..<34: "speaker.wave.1.fill"
+        case ..<67: "speaker.wave.2.fill"
+        default: "speaker.wave.3.fill"
+        }
     }
 }
 
