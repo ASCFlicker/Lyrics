@@ -1,0 +1,243 @@
+import Foundation
+
+/// The library's sections, picked with the chips at the top of the library.
+enum LibraryFilter: String, CaseIterable, Identifiable {
+    case playlists, albums, artists, podcasts
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .playlists: "Playlists"
+        case .albums: "Albums"
+        case .artists: "Artists"
+        case .podcasts: "Podcasts"
+        }
+    }
+}
+
+enum LibrarySort: String, CaseIterable, Identifiable {
+    /// Spotify's own order: newest first for saved albums and podcasts, your library's order for
+    /// playlists, and Spotify's order for followed artists.
+    case recents
+    case alphabetical
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .recents: "Recents"
+        case .alphabetical: "Alphabetical"
+        }
+    }
+}
+
+/// The data behind the library: one lazily paged list per section plus Liked Songs, the
+/// "Recently played" shelf, and playing from them. Nothing loads until it's shown.
+@MainActor
+final class LibraryModel: ObservableObject {
+    let playlists: LibraryPager<SimplifiedPlaylist>
+    let albums: LibraryPager<SavedAlbum>
+    let artists: LibraryPager<FullArtist>
+    let shows: LibraryPager<SavedShow>
+    let likedSongs: LibraryPager<SavedTrack>
+
+    @Published private(set) var recentlyPlayed = LoadState<[PlayHistoryItem]>.idle
+    /// A short message after a failed removal, shown as a toast.
+    @Published private(set) var message: String?
+
+    /// Liked Songs has no context URI Spotify will play, so it plays a list of URIs. Play and a
+    /// tap on a song hand `PlayService` the loaded songs, which it cuts to a window of this many
+    /// (starting 10 before the tapped song).
+    nonisolated static let playWindow = PlayService.maxURIs
+    /// Shuffle picks `playWindow` songs at random from up to this many of the newest.
+    nonisolated static let shufflePool = 250
+    /// Alphabetical order needs the whole list; it loads at most this many.
+    nonisolated static let alphabeticalLimit = 1000
+    /// Songs on the "Recently played" shelf.
+    nonisolated static let recentlyPlayedCount = 12
+
+    private let api: SpotifyAPI
+    private let playService: PlayService
+    private let store: LibraryStore
+    private let loadRecentlyPlayed: (SpotifyAPI) async throws -> [PlayHistoryItem]
+
+    /// Tests pass their own; the app uses the shared ones.
+    init(api: SpotifyAPI = .shared, playService: PlayService? = nil, store: LibraryStore? = nil, isDemo: Bool? = nil) {
+        let store = store ?? .shared
+        self.api = api
+        self.playService = playService ?? .shared
+        self.store = store
+
+        #if DEBUG
+        let isDemo = isDemo ?? DemoSong.isActive
+        #else
+        let isDemo = isDemo ?? false
+        #endif
+        if isDemo {
+            #if DEBUG
+            playlists = LibraryPager(api: api) { _ in LibraryDemo.playlists }
+            albums = LibraryPager(api: api) { _ in LibraryDemo.albums }
+            artists = LibraryPager(api: api) { _ in LibraryDemo.artists }
+            shows = LibraryPager(api: api) { _ in LibraryDemo.shows }
+            likedSongs = LibraryPager(api: api) { _ in LibraryDemo.likedSongs }
+            loadRecentlyPlayed = { _ in LibraryDemo.recentlyPlayed }
+            return
+            #endif
+        }
+
+        playlists = LibraryPager(api: api) { try await $0.myPlaylists() }
+        albums = LibraryPager(api: api) { try await $0.savedAlbums() }
+        artists = LibraryPager(api: api, firstPage: { try await $0.followedArtists() }, nextPage: { try await $0.nextFollowedArtists(after: $1) })
+        shows = LibraryPager(api: api) { try await $0.savedShows() }
+        // Songs that come back from Liked Songs are saved, so the like button needn't ask.
+        likedSongs = LibraryPager(
+            api: api,
+            firstPage: { api in
+                let page = try await api.savedTracks()
+                store.remember(page?.items.map(\.track.playURI) ?? [], saved: true)
+                return page
+            },
+            nextPage: { api, previous in
+                let page = try await api.nextPage(after: previous)
+                store.remember(page?.items.map(\.track.playURI) ?? [], saved: true)
+                return page
+            }
+        )
+        loadRecentlyPlayed = { try await $0.recentlyPlayed(limit: 50) }
+    }
+
+    // MARK: Loading
+
+    /// Loads `filter`'s list if it hasn't been (or is out of date), all of it for alphabetical
+    /// order.
+    func load(_ filter: LibraryFilter, sort: LibrarySort) async {
+        switch filter {
+        case .playlists: await load(playlists, sort: sort)
+        case .albums: await load(albums, sort: sort)
+        case .artists: await load(artists, sort: sort)
+        case .podcasts: await load(shows, sort: sort)
+        }
+    }
+
+    private func load<Item>(_ pager: LibraryPager<Item>, sort: LibrarySort) async {
+        if sort == .alphabetical {
+            await pager.loadAll(upTo: Self.alphabeticalLimit)
+        } else {
+            await pager.loadIfNeeded()
+        }
+    }
+
+    func loadRecentlyPlayedIfNeeded() async {
+        if case .idle = recentlyPlayed { await reloadRecentlyPlayed() }
+    }
+
+    func reloadRecentlyPlayed() async {
+        do {
+            let items = try await loadRecentlyPlayed(api)
+            recentlyPlayed = .loaded(Self.recentSongs(from: items))
+        } catch is CancellationError {
+        } catch {
+            recentlyPlayed = .failed(error.localizedDescription)
+        }
+    }
+
+    /// Pull to refresh: the shelf and the section showing.
+    func refresh(_ filter: LibraryFilter, sort: LibrarySort) async {
+        async let recent: Void = reloadRecentlyPlayed()
+        switch filter {
+        case .playlists: await playlists.reload()
+        case .albums: await albums.reload()
+        case .artists: await artists.reload()
+        case .podcasts: await shows.reload()
+        }
+        await recent
+        await load(filter, sort: sort)
+    }
+
+    /// Something was saved or removed: every list loads again the next time it shows.
+    func libraryChanged() {
+        playlists.markStale()
+        albums.markStale()
+        artists.markStale()
+        shows.markStale()
+        likedSongs.markStale()
+    }
+
+    // MARK: Playing
+
+    /// Plays Liked Songs from the top, loading enough of it to fill `playWindow`.
+    func playLikedSongs() async {
+        await likedSongs.loadAll(upTo: Self.playWindow)
+        await playService.play(trackURIs: likedSongURIs, startingAt: 0)
+    }
+
+    /// Plays Liked Songs from the song at `index`.
+    func playLikedSong(at index: Int) async {
+        await playService.play(trackURIs: likedSongURIs, startingAt: index)
+    }
+
+    /// Turns shuffle on and plays `playWindow` songs picked at random from the newest
+    /// `shufflePool` liked songs.
+    func shuffleLikedSongs() async {
+        await likedSongs.loadAll(upTo: Self.shufflePool)
+        let pool = Array(likedSongURIs.prefix(Self.shufflePool))
+        await playService.shuffle(trackURIs: Array(pool.shuffled().prefix(Self.playWindow)))
+    }
+
+    func play(_ request: LibraryPlayRequest) async {
+        await request.run(on: playService)
+    }
+
+    func playShow(_ show: Show) async {
+        await playService.play(contextURI: show.uri)
+    }
+
+    /// Removes an album, podcast, followed artist or followed playlist from the library.
+    func remove(uri: String) async {
+        do {
+            try await store.setSaved(false, uris: [uri])
+        } catch {
+            show(message: error.localizedDescription)
+        }
+    }
+
+    private var likedSongURIs: [String] {
+        likedSongs.items.map(\.track.playURI)
+    }
+
+    private func show(message: String) {
+        self.message = message
+        Task {
+            try? await Task.sleep(for: .seconds(4))
+            if self.message == message { self.message = nil }
+        }
+    }
+
+    // MARK: Helpers
+
+    /// `items` in `sort` order: as Spotify sent them, or by `name` the way Finder sorts.
+    nonisolated static func sorted<Item>(_ items: [Item], by sort: LibrarySort, name: (Item) -> String) -> [Item] {
+        switch sort {
+        case .recents:
+            return items
+        case .alphabetical:
+            return items
+                .map { (name: name($0), item: $0) }
+                .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+                .map(\.item)
+        }
+    }
+
+    /// The newest play of each song, newest first, at most `recentlyPlayedCount`.
+    nonisolated static func recentSongs(from items: [PlayHistoryItem]) -> [PlayHistoryItem] {
+        var seen = Set<String>()
+        let sorted = items.enumerated().sorted { a, b in
+            switch (a.element.playedAt, b.element.playedAt) {
+            case let (x?, y?) where x != y: return x > y
+            default: return a.offset < b.offset
+            }
+        }
+        return Array(sorted.map(\.element).filter { seen.insert($0.track.playURI).inserted }.prefix(recentlyPlayedCount))
+    }
+}

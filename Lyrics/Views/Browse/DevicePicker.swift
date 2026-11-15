@@ -1,17 +1,369 @@
 import SwiftUI
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
 
-/// The Spotify Connect device picker. Placeholder until feature 6 (Devices) replaces this
-/// file's contents.
+/// The Spotify Connect device picker: the account's devices, with the active one marked.
+/// Tapping one moves playback there. `ConnectDeviceResolver` also shows it, with `onChoose`
+/// set, to ask where a play request should go when no device is active.
 struct DevicePicker: View {
+    @ObservedObject var store: DeviceStore
+    /// Set when answering "where should this play?"; picking a device then hands it back
+    /// rather than moving playback.
+    var onChoose: ((ConnectDevice) -> Void)? = nil
+    var onClose: () -> Void = {}
+
+    @ObservedObject private var player = SpotifyPlayerService.shared
+
+    private var isChoosing: Bool { onChoose != nil }
+
     var body: some View {
-        EmptyStateView(title: "Devices", systemImage: "hifispeaker.2", message: "Coming soon.")
+        NavigationStack {
+            content
+                .navigationTitle(isChoosing ? "Play On" : "Devices")
+                #if os(iOS)
+                .navigationBarTitleDisplayMode(.inline)
+                #endif
+                .toolbar {
+                    if isChoosing {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Cancel", action: onClose)
+                        }
+                    } else {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Done", action: onClose)
+                        }
+                    }
+                    ToolbarItem(placement: .primaryAction) {
+                        Button {
+                            Task { await store.refresh(force: true) }
+                        } label: {
+                            Label("Refresh", systemImage: "arrow.clockwise")
+                        }
+                    }
+                }
+        }
+        .task { await store.refresh(force: true) }
+        #if os(macOS)
+        .frame(minWidth: 360, idealWidth: 400, minHeight: 320, idealHeight: 420)
+        #endif
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        if store.devices.isEmpty {
+            if !store.hasLoaded, let error = store.errorMessage {
+                ErrorStateView(message: error) { Task { await store.refresh(force: true) } }
+            } else if !store.hasLoaded {
+                LoadingStateView()
+            } else {
+                NoDevicesView { await store.refresh(force: true) }
+            }
+        } else {
+            List {
+                Section {
+                    ForEach(store.devices) { device in
+                        Button {
+                            pick(device)
+                        } label: {
+                            DeviceRow(device: device, isTransferring: store.transferringTo == device.deviceID)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!device.canPlay || store.transferringTo != nil)
+                    }
+                } header: {
+                    if isChoosing {
+                        Text("Nothing is playing on Spotify right now. Choose where to play.")
+                    }
+                } footer: {
+                    Text("Don't see a device? Open Spotify on it and check it's signed in to the same account.")
+                }
+
+                if store.playableDevices.isEmpty {
+                    Section {
+                        OpenSpotifyButton()
+                    }
+                }
+
+                if let error = store.errorMessage {
+                    Section {
+                        Label(error, systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(.red)
+                    }
+                }
+            }
+            .refreshable { await store.refresh(force: true) }
+        }
+    }
+
+    private func pick(_ device: ConnectDevice) {
+        if let onChoose {
+            onChoose(device)
+            return
+        }
+        guard !device.isActive else {
+            onClose()
+            return
+        }
+        Task {
+            // Playing stays playing and paused stays paused on the new device.
+            if await store.transfer(to: device, play: player.isPlaying) {
+                onClose()
+            }
+        }
     }
 }
 
-/// The device button under Now Playing's controls and in the mini player. Feature 6 (Devices)
-/// fills it in to open `DevicePicker`; until then it shows nothing and takes no space.
-struct DeviceButton: View {
+/// One device: type icon, name, what it can do, and a check on the active one.
+struct DeviceRow: View {
+    let device: ConnectDevice
+    var isTransferring = false
+
+    @ScaledMetric(relativeTo: .title2) private var iconWidth: CGFloat = 36
+
     var body: some View {
-        EmptyView()
+        HStack(spacing: 14) {
+            Image(systemName: device.kind.symbolName)
+                .font(.title2)
+                .frame(width: iconWidth)
+                .foregroundStyle(device.isActive ? AnyShapeStyle(.green) : AnyShapeStyle(.secondary))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(device.name)
+                    .font(.body.weight(device.isActive ? .semibold : .regular))
+                    .foregroundStyle(device.isActive ? AnyShapeStyle(.green) : AnyShapeStyle(.primary))
+                if let detail {
+                    Text(detail)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            Spacer(minLength: 8)
+            if isTransferring {
+                ProgressView()
+            } else if device.isActive {
+                Image(systemName: "checkmark")
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(.green)
+            }
+        }
+        .padding(.vertical, 4)
+        .opacity(device.canPlay ? 1 : 0.5)
+        .contentShape(.rect)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(device.name)
+        .accessibilityValue([device.isActive ? "Playing" : nil, detail].compactMap { $0 }.joined(separator: ", "))
+        .accessibilityAddTraits(device.isActive ? .isSelected : [])
+    }
+
+    /// "Listening on", what can't be done, and the volume when Spotify can set it.
+    var detail: String? {
+        var parts: [String] = []
+        if device.isRestricted || device.deviceID == nil {
+            parts.append("Can't be controlled from this app")
+        }
+        if device.isPrivateSession {
+            parts.append("Private session")
+        }
+        if device.supportsVolume, let volume = device.volumePercent {
+            parts.append("Volume \(volume)%")
+        } else if !device.supportsVolume, device.canPlay {
+            parts.append("Fixed volume")
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+}
+
+/// No devices at all: Spotify isn't open anywhere on the account.
+private struct NoDevicesView: View {
+    let refresh: () async -> Void
+
+    var body: some View {
+        ContentUnavailableView {
+            Label("No Devices", systemImage: "speaker.slash")
+        } description: {
+            Text("Open Spotify on this device or another one, then try again.")
+        } actions: {
+            OpenSpotifyButton()
+            Button("Try Again") { Task { await refresh() } }
+                .buttonStyle(.glass)
+        }
+    }
+}
+
+/// Opens the Spotify app, so it shows up as a device.
+struct OpenSpotifyButton: View {
+    var body: some View {
+        Button {
+            SpotifyApp.open()
+        } label: {
+            Label("Open Spotify", systemImage: "arrow.up.forward.app")
+        }
+        .buttonStyle(.glassProminent)
+        .tint(.green)
+    }
+}
+
+enum SpotifyApp {
+    /// Spotify on the App Store, for when it isn't installed.
+    static let appStoreURL = URL(string: "https://apps.apple.com/app/id324684580")!
+    static let webPlayerURL = URL(string: "https://open.spotify.com")!
+
+    /// Opens Spotify: the app if it's installed, otherwise the App Store (iOS) or the web
+    /// player (Mac). Feature 7 adds waking it up and starting playback on iPhone.
+    @MainActor
+    static func open() {
+        #if os(macOS)
+        if let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.spotify.client") {
+            NSWorkspace.shared.openApplication(at: app, configuration: NSWorkspace.OpenConfiguration())
+        } else {
+            NSWorkspace.shared.open(webPlayerURL)
+        }
+        #else
+        Task {
+            if await !UIApplication.shared.open(URL(string: "spotify:")!) {
+                await UIApplication.shared.open(appStoreURL)
+            }
+        }
+        #endif
+    }
+}
+
+/// The device button under Now Playing's controls and in the mini player. It opens the
+/// picker, and when another device is playing it turns green and names it ("Living Room").
+struct DeviceButton: View {
+    @ObservedObject private var store = DeviceStore.shared
+    @ObservedObject private var player = SpotifyPlayerService.shared
+    @State private var isPickerShown = false
+
+    /// How often the devices are listed again while the button is on screen. The store skips
+    /// a refresh when another button just did one.
+    private static let refreshInterval: Duration = .seconds(30)
+
+    var body: some View {
+        let remote = store.remoteActiveDevice
+        Button {
+            isPickerShown = true
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: remote?.kind.symbolName ?? "hifispeaker.2")
+                    .font(.body.weight(.semibold))
+                if let remote {
+                    Text(remote.name)
+                        .font(.caption.weight(.semibold))
+                        .lineLimit(1)
+                        .frame(maxWidth: 120)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .foregroundStyle(remote == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(.green))
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Devices")
+        .accessibilityValue(remote.map { "Playing on \($0.name)" } ?? "")
+        .accessibilityHint("Chooses where Spotify plays")
+        .help(remote.map { "Playing on \($0.name)" } ?? "Devices")
+        .animation(.easeInOut(duration: 0.2), value: remote?.id)
+        .sheet(isPresented: $isPickerShown) {
+            DevicePicker(store: store, onClose: { isPickerShown = false })
+                .presentationDetents([.medium, .large])
+        }
+        // A new song is a good moment to check, as playback may have moved with it.
+        .task(id: player.track?.id) {
+            while !Task.isCancelled {
+                if Self.canAskSpotify {
+                    await store.refresh()
+                }
+                try? await Task.sleep(for: Self.refreshInterval)
+            }
+        }
+    }
+
+    private static var canAskSpotify: Bool {
+        #if DEBUG
+        if DemoSong.isActive { return true }
+        #endif
+        return SpotifyAuthService.shared.isAuthenticated
+    }
+}
+
+/// Shows `DevicePicker` over whatever is on screen to ask where a play request should go.
+/// It's presented from UIKit or AppKit, since no SwiftUI view is sure to be on screen when a
+/// play request fails (the mini player and Now Playing's controls hide while nothing plays).
+@MainActor
+final class DevicePickerPresenter: DeviceChooser {
+    func chooseDevice(from store: DeviceStore) async -> ConnectDevice? {
+        await withCheckedContinuation { continuation in
+            let session = ChoiceSession(continuation: continuation)
+            let picker = DevicePicker(
+                store: store,
+                onChoose: { session.finish($0) },
+                onClose: { session.finish(nil) }
+            )
+            // Swiping the sheet away, or anything else that closes it, counts as Cancel.
+            .onDisappear { session.finish(nil) }
+            .preferredColorScheme(.dark)
+
+            #if os(macOS)
+            let host = NSHostingController(rootView: picker)
+            guard let window = NSApp.keyWindow ?? NSApp.mainWindow ?? NSApp.windows.first(where: \.isVisible),
+                  let presenter = window.contentViewController
+            else {
+                session.finish(nil)
+                return
+            }
+            session.dismiss = { [weak host, weak presenter] in
+                if let host, let presenter { presenter.dismiss(host) }
+            }
+            presenter.presentAsSheet(host)
+            #else
+            let host = UIHostingController(rootView: picker)
+            if let sheet = host.sheetPresentationController {
+                sheet.detents = [.medium(), .large()]
+                sheet.prefersGrabberVisible = true
+            }
+            guard let presenter = Self.topViewController() else {
+                session.finish(nil)
+                return
+            }
+            session.dismiss = { [weak host] in host?.dismiss(animated: true) }
+            presenter.present(host, animated: true)
+            #endif
+        }
+    }
+
+    #if os(iOS)
+    private static func topViewController() -> UIViewController? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let windows = scenes.filter { $0.activationState == .foregroundActive }.flatMap(\.windows)
+            + scenes.flatMap(\.windows)
+        var top = (windows.first(where: \.isKeyWindow) ?? windows.first)?.rootViewController
+        while let presented = top?.presentedViewController, !presented.isBeingDismissed {
+            top = presented
+        }
+        return top
+    }
+    #endif
+
+    /// Answers the continuation once, whichever way the picker closes, and closes it.
+    private final class ChoiceSession {
+        private var continuation: CheckedContinuation<ConnectDevice?, Never>?
+        var dismiss: (() -> Void)?
+
+        init(continuation: CheckedContinuation<ConnectDevice?, Never>) {
+            self.continuation = continuation
+        }
+
+        @MainActor
+        func finish(_ device: ConnectDevice?) {
+            guard let continuation else { return }
+            self.continuation = nil
+            dismiss?()
+            dismiss = nil
+            continuation.resume(returning: device)
+        }
     }
 }

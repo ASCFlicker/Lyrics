@@ -11,19 +11,19 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
-		F30000000000000000000008 /* PBXContainerItemProxy */ = {
-			isa = PBXContainerItemProxy;
-			containerPortal = F10000000000000000000005 /* Project object */;
-			proxyType = 1;
-			remoteGlobalIDString = F10000000000000000000001;
-			remoteInfo = Lyrics;
-		};
 		F20000000000000000000008 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = F10000000000000000000005 /* Project object */;
 			proxyType = 1;
 			remoteGlobalIDString = F20000000000000000000001;
 			remoteInfo = LyricsWidgetExtension;
+		};
+		F30000000000000000000008 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = F10000000000000000000005 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = F10000000000000000000001;
+			remoteInfo = Lyrics;
 		};
 /* End PBXContainerItemProxy section */
 
@@ -52,7 +52,6 @@
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
 				Resources/Info.plist,
-				Resources/Lyrics.entitlements,
 			);
 			target = F10000000000000000000001 /* Lyrics */;
 		};
@@ -223,7 +222,7 @@
 				};
 			};
 			buildConfigurationList = F10000000000000000000006 /* Build configuration list for PBXProject "Lyrics" */;
-						developmentRegion = en;
+			developmentRegion = en;
 			hasScannedForEncodings = 0;
 			knownRegions = (
 				en,
