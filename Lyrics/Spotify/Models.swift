@@ -30,16 +30,29 @@ extension CurrentlyPlaying {
     }
 }
 
-struct Track: Decodable, Equatable, Identifiable {
+struct Track: Decodable, Hashable, Identifiable {
     let id: String
     let name: String
     let durationMs: Int
     let artists: [Artist]
+    /// Empty (no name, images or id) for an album's own track listing, which leaves it out.
     let album: Album
+    /// `spotify:track:…`, or `spotify:local:…` for local files.
+    var uri: String? = nil
+    var trackNumber: Int? = nil
+    var discNumber: Int? = nil
+    var explicit = false
 
     enum CodingKeys: String, CodingKey {
-        case id, uri, name, artists, album
+        case id, uri, name, artists, album, explicit
         case durationMs = "duration_ms"
+        case trackNumber = "track_number"
+        case discNumber = "disc_number"
+    }
+
+    /// What to hand Spotify to play or queue this track.
+    var playURI: String {
+        uri ?? "spotify:track:\(id)"
     }
 
     var artistNames: String {
@@ -64,26 +77,34 @@ extension Track {
         name = try container.decode(String.self, forKey: .name)
         durationMs = try container.decode(Int.self, forKey: .durationMs)
         artists = try container.decode([Artist].self, forKey: .artists)
-        album = try container.decode(Album.self, forKey: .album)
+        album = try container.decodeIfPresent(Album.self, forKey: .album) ?? Album(name: "", images: [])
+        uri = try? container.decodeIfPresent(String.self, forKey: .uri)
+        trackNumber = try? container.decodeIfPresent(Int.self, forKey: .trackNumber)
+        discNumber = try? container.decodeIfPresent(Int.self, forKey: .discNumber)
+        explicit = (try? container.decodeIfPresent(Bool.self, forKey: .explicit)) ?? false
     }
 }
 
-struct Artist: Decodable, Equatable {
+struct Artist: Decodable, Hashable {
     let name: String
+    var id: String? = nil
+    var uri: String? = nil
 }
 
-struct Album: Decodable, Equatable {
+struct Album: Decodable, Hashable {
     let name: String
     let images: [SpotifyImage]
+    var id: String? = nil
+    var uri: String? = nil
 }
 
-struct SpotifyImage: Decodable, Equatable {
+struct SpotifyImage: Decodable, Hashable {
     let url: String?
     let width: Int?
     let height: Int?
 }
 
-struct SpotifyUser: Decodable, Equatable {
+struct SpotifyUser: Decodable, Hashable {
     let id: String
     let displayName: String?
 

@@ -203,6 +203,17 @@ final class SpotifyPlayerService: ObservableObject {
         send { try await SpotifyAPI.shared.seek(to: clamped) }
     }
 
+    /// Playback was changed outside these controls (`PlayService` started an album, say), so
+    /// polls already in flight are stale; polls again once Spotify has had a moment to apply it.
+    func refreshSoon() {
+        #if DEBUG
+        if DemoSong.isActive { return }
+        #endif
+        guard pollTask != nil else { return }
+        seekedAt = nil
+        send {}
+    }
+
     private func freezeProgress(at positionMs: Int) {
         progressMs = positionMs
         lastServerProgressMs = positionMs

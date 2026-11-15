@@ -15,6 +15,9 @@ final class SpotifyAuthService: NSObject, ObservableObject {
     @Published var lastError: String?
     /// False for sessions signed in before playback control was added; signing in again grants it.
     @Published private(set) var canControlPlayback = false
+    /// Scopes the app asks for that this session wasn't granted, because it was signed in
+    /// before they were added. Signing in again grants them all at once.
+    @Published private(set) var missingScopes: Set<String> = []
     /// Bumped on each completed sign-in, which may be a different account ("Not you?").
     private(set) var signInGeneration = 0
 
@@ -27,11 +30,28 @@ final class SpotifyAuthService: NSObject, ObservableObject {
     /// token isn't spent twice.
     private var refreshTask: Task<Void, Error>?
 
-    private let scopes = [
+    /// Everything the app asks for. Browsing features don't add scopes of their own, so people
+    /// only have to sign in again once (feature 7 adds `app-remote-control`).
+    static let requiredScopes = [
         "user-read-currently-playing",
         "user-read-playback-state",
-        "user-modify-playback-state"
-    ].joined(separator: " ")
+        "user-modify-playback-state",
+        "user-library-read",
+        "user-library-modify",
+        "playlist-read-private",
+        "playlist-read-collaborative",
+        "playlist-modify-private",
+        "playlist-modify-public",
+        "user-follow-read",
+        "user-follow-modify",
+        "user-read-recently-played",
+        "user-top-read"
+    ]
+
+    private var scopes: String { Self.requiredScopes.joined(separator: " ") }
+
+    /// This session lacks scopes the app now asks for (see `missingScopes`).
+    var needsReauthorization: Bool { isAuthenticated && !missingScopes.isEmpty }
 
     private enum Keys {
         static let accessToken = "access_token"
@@ -43,11 +63,12 @@ final class SpotifyAuthService: NSObject, ObservableObject {
     override init() {
         super.init()
         isAuthenticated = KeychainStore.string(forKey: Keys.accessToken) != nil
-        canControlPlayback = Self.grantsPlaybackControl(KeychainStore.string(forKey: Keys.scope))
+        applyGrantedScopes(KeychainStore.string(forKey: Keys.scope))
         #if DEBUG
         if DemoSong.isActive {
             // The demo's controls act on its local clock, so no Spotify scope is needed.
             canControlPlayback = true
+            missingScopes = []
         }
         #endif
     }
@@ -125,6 +146,7 @@ final class SpotifyAuthService: NSObject, ObservableObject {
         KeychainStore.clearAll()
         isAuthenticated = false
         canControlPlayback = false
+        missingScopes = []
         lastError = nil
     }
 
@@ -258,12 +280,23 @@ final class SpotifyAuthService: NSObject, ObservableObject {
         guard KeychainStore.set(String(expiresAt), forKey: Keys.expiresAt) else { throw AuthError.keychain }
         if let scope = token.scope {
             KeychainStore.set(scope, forKey: Keys.scope)
-            canControlPlayback = Self.grantsPlaybackControl(scope)
+            applyGrantedScopes(scope)
         }
     }
 
-    private static func grantsPlaybackControl(_ scope: String?) -> Bool {
-        scope?.split(separator: " ").contains("user-modify-playback-state") ?? false
+    /// `scope` is the space-separated list Spotify granted; `nil` when none was saved.
+    private func applyGrantedScopes(_ scope: String?) {
+        let granted = Self.grantedScopes(scope)
+        canControlPlayback = granted.contains("user-modify-playback-state")
+        missingScopes = Self.missingScopes(granted: granted)
+    }
+
+    static func grantedScopes(_ scope: String?) -> Set<String> {
+        Set((scope ?? "").split(separator: " ").map(String.init))
+    }
+
+    static func missingScopes(granted: Set<String>) -> Set<String> {
+        Set(requiredScopes).subtracting(granted)
     }
 
     /// Unreserved characters only; `+`, `&` and `=` mean something in a form body.

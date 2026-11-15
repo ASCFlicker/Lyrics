@@ -39,23 +39,12 @@ struct PlaybackPanel: View {
                     onPlayPause: { coordinator.togglePlayPause() },
                     onNext: { coordinator.skipToNext() }
                 )
+                // Slot for feature 6 (Devices); shows nothing until then.
+                DeviceButton()
             } else {
-                // Sessions from before playback control lack the scope; signing in again adds it.
-                Button {
-                    auth.login()
-                } label: {
-                    Label("Enable playback controls", systemImage: "playpause.fill")
-                        .font(.subheadline.weight(.semibold))
-                }
-                .buttonStyle(.glass)
-                .disabled(auth.isAuthenticating)
-
-                if let error = auth.lastError {
-                    Text(error)
-                        .font(.footnote)
-                        .foregroundStyle(.white.opacity(0.7))
-                        .multilineTextAlignment(.center)
-                }
+                // Sessions from before playback control lack the scope; signing in again adds it,
+                // along with the browsing ones.
+                SignInAgainPrompt(auth: auth)
             }
         }
         .animation(.easeInOut(duration: 0.25), value: coordinator.playbackError)
