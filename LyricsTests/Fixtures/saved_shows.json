@@ -1,0 +1,27 @@
+{
+  "href": "https://api.spotify.com/v1/me/shows?offset=0&limit=50",
+  "limit": 50,
+  "next": null,
+  "offset": 0,
+  "previous": null,
+  "total": 2,
+  "items": [
+    {
+      "added_at": "2026-08-01T10:00:00Z",
+      "show": {
+        "id": "sh1",
+        "name": "Songwriters Talk",
+        "publisher": "Test Radio",
+        "description": "Interviews.",
+        "images": [ { "url": "https://i.scdn.co/image/sh1-640", "width": 640, "height": 640 } ],
+        "total_episodes": 120,
+        "uri": "spotify:show:sh1",
+        "type": "show"
+      }
+    },
+    {
+      "added_at": "2026-07-01T10:00:00Z",
+      "show": { "id": "sh2", "name": "A Lyric a Day", "images": null }
+    }
+  ]
+}

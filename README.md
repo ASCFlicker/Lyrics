@@ -33,6 +33,15 @@ Spotify apps in Development Mode follow the [February 2026 rules](https://develo
 - There's no top-tracks list on artist pages, no recommendations, and no follower or popularity counts.
 - Playback control needs Premium, and at most 5 accounts can use the app (see step 3 of [Spotify setup](#spotify-setup)).
 
+### Library
+
+The **Library** section has chips for **Playlists**, **Albums**, **Artists** and **Podcasts**, with **Liked Songs** pinned at the top and a **Recently Played** shelf above. Lists load 50 at a time as you scroll, sort by **Recents** (Spotify's order) or **Alphabetical** (which loads up to 1,000 items first), and refresh when pulled down. Long-press an album, artist or podcast to remove it from your library.
+
+- Tapping a recently played song plays it again from its place in the album or playlist it was played from, or on its own when it came from an artist or nothing.
+- Spotify won't play Liked Songs as a context for this app, so **Play** and a tap on a song send a list of up to 100 of the loaded songs (from 10 before the tapped one). **Shuffle** turns shuffle on and plays 100 songs picked at random from your newest 250.
+- `LibraryStore.shared` answers "is this saved?" and saves or removes any Spotify URI through `/me/library`, checking 40 URIs per request and caching up to 500 answers. The like button and save buttons use it.
+- With `-DemoSong`, the library shows made-up playlists, albums, artists, podcasts and songs.
+
 ## Tests
 
 **Product → Test** (⌘U) runs the `LyricsTests` unit tests on an iPhone Simulator or on **My Mac**. They never reach Spotify: `StubSpotify` answers with canned JSON from `LyricsTests/Fixtures`, and the app shows nothing while it hosts the tests. From the command line:
@@ -93,6 +102,7 @@ To try layouts without Spotify, tick `-DemoSong` under **Product → Scheme → 
 | `AppShell` | Now Playing, Search and Library as tabs on iPhone and a sidebar on iPad and Mac; the browse sections share `MiniPlayer` and `AppRoute` navigation |
 | `SpotifyAPI` | The Web API transport (`get`, `send`, `nextPage`), shared 429 back-off, and player endpoints; features add theirs in `SpotifyAPI+<Feature>.swift` |
 | `PlayService` | The one place that starts playback from a browse screen, with the `ActiveDeviceResolver` hook for "no active device" |
+| `LibraryView` / `LibraryModel` | The library section: paged lists (`LibraryPager`), Liked Songs, Recently Played, sorting; `LibraryStore` checks, saves and removes any URI through `/me/library` |
 | `LyricsWidget` (extension) | Lock Screen launcher widget |
 
 ## Privacy / scopes

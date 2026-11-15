@@ -1,0 +1,76 @@
+import SwiftUI
+
+/// Liked Songs: your saved songs, newest first, loaded a page at a time. Spotify won't play
+/// Liked Songs as a context for this app, so Play, Shuffle and a tap on a song play a list of
+/// the loaded songs' URIs (see `LibraryModel.playWindow`).
+struct LibraryLikedSongsView: View {
+    @ObservedObject var model: LibraryModel
+    @ObservedObject var pager: LibraryPager<SavedTrack>
+    @ObservedObject private var store = LibraryStore.shared
+
+    var body: some View {
+        List {
+            CollectionHeader(
+                artworkURL: nil,
+                title: "Liked Songs",
+                subtitle: Self.subtitle(total: pager.total),
+                placeholderSymbol: "heart.fill",
+                onPlay: pager.items.isEmpty ? nil : { Task { await model.playLikedSongs() } },
+                onShuffle: pager.items.isEmpty ? nil : { Task { await model.shuffleLikedSongs() } }
+            )
+            .listRowSeparator(.hidden)
+            .listRowBackground(Color.clear)
+
+            switch pager.state {
+            case .idle, .loading:
+                ProgressView()
+                    .frame(maxWidth: .infinity)
+                    .padding()
+                    .listRowSeparator(.hidden)
+                    .accessibilityLabel("Loading")
+            case .failed(let message):
+                ErrorStateView(message: message) {
+                    Task { await pager.reload() }
+                }
+                .listRowSeparator(.hidden)
+            case .loaded:
+                if pager.items.isEmpty {
+                    EmptyStateView(title: "No Liked Songs", systemImage: "heart", message: "Songs you like in Spotify show up here.")
+                        .listRowSeparator(.hidden)
+                } else {
+                    ForEach(Array(pager.items.enumerated()), id: \.offset) { index, saved in
+                        TrackRow(track: saved.track) {
+                            Task { await model.playLikedSong(at: index) }
+                        }
+                        .onAppear {
+                            Task { await pager.loadMore(after: index) }
+                        }
+                    }
+                    if pager.isLoadingMore {
+                        ProgressView()
+                            .frame(maxWidth: .infinity)
+                            .listRowSeparator(.hidden)
+                            .accessibilityLabel("Loading more")
+                    }
+                }
+            }
+        }
+        .listStyle(.plain)
+        .navigationTitle("Liked Songs")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+        .task { await pager.loadIfNeeded() }
+        .refreshable { await pager.reload() }
+        .onChange(of: store.revision) {
+            pager.markStale()
+            Task { await pager.loadIfNeeded() }
+        }
+    }
+
+    /// "1,234 songs", or a description until the count is known.
+    static func subtitle(total: Int?) -> String {
+        guard let total else { return "Songs you've liked" }
+        return total == 1 ? "1 song" : "\(total.formatted()) songs"
+    }
+}
