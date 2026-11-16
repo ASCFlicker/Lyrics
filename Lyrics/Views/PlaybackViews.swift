@@ -149,61 +149,20 @@ struct PlayerIcon: View {
     }
 }
 
-/// The More menu for the playing song: Add to Playlist, Go to Album and Go to Artist, and Open
-/// in Spotify. A glass circle in the Now Playing header, beside the device button.
-struct TrackMoreMenu: View {
-    let track: Track
+/// Where the Now Playing title and artist name lead: the song's album, and its artists' pages.
+/// Songs from local files or podcasts have no ids, so those lines stay plain text.
+enum NowPlayingLinks {
+    static func albumRoute(for track: Track) -> AppRoute? {
+        guard let id = track.album.id, !id.isEmpty else { return nil }
+        return .album(id: id)
+    }
 
-    @Environment(AppNavigation.self) private var navigation: AppNavigation?
-    @Environment(\.openURL) private var openURL
-
-    var body: some View {
-        Menu {
-            // Feature 4 (Playlists) fills this in; it shows nothing until then.
-            AddToPlaylistMenuItem(uri: track.playURI)
-            if let albumID = track.album.id {
-                Button("Go to Album", systemImage: "square.stack") { navigation?.open(.album(id: albumID)) }
-            }
-            ForEach(track.artists.filter { $0.id != nil }, id: \.id) { artist in
-                Button(track.artists.count > 1 ? "Go to \(artist.name)" : "Go to Artist", systemImage: "music.microphone") {
-                    navigation?.open(.artist(id: artist.id!))
-                }
-            }
-            if let url = Self.spotifyURL(for: track) {
-                Button("Open in Spotify", systemImage: "arrow.up.forward.app") {
-                    openURL(url) { opened in
-                        // Spotify isn't installed; the web player shows the song instead.
-                        if !opened, let web = Self.webURL(for: track) { openURL(web) }
-                    }
-                }
-            }
-        } label: {
-            Image(systemName: "ellipsis")
-                .font(.body.weight(.semibold))
-                .frame(width: 24, height: 24)
+    /// One entry per artist with a page, in the song's credit order.
+    static func artistRoutes(for track: Track) -> [(name: String, route: AppRoute)] {
+        track.artists.compactMap { artist in
+            guard let id = artist.id, !id.isEmpty else { return nil }
+            return (artist.name, .artist(id: id))
         }
-        .buttonStyle(.glass)
-        .buttonBorderShape(.circle)
-        .controlSize(.large)
-        // The Mac otherwise adds a chevron beside the circle.
-        .menuIndicator(.hidden)
-        .accessibilityLabel("More")
-        #if os(macOS)
-        .help("More")
-        #endif
-    }
-
-    static func spotifyURL(for track: Track) -> URL? {
-        guard let uri = track.uri ?? (track.id.isEmpty ? nil : "spotify:track:\(track.id)"),
-              !uri.hasPrefix("spotify:local:") else { return nil }
-        return URL(string: uri)
-    }
-
-    static func webURL(for track: Track) -> URL? {
-        guard let uri = spotifyURL(for: track)?.absoluteString else { return nil }
-        let parts = uri.split(separator: ":")
-        guard parts.count == 3 else { return nil }
-        return URL(string: "https://open.spotify.com/\(parts[1])/\(parts[2])")
     }
 }
 

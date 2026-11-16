@@ -47,18 +47,4 @@ struct PlayerControlsLayoutTests {
         #expect(VolumeSlider.stepped(95, up: true) == 100)
         #expect(VolumeSlider.stepped(4, up: false) == 0)
     }
-
-    @Test func moreMenuOpensSongInSpotify() {
-        #expect(TrackMoreMenu.spotifyURL(for: track())?.absoluteString == "spotify:track:tr1")
-        #expect(TrackMoreMenu.webURL(for: track())?.absoluteString == "https://open.spotify.com/track/tr1")
-        let episode = track(uri: "spotify:episode:ep1")
-        #expect(TrackMoreMenu.webURL(for: episode)?.absoluteString == "https://open.spotify.com/episode/ep1")
-    }
-
-    @Test func localFilesCantBeOpenedInSpotify() {
-        let local = track(id: "", uri: "spotify:local:Artist:Album:Song:120")
-        #expect(TrackMoreMenu.spotifyURL(for: local) == nil)
-        #expect(TrackMoreMenu.webURL(for: local) == nil)
-        #expect(TrackMoreMenu.spotifyURL(for: track(id: "")) == nil)
-    }
 }
