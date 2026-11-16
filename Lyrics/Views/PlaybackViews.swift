@@ -38,9 +38,13 @@ struct PlaybackPanel: View {
             if auth.canControlPlayback {
                 PlaybackControls(
                     isPlaying: coordinator.isPlaying,
+                    shuffle: player.options?.shuffle,
+                    repeatMode: player.options?.repeatMode,
+                    onShuffle: { player.setShuffle(!(player.options?.shuffle ?? false)) },
                     onPrevious: { coordinator.skipToPrevious() },
                     onPlayPause: { coordinator.togglePlayPause() },
-                    onNext: { coordinator.skipToNext() }
+                    onNext: { coordinator.skipToNext() },
+                    onRepeat: { player.cycleRepeat() }
                 )
                 if let track = coordinator.track {
                     PlayerOptionsBar(player: player, track: track, showsQueue: showsQueue) {
@@ -57,9 +61,8 @@ struct PlaybackPanel: View {
     }
 }
 
-/// The row under the transport controls: like, shuffle, repeat, volume, the queue, and a menu
-/// with Add to Playlist, Go to Album and Go to Artist, and Open in Spotify. Spread across the
-/// width it's given, so it fits the narrow landscape column too.
+/// The row under the transport controls: like on the left, the volume slider across the
+/// middle, and the queue on the right.
 struct PlayerOptionsBar: View {
     @ObservedObject var player: SpotifyPlayerService
     let track: Track
@@ -68,8 +71,6 @@ struct PlayerOptionsBar: View {
     let onToggleQueue: () -> Void
 
     private var liked = LikedTracks.shared
-    @Environment(AppNavigation.self) private var navigation: AppNavigation?
-    @Environment(\.openURL) private var openURL
 
     init(player: SpotifyPlayerService, track: Track, showsQueue: Bool, onToggleQueue: @escaping () -> Void) {
         self.player = player
@@ -78,41 +79,16 @@ struct PlayerOptionsBar: View {
         self.onToggleQueue = onToggleQueue
     }
 
-    private var options: PlayerOptions? { player.options }
-
     var body: some View {
-        HStack(spacing: 0) {
+        HStack(spacing: 6) {
             likeButton
-            Spacer(minLength: 0)
-            toggle(
-                "shuffle",
-                label: "Shuffle",
-                isOn: options?.shuffle == true,
-                value: options?.shuffle == true ? "On" : "Off"
-            ) {
-                player.setShuffle(!(options?.shuffle ?? false))
-            }
-            Spacer(minLength: 0)
-            toggle(
-                options?.repeatMode.symbol ?? "repeat",
-                label: "Repeat",
-                isOn: (options?.repeatMode ?? .off) != .off,
-                value: (options?.repeatMode ?? .off).accessibilityValue
-            ) {
-                player.cycleRepeat()
-            }
-            Spacer(minLength: 0)
-            VolumeButton(player: player)
-            Spacer(minLength: 0)
-            toggle("list.bullet", label: "Queue", isOn: showsQueue, value: showsQueue ? "Showing" : "Hidden", action: onToggleQueue)
-            Spacer(minLength: 0)
-            moreMenu
+            VolumeSlider(player: player)
+                .frame(maxWidth: .infinity)
+            queueButton
+                .disabled(player.options == nil)
         }
-        .disabled(options == nil)
         .task(id: track.playURI) { await liked.check(track.playURI) }
     }
-
-    // MARK: Buttons
 
     @ViewBuilder
     private var likeButton: some View {
@@ -121,11 +97,11 @@ struct PlayerOptionsBar: View {
         Button {
             Task { await liked.toggle(uri) }
         } label: {
-            icon(isSaved == true ? "heart.fill" : "heart")
+            PlayerIcon(symbol: Self.likeSymbol(isSaved: isSaved == true))
                 .symbolEffect(.bounce, value: isSaved == true)
         }
         .buttonStyle(.plain)
-        .foregroundStyle(.white.opacity(isSaved == true ? 1 : 0.75))
+        .foregroundStyle(Self.likeColor(isSaved: isSaved == true))
         // Until the answer comes, or for local files, which can't be saved.
         .disabled(isSaved == nil || liked.pending.contains(uri))
         .opacity(isSaved == nil ? 0.35 : 1)
@@ -135,26 +111,53 @@ struct PlayerOptionsBar: View {
         #endif
     }
 
-    private func toggle(_ symbol: String, label: String, isOn: Bool, value: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            icon(symbol)
-                .background {
-                    if isOn {
-                        Circle().fill(.white.opacity(0.18))
-                            .frame(width: 34, height: 34)
-                    }
-                }
+    /// A liked song gets a filled pink heart; otherwise it's a white outline.
+    static func likeSymbol(isSaved: Bool) -> String { isSaved ? "heart.fill" : "heart" }
+    static func likeColor(isSaved: Bool) -> Color { isSaved ? .pink : .white }
+
+    private var queueButton: some View {
+        Button(action: onToggleQueue) {
+            PlayerIcon(symbol: "list.bullet", isOn: showsQueue)
         }
         .buttonStyle(.plain)
-        .foregroundStyle(.white.opacity(isOn ? 1 : 0.75))
-        .accessibilityLabel(label)
-        .accessibilityValue(value)
+        .foregroundStyle(.white.opacity(showsQueue ? 1 : 0.75))
+        .accessibilityLabel("Queue")
+        .accessibilityValue(showsQueue ? "Showing" : "Hidden")
         #if os(macOS)
-        .help(label)
+        .help("Queue")
         #endif
     }
+}
 
-    private var moreMenu: some View {
+/// A player button's symbol, with a soft circle behind it while its setting is on.
+struct PlayerIcon: View {
+    let symbol: String
+    var isOn = false
+
+    var body: some View {
+        Image(systemName: symbol)
+            .font(.system(size: 17, weight: .semibold))
+            .contentTransition(.symbolEffect(.replace))
+            .background {
+                if isOn {
+                    Circle().fill(.white.opacity(0.18))
+                        .frame(width: 34, height: 34)
+                }
+            }
+            .frame(width: 44, height: 44)
+            .contentShape(.rect)
+    }
+}
+
+/// The More menu for the playing song: Add to Playlist, Go to Album and Go to Artist, and Open
+/// in Spotify. A glass circle in the Now Playing header, beside the device button.
+struct TrackMoreMenu: View {
+    let track: Track
+
+    @Environment(AppNavigation.self) private var navigation: AppNavigation?
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
         Menu {
             // Feature 4 (Playlists) fills this in; it shows nothing until then.
             AddToPlaylistMenuItem(uri: track.playURI)
@@ -175,20 +178,19 @@ struct PlayerOptionsBar: View {
                 }
             }
         } label: {
-            icon("ellipsis")
+            Image(systemName: "ellipsis")
+                .font(.body.weight(.semibold))
+                .frame(width: 24, height: 24)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.glass)
+        .buttonBorderShape(.circle)
+        .controlSize(.large)
+        // The Mac otherwise adds a chevron beside the circle.
         .menuIndicator(.hidden)
-        .foregroundStyle(.white.opacity(0.75))
         .accessibilityLabel("More")
-    }
-
-    private func icon(_ symbol: String) -> some View {
-        Image(systemName: symbol)
-            .font(.system(size: 17, weight: .semibold))
-            .contentTransition(.symbolEffect(.replace))
-            .frame(minWidth: 36, idealWidth: 44, maxWidth: 44, minHeight: 44)
-            .contentShape(.rect)
+        #if os(macOS)
+        .help("More")
+        #endif
     }
 
     static func spotifyURL(for track: Track) -> URL? {
@@ -205,49 +207,21 @@ struct PlayerOptionsBar: View {
     }
 }
 
-/// A speaker button that opens a volume slider, shown only for devices that let apps set the
+/// A volume slider that spans the row, shown dimmed for devices that don't let apps set the
 /// volume. A drag sends a few requests a second rather than one per frame.
-struct VolumeButton: View {
+struct VolumeSlider: View {
     @ObservedObject var player: SpotifyPlayerService
-    @State private var showsSlider = false
     /// The slider's value while dragging, so polls don't pull it back under the finger.
     @State private var dragValue: Double?
     @State private var throttled = Throttle<Int>(interval: .milliseconds(300)) { SpotifyPlayerService.shared.setVolume($0) }
 
     private var volume: Int { player.options?.device?.volumePercent ?? 0 }
+    private var canSet: Bool { player.options?.canSetVolume == true }
 
     var body: some View {
-        Button {
-            showsSlider = true
-        } label: {
-            Image(systemName: Self.symbol(for: volume))
-                .font(.system(size: 17, weight: .semibold))
-                .contentTransition(.symbolEffect(.replace))
-                .frame(minWidth: 36, idealWidth: 44, maxWidth: 44, minHeight: 44)
-                .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(.white.opacity(0.75))
-        .disabled(player.options?.canSetVolume != true)
-        .opacity(player.options?.canSetVolume == true ? 1 : 0.35)
-        .accessibilityLabel("Volume")
-        .accessibilityValue(player.options?.canSetVolume == true ? "\(volume)%" : "Can't be set on this device")
-        .accessibilityAdjustableAction { direction in
-            player.setVolume(volume + (direction == .increment ? 10 : -10))
-        }
-        #if os(macOS)
-        .help("Volume")
-        #endif
-        .popover(isPresented: $showsSlider, arrowEdge: .bottom) {
-            slider
-                .presentationCompactAdaptation(.popover)
-        }
-    }
-
-    private var slider: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             Image(systemName: "speaker.fill")
-                .foregroundStyle(.secondary)
+                .font(.caption)
                 .accessibilityHidden(true)
             Slider(
                 value: Binding(
@@ -264,44 +238,106 @@ struct VolumeButton: View {
                     dragValue = nil
                 }
             }
+            .tint(.white)
             .accessibilityLabel("Volume")
+            .accessibilityValue(canSet ? "\(volume)%" : "Can't be set on this device")
+            .accessibilityAdjustableAction { direction in
+                player.setVolume(Self.stepped(volume, up: direction == .increment))
+            }
             Image(systemName: "speaker.wave.3.fill")
-                .foregroundStyle(.secondary)
+                .font(.caption)
                 .accessibilityHidden(true)
         }
-        .padding()
-        .frame(width: 280)
-        .disabled(player.options?.canSetVolume != true)
+        .foregroundStyle(.white.opacity(0.75))
+        .disabled(!canSet)
+        .opacity(canSet ? 1 : 0.35)
+        #if os(macOS)
+        .help(canSet ? "Volume" : "This device doesn't let apps set the volume")
+        #endif
     }
 
-    static func symbol(for volume: Int) -> String {
-        switch volume {
-        case ..<1: "speaker.slash.fill"
-        case ..<34: "speaker.wave.1.fill"
-        case ..<67: "speaker.wave.2.fill"
-        default: "speaker.wave.3.fill"
-        }
+    /// The volume a VoiceOver swipe moves to: ten points up or down, kept within 0 to 100.
+    static func stepped(_ volume: Int, up: Bool) -> Int {
+        min(100, max(0, volume + (up ? 10 : -10)))
     }
 }
 
+/// Shuffle, previous, play or pause, next, and repeat, together in one glass capsule.
 struct PlaybackControls: View {
     let isPlaying: Bool
+    /// `nil` until the player's settings are known, which disables shuffle and repeat.
+    let shuffle: Bool?
+    let repeatMode: RepeatMode?
+    let onShuffle: @MainActor () -> Void
     let onPrevious: @MainActor () -> Void
     let onPlayPause: @MainActor () -> Void
     let onNext: @MainActor () -> Void
+    let onRepeat: @MainActor () -> Void
+
+    /// A button in the capsule, in the order they're shown.
+    enum Control: CaseIterable {
+        case shuffle, previous, playPause, next, `repeat`
+
+        func symbol(isPlaying: Bool, repeatMode: RepeatMode?) -> String {
+            switch self {
+            case .shuffle: "shuffle"
+            case .previous: "backward.fill"
+            case .playPause: isPlaying ? "pause.fill" : "play.fill"
+            case .next: "forward.fill"
+            case .repeat: (repeatMode ?? .off).symbol
+            }
+        }
+
+        func label(isPlaying: Bool) -> String {
+            switch self {
+            case .shuffle: "Shuffle"
+            case .previous: "Previous"
+            case .playPause: isPlaying ? "Pause" : "Play"
+            case .next: "Next"
+            case .repeat: "Repeat"
+            }
+        }
+
+        /// Shuffle and repeat are smaller, so the transport buttons stand out.
+        var symbolSize: CGFloat {
+            switch self {
+            case .shuffle, .repeat: 17
+            case .previous, .next: 22
+            case .playPause: 32
+            }
+        }
+    }
 
     var body: some View {
-        HStack(spacing: 24) {
-            button("backward.fill", size: 22, label: "Previous", action: onPrevious)
-            button(isPlaying ? "pause.fill" : "play.fill", size: 32, label: isPlaying ? "Pause" : "Play", action: onPlayPause)
-            button("forward.fill", size: 22, label: "Next", action: onNext)
+        HStack(spacing: 6) {
+            ForEach(Control.allCases, id: \.self) { control in
+                button(control)
+            }
         }
-        .padding(.horizontal, 18)
+        .padding(.horizontal, 10)
         .padding(.vertical, 4)
         .glassEffect(.regular.interactive(), in: .capsule)
     }
 
-    private func button(
+    @ViewBuilder
+    private func button(_ control: Control) -> some View {
+        let symbol = control.symbol(isPlaying: isPlaying, repeatMode: repeatMode)
+        let label = control.label(isPlaying: isPlaying)
+        switch control {
+        case .shuffle:
+            modeButton(symbol, label: label, isOn: shuffle == true, value: shuffle == true ? "On" : "Off", known: shuffle != nil, action: onShuffle)
+        case .repeat:
+            modeButton(symbol, label: label, isOn: (repeatMode ?? .off) != .off, value: (repeatMode ?? .off).accessibilityValue, known: repeatMode != nil, action: onRepeat)
+        case .previous:
+            transportButton(symbol, size: control.symbolSize, label: label, action: onPrevious)
+        case .playPause:
+            transportButton(symbol, size: control.symbolSize, label: label, action: onPlayPause)
+        case .next:
+            transportButton(symbol, size: control.symbolSize, label: label, action: onNext)
+        }
+    }
+
+    private func transportButton(
         _ symbol: String,
         size: CGFloat,
         label: String,
@@ -317,6 +353,27 @@ struct PlaybackControls: View {
         .buttonStyle(.plain)
         .foregroundStyle(.white)
         .accessibilityLabel(label)
+    }
+
+    private func modeButton(
+        _ symbol: String,
+        label: String,
+        isOn: Bool,
+        value: String,
+        known: Bool,
+        action: @escaping @MainActor () -> Void
+    ) -> some View {
+        Button(action: action) {
+            PlayerIcon(symbol: symbol, isOn: isOn)
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.white.opacity(isOn ? 1 : 0.75))
+        .disabled(!known)
+        .accessibilityLabel(label)
+        .accessibilityValue(value)
+        #if os(macOS)
+        .help(label)
+        #endif
     }
 }
 

@@ -336,6 +336,9 @@ struct NowPlayingView: View {
                     showTranslation: $showTranslation,
                     translationModel: $translationModel
                 )
+                if let track = coordinator.track {
+                    TrackMoreMenu(track: track)
+                }
                 // Account moved to its own section; the device button took its place.
                 if auth.canControlPlayback {
                     DeviceButton(style: .glass)
