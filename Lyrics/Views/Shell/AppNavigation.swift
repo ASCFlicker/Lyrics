@@ -2,7 +2,12 @@ import SwiftUI
 
 /// The app's top-level sections: tabs on iPhone, the sidebar on iPad and Mac.
 enum AppTab: Hashable {
-    case nowPlaying, search, library
+    case nowPlaying, search, library, account
+
+    /// Search and Library, the sections that open albums, artists and playlists.
+    var isBrowseSection: Bool {
+        self == .search || self == .library
+    }
 }
 
 /// Pages a browse screen can open. Every one goes through the single switch in
@@ -21,23 +26,23 @@ enum AppRoute: Hashable {
 final class AppNavigation {
     var selection: AppTab = .nowPlaying {
         didSet {
-            if selection != .nowPlaying { lastBrowseTab = selection }
+            if selection.isBrowseSection { lastBrowseTab = selection }
         }
     }
     var searchPath: [AppRoute] = []
     var libraryPath: [AppRoute] = []
-    /// Where `open` pushes a page while Now Playing is showing.
+    /// Where `open` pushes a page while Now Playing or Account is showing.
     private(set) var lastBrowseTab: AppTab = .library
 
     /// Pushes `route` onto the section showing, or onto the last browse section when Now
-    /// Playing is showing (from its menu, say), switching to it.
+    /// Playing or Account is showing (from Now Playing's menu, say), switching to it.
     func open(_ route: AppRoute) {
-        if selection == .nowPlaying {
+        if !selection.isBrowseSection {
             selection = lastBrowseTab
         }
         switch selection {
         case .search: searchPath.append(route)
-        case .library, .nowPlaying: libraryPath.append(route)
+        case .library, .nowPlaying, .account: libraryPath.append(route)
         }
     }
 

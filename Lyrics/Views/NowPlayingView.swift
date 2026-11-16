@@ -336,31 +336,12 @@ struct NowPlayingView: View {
                     showTranslation: $showTranslation,
                     translationModel: $translationModel
                 )
-                accountMenu
+                // Account moved to its own section; the device button took its place.
+                if auth.canControlPlayback {
+                    DeviceButton(style: .glass)
+                }
             }
         }
-    }
-
-    private var accountMenu: some View {
-        Menu {
-            if let name = coordinator.accountName {
-                Text("Signed in as \(name)")
-            }
-            Button("Log out", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
-                coordinator.stop()
-                auth.logout()
-            }
-        } label: {
-            Image(systemName: "person.fill")
-                .font(.body.weight(.semibold))
-                .frame(width: 24, height: 24)
-        }
-        .buttonStyle(.glass)
-        .buttonBorderShape(.circle)
-        .controlSize(.large)
-        // The Mac otherwise adds a chevron beside the circle.
-        .menuIndicator(.hidden)
-        .accessibilityLabel("Account")
     }
 
     private func loadArtwork(from url: URL?) async {

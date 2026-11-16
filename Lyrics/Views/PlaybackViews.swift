@@ -47,8 +47,6 @@ struct PlaybackPanel: View {
                         withAnimation(.queueSlide) { showsQueue.toggle() }
                     }
                 }
-                // Slot for feature 6 (Devices); shows nothing until then.
-                DeviceButton()
             } else {
                 // Sessions from before playback control lack the scope; signing in again adds it,
                 // along with the browsing ones.

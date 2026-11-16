@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Now Playing, Search and Library: a tab bar on iPhone, and a sidebar on iPad and Mac.
+/// Now Playing, Library, Account and Search: a tab bar on iPhone, and a sidebar on iPad and Mac.
 /// Now Playing is the existing screen, unchanged; the browse sections share a mini player.
 struct AppShell: View {
     @ObservedObject var coordinator: PlaybackCoordinator
@@ -16,6 +16,11 @@ struct AppShell: View {
             Tab("Library", systemImage: "square.stack", value: AppTab.library) {
                 BrowseStack(path: $navigation.libraryPath, coordinator: coordinator, auth: auth) {
                     LibraryView()
+                }
+            }
+            Tab("Account", systemImage: "person.crop.circle", value: AppTab.account) {
+                BrowseStack(path: .constant([]), coordinator: coordinator, auth: auth) {
+                    AccountView(coordinator: coordinator, auth: auth)
                 }
             }
             Tab("Search", systemImage: "magnifyingglass", value: AppTab.search, role: .search) {
