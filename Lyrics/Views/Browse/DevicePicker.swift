@@ -231,7 +231,8 @@ enum SpotifyApp {
 }
 
 /// The device button beside the song on Now Playing and in the mini player. It opens the
-/// picker, and when another device is playing it turns green and names it ("Living Room").
+/// picker, and when another device is playing it turns green and, where there's room, names
+/// it ("Living Room"). On iPhone it stays an icon, as a name would squeeze the song's title.
 struct DeviceButton: View {
     enum Style {
         /// Bare icon, for the mini player.
@@ -245,6 +246,7 @@ struct DeviceButton: View {
     @ObservedObject private var store = DeviceStore.shared
     @ObservedObject private var player = SpotifyPlayerService.shared
     @State private var isPickerShown = false
+    @Environment(\.isLargeLayout) private var isLargeLayout
 
     /// How often the devices are listed again while the button is on screen. The store skips
     /// a refresh when another button just did one.
@@ -252,7 +254,8 @@ struct DeviceButton: View {
 
     var body: some View {
         let remote = store.remoteActiveDevice
-        styled(button(remote: remote), remote: remote)
+        let name = Self.shownName(of: remote, isLargeLayout: isLargeLayout)
+        styled(button(remote: remote, name: name), hasName: name != nil)
             .accessibilityLabel("Devices")
             .accessibilityValue(remote.map { "Playing on \($0.name)" } ?? "")
             .accessibilityHint("Chooses where Spotify plays")
@@ -273,15 +276,21 @@ struct DeviceButton: View {
             }
     }
 
-    private func button(remote: ConnectDevice?) -> some View {
+    /// The playing device's name, on iPad and in Mac windows with room for it. iPhones, narrow
+    /// iPad split views and small Mac windows get the green icon alone.
+    static func shownName(of remote: ConnectDevice?, isLargeLayout: Bool) -> String? {
+        isLargeLayout ? remote?.name : nil
+    }
+
+    private func button(remote: ConnectDevice?, name: String?) -> some View {
         Button {
             isPickerShown = true
         } label: {
             HStack(spacing: 6) {
                 Image(systemName: remote?.kind.symbolName ?? "hifispeaker.2")
                     .font(.body.weight(.semibold))
-                if let remote {
-                    Text(remote.name)
+                if let name {
+                    Text(name)
                         .font(.caption.weight(.semibold))
                         .lineLimit(1)
                         .frame(maxWidth: 120)
@@ -295,14 +304,14 @@ struct DeviceButton: View {
     }
 
     @ViewBuilder
-    private func styled(_ button: some View, remote: ConnectDevice?) -> some View {
+    private func styled(_ button: some View, hasName: Bool) -> some View {
         switch style {
         case .plain:
             button.buttonStyle(.plain)
         case .glass:
             button
                 .buttonStyle(.glass)
-                .buttonBorderShape(remote == nil ? .circle : .capsule)
+                .buttonBorderShape(hasName ? .capsule : .circle)
                 .controlSize(.large)
         }
     }

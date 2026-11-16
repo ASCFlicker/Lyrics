@@ -46,6 +46,8 @@ struct QueueView: View {
         .task(id: player.track?.id) { await load(maxAge: 3) }
         // "Go to Album" from a row switches sections; the lyrics should be back on return.
         .onChange(of: navigation?.selection) { onClose() }
+        // The same on iPhone, where it puts the player away instead.
+        .onChange(of: navigation?.isNowPlayingExpanded) { onClose() }
     }
 
     private var header: some View {

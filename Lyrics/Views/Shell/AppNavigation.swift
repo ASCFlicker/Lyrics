@@ -1,6 +1,10 @@
 import SwiftUI
+#if os(iOS)
+import UIKit
+#endif
 
-/// The app's top-level sections: tabs on iPhone, the sidebar on iPad and Mac.
+/// The app's top-level sections: tabs on iPhone, the sidebar on iPad and Mac. Now Playing is
+/// a section only on iPad and Mac; see `AppNavigation.nowPlayingIsTab`.
 enum AppTab: Hashable {
     case nowPlaying, search, library, account
 
@@ -21,22 +25,59 @@ enum AppRoute: Hashable {
 /// Which section is showing and each browse section's stack of pages. In the environment
 /// inside the app shell; read it as `@Environment(AppNavigation.self) var navigation:
 /// AppNavigation?`, which is `nil` in previews.
+///
+/// Now Playing is a section of its own on iPad and Mac (`nowPlayingIsTab`). On iPhone it has
+/// no tab: it's a player that slides up over the sections from the mini player, and back down.
 @MainActor
 @Observable
 final class AppNavigation {
-    var selection: AppTab = .nowPlaying {
+    /// iPad and Mac, where Now Playing sits in the sidebar with the other sections.
+    let nowPlayingIsTab: Bool
+
+    var selection: AppTab {
         didSet {
             if selection.isBrowseSection { lastBrowseTab = selection }
         }
     }
     var searchPath: [AppRoute] = []
     var libraryPath: [AppRoute] = []
+    /// iPhone: the player is up, covering the sections and the tab bar.
+    private(set) var isNowPlayingExpanded: Bool
     /// Where `open` pushes a page while Now Playing or Account is showing.
     private(set) var lastBrowseTab: AppTab = .library
+    /// iPhone: the app just opened with the player up and nobody has moved it yet, so
+    /// `settleLaunch` may still put it away if nothing turns out to be playing.
+    private var isSettlingLaunch: Bool
+
+    /// The app opens on Now Playing either way: the section on iPad and Mac, and on iPhone
+    /// the player, up over Library.
+    init(nowPlayingIsTab: Bool? = nil) {
+        let nowPlayingIsTab = nowPlayingIsTab ?? Self.platformHasNowPlayingTab
+        self.nowPlayingIsTab = nowPlayingIsTab
+        selection = nowPlayingIsTab ? .nowPlaying : .library
+        isNowPlayingExpanded = !nowPlayingIsTab
+        isSettlingLaunch = !nowPlayingIsTab
+    }
+
+    /// False on iPhone, whose tab bar would only repeat the mini player above it.
+    static var platformHasNowPlayingTab: Bool {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom != .phone
+        #else
+        true
+        #endif
+    }
+
+    /// Now Playing is on screen, as a section or as the player.
+    var isNowPlayingShowing: Bool {
+        nowPlayingIsTab ? selection == .nowPlaying : isNowPlayingExpanded
+    }
 
     /// Pushes `route` onto the section showing, or onto the last browse section when Now
-    /// Playing or Account is showing (from Now Playing's menu, say), switching to it.
+    /// Playing or Account is showing (from Now Playing's menu, say), switching to it. The
+    /// iPhone's player goes down, so the page can be seen.
     func open(_ route: AppRoute) {
+        hideNowPlaying()
         if !selection.isBrowseSection {
             selection = lastBrowseTab
         }
@@ -47,7 +88,44 @@ final class AppNavigation {
     }
 
     func showNowPlaying() {
-        selection = .nowPlaying
+        isSettlingLaunch = false
+        if nowPlayingIsTab {
+            selection = .nowPlaying
+        } else {
+            isNowPlayingExpanded = true
+        }
+    }
+
+    /// iPhone: slides the player back down to the mini player.
+    func hideNowPlaying() {
+        isSettlingLaunch = false
+        isNowPlayingExpanded = false
+    }
+
+    /// iPhone, once after launch: the app opens with the player up, which suits a song that's
+    /// already playing. When Spotify says nothing is, the player goes down to Library instead
+    /// of sitting on "Nothing playing". After a song shows up, or the player is moved by hand,
+    /// this does nothing.
+    func settleLaunch(hasSong: Bool, playerStatus: String?) {
+        guard isSettlingLaunch else { return }
+        if hasSong {
+            isSettlingLaunch = false
+        } else if playerStatus != nil {
+            hideNowPlaying()
+        }
+    }
+}
+
+/// The drag that pulls the iPhone's player down to the mini player.
+enum NowPlayingDismissDrag {
+    /// How far the player follows a drag: down with the finger, and not up at all.
+    static func offset(translation: CGFloat) -> CGFloat {
+        max(0, translation)
+    }
+
+    /// Letting go puts the player away after a long enough pull or a quick flick down.
+    static func dismisses(translation: CGFloat, predictedTranslation: CGFloat) -> Bool {
+        translation > 120 || (translation > 20 && predictedTranslation > 320)
     }
 }
 
