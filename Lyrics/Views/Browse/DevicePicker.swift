@@ -153,7 +153,7 @@ struct DeviceRow: View {
         .contentShape(.rect)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(device.name)
-        .accessibilityValue([device.isActive ? "Playing" : nil, detail].compactMap { $0 }.joined(separator: ", "))
+            .accessibilityValue([device.isActive ? "Playing" : nil, detail].compactMap { $0 }.joined(separator: ", "))
         .accessibilityAddTraits(device.isActive ? .isSelected : [])
     }
 
@@ -230,9 +230,18 @@ enum SpotifyApp {
     }
 }
 
-/// The device button under Now Playing's controls and in the mini player. It opens the
+/// The device button beside the song on Now Playing and in the mini player. It opens the
 /// picker, and when another device is playing it turns green and names it ("Living Room").
 struct DeviceButton: View {
+    enum Style {
+        /// Bare icon, for the mini player.
+        case plain
+        /// A glass circle (a capsule with a device name), matching Now Playing's header buttons.
+        case glass
+    }
+
+    var style: Style = .plain
+
     @ObservedObject private var store = DeviceStore.shared
     @ObservedObject private var player = SpotifyPlayerService.shared
     @State private var isPickerShown = false
@@ -243,6 +252,28 @@ struct DeviceButton: View {
 
     var body: some View {
         let remote = store.remoteActiveDevice
+        styled(button(remote: remote), remote: remote)
+            .accessibilityLabel("Devices")
+            .accessibilityValue(remote.map { "Playing on \($0.name)" } ?? "")
+            .accessibilityHint("Chooses where Spotify plays")
+            .help(remote.map { "Playing on \($0.name)" } ?? "Devices")
+            .animation(.easeInOut(duration: 0.2), value: remote?.id)
+            .sheet(isPresented: $isPickerShown) {
+                DevicePicker(store: store, onClose: { isPickerShown = false })
+                    .presentationDetents([.medium, .large])
+            }
+            // A new song is a good moment to check, as playback may have moved with it.
+            .task(id: player.track?.id) {
+                while !Task.isCancelled {
+                    if Self.canAskSpotify {
+                        await store.refresh()
+                    }
+                    try? await Task.sleep(for: Self.refreshInterval)
+                }
+            }
+    }
+
+    private func button(remote: ConnectDevice?) -> some View {
         Button {
             isPickerShown = true
         } label: {
@@ -257,27 +288,43 @@ struct DeviceButton: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            .foregroundStyle(remote == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(.green))
-            .frame(minWidth: 44, minHeight: 44)
+            .foregroundStyle(Tint(style: style, remote: remote).shapeStyle)
+            .frame(minWidth: style == .glass ? 24 : 44, minHeight: style == .glass ? 24 : 44)
             .contentShape(.rect)
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Devices")
-        .accessibilityValue(remote.map { "Playing on \($0.name)" } ?? "")
-        .accessibilityHint("Chooses where Spotify plays")
-        .help(remote.map { "Playing on \($0.name)" } ?? "Devices")
-        .animation(.easeInOut(duration: 0.2), value: remote?.id)
-        .sheet(isPresented: $isPickerShown) {
-            DevicePicker(store: store, onClose: { isPickerShown = false })
-                .presentationDetents([.medium, .large])
+    }
+
+    @ViewBuilder
+    private func styled(_ button: some View, remote: ConnectDevice?) -> some View {
+        switch style {
+        case .plain:
+            button.buttonStyle(.plain)
+        case .glass:
+            button
+                .buttonStyle(.glass)
+                .buttonBorderShape(remote == nil ? .circle : .capsule)
+                .controlSize(.large)
         }
-        // A new song is a good moment to check, as playback may have moved with it.
-        .task(id: player.track?.id) {
-            while !Task.isCancelled {
-                if Self.canAskSpotify {
-                    await store.refresh()
-                }
-                try? await Task.sleep(for: Self.refreshInterval)
+    }
+
+    /// Green while another device plays; otherwise grey in the mini player and white on Now
+    /// Playing's glass, like the buttons beside it.
+    enum Tint: Equatable {
+        case green, white, secondary
+
+        init(style: Style, remote: ConnectDevice?) {
+            if remote != nil {
+                self = .green
+            } else {
+                self = style == .glass ? .white : .secondary
+            }
+        }
+
+        var shapeStyle: AnyShapeStyle {
+            switch self {
+            case .green: AnyShapeStyle(.green)
+            case .white: AnyShapeStyle(.white)
+            case .secondary: AnyShapeStyle(.secondary)
             }
         }
     }
