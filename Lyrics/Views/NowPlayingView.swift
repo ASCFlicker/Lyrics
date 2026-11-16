@@ -31,6 +31,7 @@ struct NowPlayingView: View {
     #else
     @Environment(\.isLargeLayout) private var isLarge
     #endif
+    @Environment(AppNavigation.self) private var navigation: AppNavigation?
 
     var body: some View {
         GeometryReader { geo in
@@ -280,18 +281,64 @@ struct NowPlayingView: View {
 
     private func trackInfo(titleFont: Font, artistFont: Font, titleLines: Int) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(coordinator.track?.name ?? "Nothing playing")
-                .font(titleFont)
-                .foregroundStyle(.white)
-                .lineLimit(titleLines)
-            if let artists = coordinator.track?.artistNames {
-                Text(artists)
-                    .font(artistFont)
-                    .foregroundStyle(.white.opacity(0.65))
-                    .lineLimit(1)
+            titleLink(font: titleFont, lines: titleLines)
+            if let track = coordinator.track {
+                artistLink(for: track, font: artistFont)
             }
         }
         .animation(.easeInOut, value: coordinator.track?.id)
+    }
+
+    /// The song's name, which opens its album.
+    @ViewBuilder
+    private func titleLink(font: Font, lines: Int) -> some View {
+        let title = Text(coordinator.track?.name ?? "Nothing playing")
+            .font(font)
+            .foregroundStyle(.white)
+            .lineLimit(lines)
+        if let track = coordinator.track, let route = NowPlayingLinks.albumRoute(for: track) {
+            Button { navigation?.open(route) } label: { title }
+                .buttonStyle(.plain)
+                .accessibilityHint("Opens the album")
+                #if os(macOS)
+                .help("Go to Album")
+                #endif
+        } else {
+            title
+        }
+    }
+
+    /// The artists' names, which open the artist's page, or offer a choice when there are several.
+    @ViewBuilder
+    private func artistLink(for track: Track, font: Font) -> some View {
+        let names = Text(track.artistNames)
+            .font(font)
+            .foregroundStyle(.white.opacity(0.65))
+            .lineLimit(1)
+        let routes = NowPlayingLinks.artistRoutes(for: track)
+        if routes.count == 1 {
+            Button { navigation?.open(routes[0].route) } label: { names }
+                .buttonStyle(.plain)
+                .accessibilityHint("Opens the artist")
+                #if os(macOS)
+                .help("Go to Artist")
+                #endif
+        } else if routes.count > 1 {
+            Menu {
+                ForEach(routes, id: \.name) { artist in
+                    Button(artist.name, systemImage: "music.microphone") { navigation?.open(artist.route) }
+                }
+            } label: {
+                names
+            }
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityHint("Choose an artist to open")
+        } else {
+            names
+        }
     }
 
     @ViewBuilder
@@ -390,9 +437,6 @@ struct NowPlayingView: View {
                     showTranslation: $showTranslation,
                     translationModel: $translationModel
                 )
-                if let track = coordinator.track {
-                    TrackMoreMenu(track: track)
-                }
                 // Account moved to its own section; the device button took its place.
                 if auth.canControlPlayback {
                     DeviceButton(style: .glass)

@@ -74,7 +74,7 @@ final class AppNavigation {
     }
 
     /// Pushes `route` onto the section showing, or onto the last browse section when Now
-    /// Playing or Account is showing (from Now Playing's menu, say), switching to it. The
+    /// Playing or Account is showing (from Now Playing's title or artist, say), switching to it. The
     /// iPhone's player goes down, so the page can be seen.
     func open(_ route: AppRoute) {
         hideNowPlaying()
