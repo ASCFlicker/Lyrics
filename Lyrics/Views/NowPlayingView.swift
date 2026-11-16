@@ -18,6 +18,8 @@ struct NowPlayingView: View {
     @State private var artworkEnlarged = false
     /// In landscape, the art, title, and controls were swiped off to the left, leaving the lyrics.
     @State private var playerHidden = false
+    /// The queue slid up from the controls and shows where the lyrics were.
+    @State private var showsQueue = false
     #if os(macOS)
     /// The window is big enough for the iPad's arrangements; smaller windows get the iPhone's.
     @State private var isLarge = true
@@ -103,11 +105,44 @@ struct NowPlayingView: View {
                 .layoutValue(key: NowPlayingLayout.PieceKey.self, value: .title)
             headerButtons
                 .layoutValue(key: NowPlayingLayout.PieceKey.self, value: .buttons)
-            lyrics
+            lyricsOrQueue
                 .layoutValue(key: NowPlayingLayout.PieceKey.self, value: .lyrics)
-            PlaybackPanel(coordinator: coordinator, auth: auth)
+            PlaybackPanel(coordinator: coordinator, auth: auth, showsQueue: $showsQueue)
                 .playerPiece(hidden: hidesPlayer)
                 .layoutValue(key: NowPlayingLayout.PieceKey.self, value: .controls)
+        }
+    }
+
+    // MARK: Queue
+
+    /// The lyrics, or the queue slid up over their place. The lyrics stay underneath, hidden,
+    /// so they're still scrolled to the current line when the queue goes away.
+    private var lyricsOrQueue: some View {
+        ZStack {
+            lyrics
+                .opacity(showsQueue ? 0 : 1)
+                .allowsHitTesting(!showsQueue)
+                .accessibilityHidden(showsQueue)
+            // Clipped on its own, so the queue rises from the controls' edge without the
+            // lyrics losing anything that reaches past their frame.
+            ZStack {
+                if showsQueue {
+                    QueueView(player: .shared) {
+                        withAnimation(.queueSlide) { showsQueue = false }
+                    }
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .clipped()
+        }
+        // Nothing to queue without a song, and the controls that close it go with it.
+        .onChange(of: coordinator.track == nil) { _, gone in
+            if gone { showsQueue = false }
+        }
+        // Swiping to lyrics only is asking for the lyrics.
+        .onChange(of: playerHidden) { _, hidden in
+            if hidden { showsQueue = false }
         }
     }
 
@@ -359,6 +394,9 @@ private extension View {
 }
 
 extension Animation {
+    /// The queue sliding up over the lyrics, or back down.
+    static let queueSlide = Animation.spring(response: 0.45, dampingFraction: 0.9)
+
     /// The album art growing or shrinking, which the lyrics' scroll follows.
     static let artworkResize = Animation.spring(response: 0.55, dampingFraction: 0.88)
 }

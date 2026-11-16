@@ -5,8 +5,9 @@ import SwiftUI
 struct PlaybackPanel: View {
     @ObservedObject var coordinator: PlaybackCoordinator
     @ObservedObject var auth: SpotifyAuthService
+    /// The queue is showing in place of the lyrics.
+    @Binding var showsQueue: Bool
     @ObservedObject private var player = SpotifyPlayerService.shared
-    @State private var showsQueue = false
 
     var body: some View {
         if let track = coordinator.track {
@@ -42,7 +43,9 @@ struct PlaybackPanel: View {
                     onNext: { coordinator.skipToNext() }
                 )
                 if let track = coordinator.track {
-                    PlayerOptionsBar(player: player, track: track) { showsQueue = true }
+                    PlayerOptionsBar(player: player, track: track, showsQueue: showsQueue) {
+                        withAnimation(.queueSlide) { showsQueue.toggle() }
+                    }
                 }
                 // Slot for feature 6 (Devices); shows nothing until then.
                 DeviceButton()
@@ -53,9 +56,6 @@ struct PlaybackPanel: View {
             }
         }
         .animation(.easeInOut(duration: 0.25), value: coordinator.playbackError)
-        .sheet(isPresented: $showsQueue) {
-            QueueView(player: player)
-        }
     }
 }
 
@@ -65,16 +65,19 @@ struct PlaybackPanel: View {
 struct PlayerOptionsBar: View {
     @ObservedObject var player: SpotifyPlayerService
     let track: Track
-    let onShowQueue: () -> Void
+    /// The queue is showing in place of the lyrics, which lights up its button.
+    let showsQueue: Bool
+    let onToggleQueue: () -> Void
 
     private var liked = LikedTracks.shared
     @Environment(AppNavigation.self) private var navigation: AppNavigation?
     @Environment(\.openURL) private var openURL
 
-    init(player: SpotifyPlayerService, track: Track, onShowQueue: @escaping () -> Void) {
+    init(player: SpotifyPlayerService, track: Track, showsQueue: Bool, onToggleQueue: @escaping () -> Void) {
         self.player = player
         self.track = track
-        self.onShowQueue = onShowQueue
+        self.showsQueue = showsQueue
+        self.onToggleQueue = onToggleQueue
     }
 
     private var options: PlayerOptions? { player.options }
@@ -103,15 +106,7 @@ struct PlayerOptionsBar: View {
             Spacer(minLength: 0)
             VolumeButton(player: player)
             Spacer(minLength: 0)
-            Button(action: onShowQueue) {
-                icon("list.bullet")
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(.white.opacity(0.75))
-            .accessibilityLabel("Queue")
-            #if os(macOS)
-            .help("Queue")
-            #endif
+            toggle("list.bullet", label: "Queue", isOn: showsQueue, value: showsQueue ? "Showing" : "Hidden", action: onToggleQueue)
             Spacer(minLength: 0)
             moreMenu
         }
