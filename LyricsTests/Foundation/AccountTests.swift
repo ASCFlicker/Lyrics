@@ -78,4 +78,15 @@ struct DeviceButtonTintTests {
     @Test func defaultsToThePlainStyle() {
         #expect(DeviceButton().style == .plain)
     }
+
+    @Test func iPhoneShowsTheIconWithoutTheName() {
+        #expect(DeviceButton.shownName(of: remote, isLargeLayout: false) == nil)
+        // Still green, so playing elsewhere shows without the name.
+        #expect(DeviceButton.Tint(style: .glass, remote: remote) == .green)
+    }
+
+    @Test func iPadAndMacNameTheDevice() {
+        #expect(DeviceButton.shownName(of: remote, isLargeLayout: true) == "Living Room")
+        #expect(DeviceButton.shownName(of: nil, isLargeLayout: true) == nil)
+    }
 }

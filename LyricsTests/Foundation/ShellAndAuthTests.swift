@@ -1,12 +1,15 @@
 import Foundation
 import Testing
+#if os(iOS)
+import UIKit
+#endif
 @testable import Lyrics
 
 @MainActor
 @Suite("App navigation")
 struct AppNavigationTests {
     @Test func opensOnTheBrowseSectionShowing() {
-        let navigation = AppNavigation()
+        let navigation = AppNavigation(nowPlayingIsTab: true)
         navigation.selection = .search
         navigation.open(.album(id: "al1"))
         #expect(navigation.searchPath == [.album(id: "al1")])
@@ -14,16 +17,133 @@ struct AppNavigationTests {
     }
 
     @Test func openingFromNowPlayingGoesToTheLastBrowseSection() {
-        let navigation = AppNavigation()
+        let navigation = AppNavigation(nowPlayingIsTab: true)
+        #expect(navigation.selection == .nowPlaying)
         navigation.open(.artist(id: "ar1"))
         #expect(navigation.selection == .library)
         #expect(navigation.libraryPath == [.artist(id: "ar1")])
 
         navigation.selection = .search
         navigation.showNowPlaying()
+        #expect(navigation.selection == .nowPlaying)
+        #expect(navigation.isNowPlayingShowing)
         navigation.open(.playlist(id: "pl1"))
         #expect(navigation.selection == .search)
         #expect(navigation.searchPath == [.playlist(id: "pl1")])
+    }
+
+    @Test func sidebarNowPlayingNeverUsesThePlayer() {
+        let navigation = AppNavigation(nowPlayingIsTab: true)
+        #expect(!navigation.isNowPlayingExpanded)
+        navigation.showNowPlaying()
+        #expect(!navigation.isNowPlayingExpanded)
+        // Nothing playing leaves the section where it is.
+        navigation.settleLaunch(hasSong: false, playerStatus: "Nothing playing on Spotify")
+        #expect(navigation.selection == .nowPlaying)
+    }
+
+    #if os(iOS)
+    @Test func onlyIPhoneDropsTheNowPlayingTab() {
+        #expect(AppNavigation.platformHasNowPlayingTab == (UIDevice.current.userInterfaceIdiom != .phone))
+    }
+    #else
+    @Test func macKeepsTheNowPlayingSection() {
+        #expect(AppNavigation.platformHasNowPlayingTab)
+        #expect(AppNavigation().selection == .nowPlaying)
+    }
+    #endif
+}
+
+@MainActor
+@Suite("iPhone player")
+struct PhonePlayerNavigationTests {
+    private func phone() -> AppNavigation { AppNavigation(nowPlayingIsTab: false) }
+
+    @Test func opensWithThePlayerUpOverLibrary() {
+        let navigation = phone()
+        #expect(navigation.selection == .library)
+        #expect(navigation.isNowPlayingExpanded)
+        #expect(navigation.isNowPlayingShowing)
+    }
+
+    @Test func miniPlayerRaisesThePlayerWithoutChangingSection() {
+        let navigation = phone()
+        navigation.hideNowPlaying()
+        navigation.selection = .search
+        #expect(!navigation.isNowPlayingShowing)
+
+        navigation.showNowPlaying()
+        #expect(navigation.isNowPlayingExpanded)
+        #expect(navigation.selection == .search)
+
+        navigation.hideNowPlaying()
+        #expect(!navigation.isNowPlayingExpanded)
+        #expect(navigation.selection == .search)
+    }
+
+    @Test func openingAPageFromThePlayerPutsItAway() {
+        let navigation = phone()
+        navigation.open(.album(id: "al1"))
+        #expect(!navigation.isNowPlayingExpanded)
+        #expect(navigation.selection == .library)
+        #expect(navigation.libraryPath == [.album(id: "al1")])
+
+        navigation.selection = .search
+        navigation.showNowPlaying()
+        navigation.open(.artist(id: "ar1"))
+        #expect(!navigation.isNowPlayingExpanded)
+        #expect(navigation.searchPath == [.artist(id: "ar1")])
+
+        // From Account, which opens no pages, it lands on the last browse section.
+        navigation.selection = .account
+        navigation.showNowPlaying()
+        navigation.open(.playlist(id: "pl1"))
+        #expect(navigation.selection == .search)
+        #expect(navigation.searchPath == [.artist(id: "ar1"), .playlist(id: "pl1")])
+    }
+
+    @Test func launchWithNothingPlayingSettlesOnLibrary() {
+        let navigation = phone()
+        // Still waiting to hear from Spotify.
+        navigation.settleLaunch(hasSong: false, playerStatus: nil)
+        #expect(navigation.isNowPlayingExpanded)
+
+        navigation.settleLaunch(hasSong: false, playerStatus: "Nothing playing on Spotify")
+        #expect(!navigation.isNowPlayingExpanded)
+        #expect(navigation.selection == .library)
+    }
+
+    @Test func launchWithASongKeepsThePlayerUp() {
+        let navigation = phone()
+        navigation.settleLaunch(hasSong: true, playerStatus: nil)
+        #expect(navigation.isNowPlayingExpanded)
+        // The song stopping later doesn't close a player that's being looked at.
+        navigation.settleLaunch(hasSong: false, playerStatus: "Nothing playing on Spotify")
+        #expect(navigation.isNowPlayingExpanded)
+    }
+
+    @Test func settlingOnlyHappensBeforeThePlayerIsMoved() {
+        let navigation = phone()
+        navigation.hideNowPlaying()
+        navigation.showNowPlaying()
+        navigation.settleLaunch(hasSong: false, playerStatus: "Nothing playing on Spotify")
+        #expect(navigation.isNowPlayingExpanded)
+    }
+
+    @Test func playerFollowsADragDownOnly() {
+        #expect(NowPlayingDismissDrag.offset(translation: 80) == 80)
+        #expect(NowPlayingDismissDrag.offset(translation: -40) == 0)
+    }
+
+    @Test(arguments: [
+        (200.0, 200.0, true),     // a long pull
+        (40.0, 600.0, true),      // a quick flick
+        (60.0, 90.0, false),      // a short, slow pull springs back
+        (5.0, 900.0, false),      // barely moved
+        (-80.0, -400.0, false)    // upward
+    ])
+    func dragPutsThePlayerAway(translation: Double, predicted: Double, dismisses: Bool) {
+        #expect(NowPlayingDismissDrag.dismisses(translation: translation, predictedTranslation: predicted) == dismisses)
     }
 }
 

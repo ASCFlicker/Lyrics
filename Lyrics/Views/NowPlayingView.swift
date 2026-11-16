@@ -3,6 +3,8 @@ import SwiftUI
 struct NowPlayingView: View {
     @ObservedObject var coordinator: PlaybackCoordinator
     @ObservedObject var auth: SpotifyAuthService
+    /// Set on iPhone, where this is a player that slides down to the mini player.
+    var dismissal: NowPlayingDismissal? = nil
 
     @State private var artwork: PlatformImage?
     @State private var translated = TranslatedLyrics()
@@ -20,6 +22,9 @@ struct NowPlayingView: View {
     @State private var playerHidden = false
     /// The queue slid up from the controls and shows where the lyrics were.
     @State private var showsQueue = false
+    /// How far down a drag to put the player away has gone; `nil` between drags. Gesture
+    /// state, so it also clears when the system takes the touch away mid-drag.
+    @GestureState private var pullDown: CGFloat?
     #if os(macOS)
     /// The window is big enough for the iPad's arrangements; smaller windows get the iPhone's.
     @State private var isLarge = true
@@ -41,6 +46,19 @@ struct NowPlayingView: View {
                     // Portrait always shows the player, so it comes back on rotation too.
                     if !isLandscape { playerHidden = false }
                 }
+        }
+        .overlay(alignment: .top) {
+            if let dismissal {
+                dismissHandle(dismissal)
+            }
+        }
+        .onChange(of: pullDown) { _, pull in
+            if let pull {
+                dismissal?.dragChanged(pull)
+            } else {
+                // Let go, or interrupted: back up, unless letting go just put it away.
+                withAnimation(.playerSlide) { dismissal?.dragChanged(0) }
+            }
         }
         #if os(macOS)
         .onGeometryChange(for: Bool.self) { $0.size.width >= 720 && $0.size.height >= 540 } action: { isLarge = $0 }
@@ -96,11 +114,13 @@ struct NowPlayingView: View {
             }
             artworkButton(cornerRadius: isLandscape || artworkEnlarged ? 16 : (isLarge ? 12 : 10), canHidePlayer: isLandscape)
                 .highPriorityGesture(hidePlayerSwipe, including: isLandscape ? .all : .subviews)
+                .highPriorityGesture(dismissDrag, including: pullsDown(isLandscape: isLandscape) ? .all : .subviews)
                 .playerPiece(hidden: hidesPlayer)
                 .layoutValue(key: NowPlayingLayout.PieceKey.self, value: .artwork)
             trackInfo(titleFont: style.title, artistFont: style.artist, titleLines: style.lines)
                 .contentShape(.rect)
                 .gesture(hidePlayerSwipe, including: isLandscape ? .all : .subviews)
+                .gesture(dismissDrag, including: pullsDown(isLandscape: isLandscape) ? .all : .subviews)
                 .playerPiece(hidden: hidesPlayer)
                 .layoutValue(key: NowPlayingLayout.PieceKey.self, value: .title)
             headerButtons
@@ -144,6 +164,40 @@ struct NowPlayingView: View {
         .onChange(of: playerHidden) { _, hidden in
             if hidden { showsQueue = false }
         }
+    }
+
+    // MARK: Putting the player away
+
+    /// A small handle at the top, like a sheet's: tap it or pull it down to go back to the
+    /// mini player. The status bar above it takes the pull too.
+    private func dismissHandle(_ dismissal: NowPlayingDismissal) -> some View {
+        Capsule()
+            .fill(.white.opacity(0.35))
+            .frame(width: 36, height: 5)
+            .padding(.top, 1)
+            .frame(width: 120, height: 22, alignment: .top)
+            .background { Color.clear.contentShape(.rect).ignoresSafeArea(edges: .top) }
+            .onTapGesture { dismissal.dismiss() }
+            .gesture(dismissDrag)
+            .accessibilityElement()
+            .accessibilityLabel("Close Now Playing")
+            .accessibilityHint("Goes back to the mini player")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { dismissal.dismiss() }
+    }
+
+    /// Pulls the player down with the finger. Measured against the screen, as the player
+    /// itself moves under the drag.
+    private var dismissDrag: some Gesture {
+        DragGesture(minimumDistance: 12, coordinateSpace: .global)
+            .updating($pullDown) { value, pull, _ in pull = value.translation.height }
+            .onEnded { dismissal?.dragEnded($0.translation.height, $0.predictedEndTranslation.height) }
+    }
+
+    /// In portrait the art and title take the pull as well. In landscape they sit beside the
+    /// lyrics and a sideways swipe hides them, so only the handle does.
+    private func pullsDown(isLandscape: Bool) -> Bool {
+        dismissal != nil && !isLandscape
     }
 
     // MARK: Lyrics only
