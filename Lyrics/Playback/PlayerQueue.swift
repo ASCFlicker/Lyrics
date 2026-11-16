@@ -35,7 +35,13 @@ final class PlayerQueue {
         if let inFlight {
             return try await inFlight.value
         }
-        let task = Task { [api] in try await api.queue() }
+        #if DEBUG
+        // The demo has no Spotify to ask, so it shows a made-up queue.
+        let demo = DemoSong.isActive
+        #else
+        let demo = false
+        #endif
+        let task = Task { [api] in demo ? Self.demoQueue : try await api.queue() }
         inFlight = task
         isLoading = true
         defer {
@@ -48,6 +54,22 @@ final class PlayerQueue {
         fetchedAt = now()
         hasLoaded = true
         return tracks
+    }
+
+    /// What `-DemoSong` shows as coming up next.
+    nonisolated static let demoQueue: [Track] = [
+        ("Harbor Lights", "Lyrics Demo", 214_000),
+        ("Paper Planes at Dawn", "The Example Band", 187_000),
+        ("Slow Rain", "Lyrics Demo", 245_000),
+        ("Neon Avenue", "Placeholder & Friends", 198_000)
+    ].enumerated().map { index, song in
+        Track(
+            id: "DemoQueue\(index)",
+            name: song.0,
+            durationMs: song.2,
+            artists: [Artist(name: song.1)],
+            album: Album(name: "Demo", images: [])
+        )
     }
 
     /// The next fetch goes to Spotify, after playback changed here.

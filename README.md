@@ -65,7 +65,7 @@ Type in **Search** and results come in about 300 ms after you stop typing, a sec
 Under Now Playing's transport controls is a row with a heart (save to or remove from Liked Songs), shuffle, repeat (off, all, one song), volume, the queue, and a **More** menu (Add to Playlist, Go to Album, Go to Artist, Open in Spotify).
 
 - The player polls `GET /me/player` instead of `currently-playing`. It answers the same once a second, plus shuffle, repeat, the device and the context, so the new controls cost no extra requests.
-- **Queue** opens a sheet with the song playing and `GET /me/player/queue`. The sheet and the coordinator's "get the next song's lyrics ready" share one fetch (`PlayerQueue`). Spotify has no "jump to queue item" call, so tapping a queued song plays it in the album or playlist that's playing, starting at that song, and on its own when it isn't from there (songs queued by hand, artist contexts, local files).
+- **Queue** slides up from the controls into the lyrics' place, showing the song playing and `GET /me/player/queue`; tap it again, or the chevron, to slide back to the lyrics, which are still at the current line. With `-DemoSong` it shows a made-up queue. The queue and the coordinator's "get the next song's lyrics ready" share one fetch (`PlayerQueue`). Spotify has no "jump to queue item" call, so tapping a queued song plays it in the album or playlist that's playing, starting at that song, and on its own when it isn't from there (songs queued by hand, artist contexts, local files).
 - **Volume** shows a slider only for devices that report `supports_volume`; a drag sends at most about three requests a second.
 - The heart uses `/me/library/contains` and `PUT`/`DELETE /me/library` with the song's URI.
 
