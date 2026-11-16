@@ -38,6 +38,9 @@ final class PagedLoader<Item: Decodable & Sendable>: ObservableObject {
     func reload() async {
         generation += 1
         let generation = generation
+        // A page still loading for the old list won't clear this itself, and would otherwise
+        // stop the new list from ever loading more.
+        isLoadingMore = false
         if items.isEmpty { state = .loading }
         do {
             let page = try await firstPage(api)

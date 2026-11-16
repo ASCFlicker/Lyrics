@@ -80,6 +80,9 @@ final class PlaylistPageModel: ObservableObject {
     func reload() async {
         generation += 1
         let generation = generation
+        // A page still loading for the old list won't clear this itself, and would otherwise
+        // stop the new list from ever loading more.
+        isLoadingMore = false
         if playlist == nil { state = .loading }
         do {
             let user = await service.currentUserID()
