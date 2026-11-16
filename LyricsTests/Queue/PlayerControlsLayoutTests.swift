@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 @testable import Lyrics
 
@@ -31,6 +32,13 @@ struct PlayerControlsLayoutTests {
         #expect(sizes.first == sizes.last)
         #expect(sizes[0] < sizes[1])
         #expect(sizes[2] == sizes.max())
+    }
+
+    @Test func likedHeartIsPinkAndFilled() {
+        #expect(PlayerOptionsBar.likeSymbol(isSaved: true) == "heart.fill")
+        #expect(PlayerOptionsBar.likeColor(isSaved: true) == .pink)
+        #expect(PlayerOptionsBar.likeSymbol(isSaved: false) == "heart")
+        #expect(PlayerOptionsBar.likeColor(isSaved: false) == .white)
     }
 
     @Test func volumeStepsStayInRange() {

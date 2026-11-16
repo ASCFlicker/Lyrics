@@ -97,11 +97,11 @@ struct PlayerOptionsBar: View {
         Button {
             Task { await liked.toggle(uri) }
         } label: {
-            PlayerIcon(symbol: isSaved == true ? "heart.fill" : "heart")
+            PlayerIcon(symbol: Self.likeSymbol(isSaved: isSaved == true))
                 .symbolEffect(.bounce, value: isSaved == true)
         }
         .buttonStyle(.plain)
-        .foregroundStyle(.white.opacity(isSaved == true ? 1 : 0.75))
+        .foregroundStyle(Self.likeColor(isSaved: isSaved == true))
         // Until the answer comes, or for local files, which can't be saved.
         .disabled(isSaved == nil || liked.pending.contains(uri))
         .opacity(isSaved == nil ? 0.35 : 1)
@@ -110,6 +110,10 @@ struct PlayerOptionsBar: View {
         .help(isSaved == true ? "Remove from Liked Songs" : "Save to Liked Songs")
         #endif
     }
+
+    /// A liked song gets a filled pink heart; otherwise it's a white outline.
+    static func likeSymbol(isSaved: Bool) -> String { isSaved ? "heart.fill" : "heart" }
+    static func likeColor(isSaved: Bool) -> Color { isSaved ? .pink : .white }
 
     private var queueButton: some View {
         Button(action: onToggleQueue) {
