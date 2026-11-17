@@ -1,37 +1,125 @@
+import CoreImage
 import SwiftUI
 
-/// The floating lyrics window's picture: a compact strip with the line being sung, large, and
-/// the next line dimmed under it. On iPhone it's drawn into frames for Picture in Picture; a Mac
-/// mini-window could show it as a live view.
-struct LyricsPiPCard: View {
-    let frame: LyricsPiPFrame
-
+/// The floating lyrics window's picture: a compact strip over the song's blurred album art, with
+/// the line being sung large and the next line dimmed under it. On iPhone it's drawn into frames
+/// for Picture in Picture; a Mac mini-window could show `LyricsPiPScene` as a live view.
+enum LyricsPiPCard {
     /// Frames are drawn at this size in points. Picture in Picture takes the frames' shape, so
     /// this wide 21:9 strip keeps the window short.
     static let size = CGSize(width: 630, height: 270)
+}
+
+/// One moment of the window, partway through a transition or at rest (`transition` nil).
+struct LyricsPiPScene: View {
+    let frame: LyricsPiPFrame
+    let backdrop: CGImage?
+    var transition: Transition? = nil
+
+    struct Transition {
+        let from: LyricsPiPFrame
+        let fromBackdrop: CGImage?
+        let kind: LyricsPiPTransition.Kind
+        /// Eased, from 0 to 1.
+        let progress: Double
+    }
+
+    /// How far lines move as they advance.
+    private static let travel: CGFloat = 46
 
     var body: some View {
-        content
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-            .padding(.horizontal, 32)
-            .padding(.vertical, 22)
-            .frame(width: Self.size.width, height: Self.size.height)
-            .overlay(alignment: .topTrailing) {
-                if !frame.isPlaying, !frame.title.isEmpty {
-                    Image(systemName: "pause.fill")
-                        .font(.system(size: 18, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.45))
-                        .padding(20)
-                }
+        ZStack {
+            background
+            if let transition, transition.kind != .instant {
+                let t = transition.progress
+                let moves = transition.kind == .advance
+                LyricsPiPLyrics(frame: transition.from)
+                    .opacity(1 - t)
+                    .offset(y: moves ? -Self.travel * t : 0)
+                    .blur(radius: moves ? 6 * t : 0)
+                    .scaleEffect(moves ? 1 - 0.06 * t : 1, anchor: .leading)
+                LyricsPiPLyrics(frame: frame)
+                    .opacity(t)
+                    .offset(y: moves ? Self.travel * (1 - t) : 0)
+                    .blur(radius: moves ? 4 * (1 - t) : 0)
+            } else {
+                LyricsPiPLyrics(frame: frame)
             }
-            .background {
+        }
+        .frame(width: LyricsPiPCard.size.width, height: LyricsPiPCard.size.height)
+        .clipped()
+        .environment(\.colorScheme, .dark)
+    }
+
+    @ViewBuilder
+    private var background: some View {
+        if let transition, transition.fromBackdrop !== backdrop {
+            ZStack {
+                LyricsPiPBackground(backdrop: transition.fromBackdrop)
+                LyricsPiPBackground(backdrop: backdrop)
+                    .opacity(transition.progress)
+            }
+        } else {
+            LyricsPiPBackground(backdrop: backdrop)
+        }
+    }
+}
+
+/// The song's album art, blurred and darkened enough for white lyrics, or a dusky gradient when
+/// there's no art.
+private struct LyricsPiPBackground: View {
+    let backdrop: CGImage?
+
+    var body: some View {
+        ZStack {
+            if let backdrop {
+                Image(decorative: backdrop, scale: 1)
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFill()
+                    .frame(width: LyricsPiPCard.size.width, height: LyricsPiPCard.size.height)
+            } else {
                 LinearGradient(
-                    colors: [Color(red: 0.13, green: 0.12, blue: 0.2), Color(red: 0.04, green: 0.04, blue: 0.07)],
+                    colors: [Color(red: 0.2, green: 0.12, blue: 0.34), Color(red: 0.05, green: 0.07, blue: 0.16)],
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing
                 )
             }
-            .environment(\.colorScheme, .dark)
+            // Darker toward the bottom and left, where the lyrics sit.
+            LinearGradient(
+                colors: [.black.opacity(0.5), .black.opacity(0.2)],
+                startPoint: .leading,
+                endPoint: .trailing
+            )
+            LinearGradient(
+                colors: [.black.opacity(0.05), .black.opacity(0.35)],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        }
+    }
+}
+
+/// The lines themselves, laid out for one frame.
+private struct LyricsPiPLyrics: View {
+    let frame: LyricsPiPFrame
+
+    var body: some View {
+        content
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            .padding(.horizontal, 34)
+            .padding(.vertical, 24)
+            .overlay(alignment: .topTrailing) {
+                if !frame.isPlaying, !frame.title.isEmpty {
+                    Image(systemName: "pause.fill")
+                        .font(.system(size: 17, weight: .bold))
+                        .foregroundStyle(.white.opacity(0.75))
+                        .frame(width: 38, height: 38)
+                        .background(.black.opacity(0.25), in: .circle)
+                        .padding(18)
+                }
+            }
+            .shadow(color: .black.opacity(0.35), radius: 10, y: 2)
     }
 
     @ViewBuilder
@@ -40,9 +128,10 @@ struct LyricsPiPCard: View {
         case let .lyrics(_, current, next):
             VStack(alignment: .leading, spacing: 10) {
                 if current.isEmpty {
-                    Text("♪")
-                        .font(.system(size: 44, weight: .bold))
-                        .foregroundStyle(.white.opacity(0.7))
+                    Image(systemName: "music.note")
+                        .font(.system(size: 38, weight: .bold))
+                        .foregroundStyle(.white.opacity(0.8))
+                        .frame(height: 52)
                 } else {
                     VStack(alignment: .leading, spacing: 2) {
                         ForEach(Array(current.enumerated()), id: \.offset) { _, line in
@@ -54,7 +143,7 @@ struct LyricsPiPCard: View {
                             if let romanized = line.romanized {
                                 Text(romanized)
                                     .font(.system(size: 24, weight: .medium))
-                                    .foregroundStyle(.white.opacity(0.65))
+                                    .foregroundStyle(.white.opacity(0.7))
                                     .lineLimit(1)
                                     .minimumScaleFactor(0.6)
                             }
@@ -68,9 +157,10 @@ struct LyricsPiPCard: View {
                 HStack(spacing: 16) {
                     ForEach(Array(LyricsPiPFrame.dotLevels(step: step).enumerated()), id: \.offset) { _, level in
                         Circle()
-                            .fill(.white.opacity(0.25 + 0.75 * level))
+                            .fill(.white.opacity(0.3 + 0.7 * level))
                             .frame(width: 20, height: 20)
-                            .scaleEffect(0.85 + 0.15 * level)
+                            .scaleEffect(0.8 + 0.25 * level)
+                            .shadow(color: .white.opacity(0.5 * level), radius: 8 * level)
                     }
                 }
                 .frame(height: 52)
@@ -79,7 +169,7 @@ struct LyricsPiPCard: View {
         case let .message(text):
             Text(text)
                 .font(.system(size: 30, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.7))
+                .foregroundStyle(.white.opacity(0.75))
                 .multilineTextAlignment(.center)
                 .lineLimit(2)
                 .minimumScaleFactor(0.6)
@@ -92,18 +182,40 @@ struct LyricsPiPCard: View {
         if let text {
             Text(text)
                 .font(.system(size: 28, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.4))
+                .foregroundStyle(.white.opacity(0.5))
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
         }
     }
 }
 
+/// Turns album art into the window's background: shrunk, heavily blurred and a little more
+/// saturated, like Now Playing's. Made once per song, so drawing a frame stays cheap.
+enum LyricsPiPBackdrop {
+    private static let context = CIContext(options: [.cacheIntermediates: false])
+
+    static func make(from artwork: CGImage) -> CGImage? {
+        let input = CIImage(cgImage: artwork)
+        // The blur only needs a small image, which keeps this quick.
+        let scale = 120 / max(input.extent.width, input.extent.height)
+        let small = input.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        let blurred = small
+            .clampedToExtent()
+            .applyingGaussianBlur(sigma: 9)
+            .applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: 1.5, kCIInputBrightnessKey: -0.04])
+            .cropped(to: small.extent)
+        return context.createCGImage(blurred, from: blurred.extent)
+    }
+}
+
 #Preview {
-    LyricsPiPCard(frame: LyricsPiPFrame(
-        title: "Demo Song",
-        artist: "Lyrics Demo",
-        content: .lyrics(previous: "Painted shadows on the avenue", current: [.init(text: "I left the window open wide")], next: "So the city could come inside"),
-        isPlaying: true
-    ))
+    LyricsPiPScene(
+        frame: LyricsPiPFrame(
+            title: "Demo Song",
+            artist: "Lyrics Demo",
+            content: .lyrics(previous: "Painted shadows on the avenue", current: [.init(text: "I left the window open wide")], next: "So the city could come inside"),
+            isPlaying: true
+        ),
+        backdrop: nil
+    )
 }

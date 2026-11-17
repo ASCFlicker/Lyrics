@@ -28,7 +28,6 @@ final class LyricsPiPController: NSObject, ObservableObject {
     private var possibleObservation: NSKeyValueObservation?
     /// The window's clock, which drives its progress bar.
     private var clock: CMTimebase?
-    private var schedule = LyricsPiPFrameSchedule()
     private var tickTask: Task<Void, Never>?
     /// The song the window's progress bar was last set up for.
     private var timelineTrackID: String?
@@ -53,7 +52,8 @@ final class LyricsPiPController: NSObject, ObservableObject {
         if pictureInPicture.isPictureInPictureActive {
             pictureInPicture.stopPictureInPicture()
         } else {
-            pushFrame(force: true)
+            forcesDraw = true
+            tick()
             pictureInPicture.startPictureInPicture()
         }
     }
@@ -101,26 +101,65 @@ final class LyricsPiPController: NSObject, ObservableObject {
 
     // MARK: Frames
 
+    private var animator = LyricsPiPAnimator()
+    /// The last image drawn, sent again for the heartbeat.
+    private var lastImage: CGImage?
+    /// Backgrounds made from album art, by art URL, for the last few songs.
+    private var backdrops: [URL: CGImage] = [:]
+    private var backdropOrder: [URL] = []
+    private var backdropLoads: Set<URL> = []
+    /// Set to draw on the next tick even if nothing changed (a resized window).
+    private var forcesDraw = false
+
     private func startTicking() {
         guard tickTask == nil else { return }
-        schedule.reset()
+        animator.reset()
         tickTask = Task { [weak self] in
             while !Task.isCancelled {
-                self?.tick()
-                // The coordinator moves on every 200 ms; a frame is only drawn when it changed.
-                try? await Task.sleep(for: .milliseconds(200))
+                let animating = self?.tick() ?? false
+                // 30 frames a second while lines move; otherwise the coordinator's own pace,
+                // with a frame drawn only when something changed.
+                try? await Task.sleep(for: .milliseconds(animating ? 33 : 200))
             }
         }
     }
 
-    private func tick() {
-        pushFrame(force: false)
+    /// Draws whatever is due; true while a transition plays.
+    @discardableResult
+    private func tick() -> Bool {
+        let now = Date()
+        let frame = currentFrame()
+        let backdropURL = frame.artworkURL.flatMap { backdrops[$0] != nil ? $0 : nil }
+        if let url = frame.artworkURL, backdropURL == nil {
+            loadBackdrop(url)
+        }
+        animator.reduceMotion = UIAccessibility.isReduceMotionEnabled
+        let step = animator.step(to: .init(frame: frame, backdrop: backdropURL), at: now, force: forcesDraw)
+        forcesDraw = false
+
+        switch step {
+        case .wait:
+            break
+        case .resend:
+            if let lastImage {
+                enqueue(lastImage)
+            }
+        case let .draw(shown):
+            draw(LyricsPiPScene(frame: shown.frame, backdrop: shown.backdrop.flatMap { backdrops[$0] }))
+        case let .animate(transition, from, to, progress):
+            draw(LyricsPiPScene(
+                frame: to.frame,
+                backdrop: to.backdrop.flatMap { backdrops[$0] },
+                transition: .init(from: transition.from, fromBackdrop: from.flatMap { backdrops[$0] }, kind: transition.kind, progress: progress)
+            ))
+        }
         syncTimeline()
+        return animator.isAnimating
     }
 
     private func currentFrame() -> LyricsPiPFrame {
         let showRomanization = UserDefaults.standard.object(forKey: "showRomanization") as? Bool ?? true
-        return LyricsPiPFrame.make(
+        var frame = LyricsPiPFrame.make(
             track: coordinator.track,
             lines: coordinator.lines,
             current: coordinator.current,
@@ -131,14 +170,56 @@ final class LyricsPiPController: NSObject, ObservableObject {
             lyricsStatus: coordinator.lyricsStatus,
             playerStatus: coordinator.playerStatus
         )
+        #if DEBUG
+        // The demo song has no art; `-PiPDemoArtwork <image file>` lends it some.
+        if frame.artworkURL == nil, !frame.title.isEmpty, let path = UserDefaults.standard.string(forKey: "PiPDemoArtwork") {
+            frame.artworkURL = URL(fileURLWithPath: path)
+        }
+        #endif
+        return frame
     }
 
-    private func pushFrame(force: Bool) {
-        let frame = currentFrame()
-        let now = Date()
-        guard schedule.needsPush(frame, at: now, force: force) else { return }
-        guard let sample = Self.sampleBuffer(for: frame, at: clock.map(CMTimebaseGetTime) ?? .zero) else {
+    /// Loads the art and makes the window's background from it; the next tick fades it in.
+    private func loadBackdrop(_ url: URL) {
+        guard !backdropLoads.contains(url) else { return }
+        backdropLoads.insert(url)
+        Task {
+            let image: PlatformImage?
+            if url.isFileURL {
+                image = UIImage(contentsOfFile: url.path)
+            } else {
+                image = await ArtworkCache.shared.image(for: url)
+            }
+            let backdrop = await Task.detached(priority: .utility) {
+                image?.cgImage.flatMap(LyricsPiPBackdrop.make)
+            }.value
+            backdropLoads.remove(url)
+            guard let backdrop else { return }
+            backdrops[url] = backdrop
+            backdropOrder.append(url)
+            if backdropOrder.count > 4 {
+                backdrops[backdropOrder.removeFirst()] = nil
+            }
+        }
+    }
+
+    private func draw(_ scene: LyricsPiPScene) {
+        let renderer = ImageRenderer(content: scene)
+        renderer.scale = 2
+        guard let image = renderer.cgImage else {
             logger.error("Couldn't draw a lyrics frame")
+            return
+        }
+        lastImage = image
+        enqueue(image)
+        #if DEBUG
+        dump(image)
+        #endif
+    }
+
+    private func enqueue(_ image: CGImage) {
+        guard let sample = Self.sampleBuffer(for: image, at: clock.map(CMTimebaseGetTime) ?? .zero) else {
+            logger.error("Couldn't make a sample buffer")
             return
         }
         let renderer = displayLayer.sampleBufferRenderer
@@ -147,34 +228,24 @@ final class LyricsPiPController: NSObject, ObservableObject {
             renderer.flush()
         }
         renderer.enqueue(sample)
-        schedule.didPush(frame, at: now)
-        #if DEBUG
-        dumpFrame(frame)
-        #endif
     }
 
     #if DEBUG
     private var dumpedFrames = 0
 
-    /// With `-PiPFrameDump <folder>`, saves each frame as a PNG there, so the window's frames
-    /// can be looked at where Picture in Picture can't run (the simulator).
-    private func dumpFrame(_ frame: LyricsPiPFrame) {
-        guard let folder = UserDefaults.standard.string(forKey: "PiPFrameDump") else { return }
-        let renderer = ImageRenderer(content: LyricsPiPCard(frame: frame))
-        renderer.scale = 2
-        guard let data = renderer.uiImage?.pngData() else { return }
+    /// With `-PiPFrameDump <folder>`, saves each frame drawn as a PNG there, so the window can
+    /// be looked at where Picture in Picture can't run (the simulator).
+    private func dump(_ image: CGImage) {
+        guard let folder = UserDefaults.standard.string(forKey: "PiPFrameDump"),
+              let data = UIImage(cgImage: image).pngData() else { return }
         dumpedFrames += 1
-        let url = URL(fileURLWithPath: folder).appendingPathComponent(String(format: "frame-%04d.png", dumpedFrames))
-        try? data.write(to: url)
+        let name = String(format: "frame-%05d-%.3f.png", dumpedFrames, Date().timeIntervalSinceReferenceDate)
+        try? data.write(to: URL(fileURLWithPath: folder).appendingPathComponent(name))
     }
     #endif
 
-    /// Draws `frame` into a sample buffer that shows as soon as it's enqueued.
-    private static func sampleBuffer(for frame: LyricsPiPFrame, at time: CMTime) -> CMSampleBuffer? {
-        let renderer = ImageRenderer(content: LyricsPiPCard(frame: frame))
-        renderer.scale = 2
-        guard let image = renderer.cgImage else { return nil }
-
+    /// Wraps `image` in a sample buffer that shows as soon as it's enqueued.
+    private static func sampleBuffer(for image: CGImage, at time: CMTime) -> CMSampleBuffer? {
         let attributes: [CFString: Any] = [
             kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary,
             kCVPixelBufferCGImageCompatibilityKey: true,
@@ -362,7 +433,10 @@ extension LyricsPiPController: AVPictureInPictureSampleBufferPlaybackDelegate {
     }
 
     nonisolated func pictureInPictureController(_ controller: AVPictureInPictureController, didTransitionToRenderSize newRenderSize: CMVideoDimensions) {
-        MainActor.assumeIsolated { pushFrame(force: true) }
+        MainActor.assumeIsolated {
+            forcesDraw = true
+            tick()
+        }
     }
 
     /// The window's skip buttons go to the next or previous song rather than 15 seconds on or back.

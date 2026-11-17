@@ -20,14 +20,16 @@ struct LyricsPiPFrame: Equatable {
     }
 
     /// How finely the break dots fill. Each dot brightens in `breakSteps / dotCount` steps, so a
-    /// four-second break (the shortest that shows dots) redraws three times a second at most.
-    static let breakSteps = 12
+    /// four-second break (the shortest that shows dots) redraws six times a second at most.
+    static let breakSteps = 24
     static let dotCount = 3
 
     var title: String
     var artist: String
     var content: Content
     var isPlaying: Bool
+    /// The album art the window's background is made from.
+    var artworkURL: URL? = nil
 
     /// The frame for this playback state. `current` and `instrumentalBreak` are the
     /// coordinator's: the lines being sung (empty between lines, positioned at the next one) and
@@ -48,7 +50,7 @@ struct LyricsPiPFrame: Equatable {
         }
         let artist = track.artists.map(\.name).joined(separator: ", ")
         func frame(_ content: Content) -> LyricsPiPFrame {
-            LyricsPiPFrame(title: track.name, artist: artist, content: content, isPlaying: isPlaying)
+            LyricsPiPFrame(title: track.name, artist: artist, content: content, isPlaying: isPlaying, artworkURL: track.artworkURL)
         }
 
         guard !lines.isEmpty else {
@@ -107,31 +109,82 @@ struct LyricsPiPFrame: Equatable {
     }
 }
 
-/// Decides when the floating window needs a new frame. Picture in Picture keeps showing the last
-/// frame it was given, so one is only drawn when what it shows changes, plus a slow heartbeat in
-/// case the system dropped the last one (it can after the window is resized or the app is
-/// interrupted).
-struct LyricsPiPFrameSchedule {
-    static let heartbeat: TimeInterval = 2
-
-    private(set) var lastFrame: LyricsPiPFrame?
-    private(set) var lastPushAt: Date?
-
-    /// True when `frame` should be drawn at `now`; `force` is for a resized window, which needs
-    /// a frame at its new size.
-    func needsPush(_ frame: LyricsPiPFrame, at now: Date, force: Bool = false) -> Bool {
-        guard !force, let lastFrame, let lastPushAt else { return true }
-        return frame != lastFrame || now.timeIntervalSince(lastPushAt) >= Self.heartbeat
+/// Decides what the floating window draws on each tick. Picture in Picture keeps showing the
+/// last frame it was given, so at rest a frame is only drawn when what it shows changes, plus a
+/// slow heartbeat that sends the last one again in case the system dropped it (it can after the
+/// window is resized or the app is interrupted). Changes play as short transitions, drawn on
+/// every tick until they end.
+struct LyricsPiPAnimator {
+    /// What's on screen: the frame, and the album art its background was made from (nil while
+    /// there's no background for it yet).
+    struct Shown: Equatable {
+        var frame: LyricsPiPFrame
+        var backdrop: URL?
     }
 
-    mutating func didPush(_ frame: LyricsPiPFrame, at now: Date) {
-        lastFrame = frame
-        lastPushAt = now
+    enum Step: Equatable {
+        /// Nothing to draw.
+        case wait
+        /// Send the last image again.
+        case resend
+        case draw(Shown)
+        /// A transition partway through, `progress` eased from 0 to 1.
+        case animate(LyricsPiPTransition, from: URL?, to: Shown, progress: Double)
+    }
+
+    static let heartbeat: TimeInterval = 2
+
+    var reduceMotion = false
+    private(set) var shown: Shown?
+    private(set) var transition: LyricsPiPTransition?
+    private var transitionFrom: URL?
+    private var transitionTo: Shown?
+    private var lastDrawAt: Date?
+
+    var isAnimating: Bool { transition != nil }
+
+    /// What to draw at `now` to show `target`. `force` draws even if nothing changed, for a
+    /// resized window.
+    mutating func step(to target: Shown, at now: Date, force: Bool = false) -> Step {
+        if transition == nil, let shown, target != shown {
+            // Only the background changed when the frame didn't: the art finished loading.
+            let kind = target.frame == shown.frame
+                ? .crossfade
+                : LyricsPiPTransition.kind(from: shown.frame, to: target.frame, reduceMotion: reduceMotion)
+            if kind != .instant {
+                transition = LyricsPiPTransition(from: shown.frame, to: target.frame, kind: kind, start: now)
+                transitionFrom = shown.backdrop
+                transitionTo = target
+            }
+        }
+        if let transition, let transitionTo {
+            // A change while it plays (a quick skip, say) waits for it to end, then plays too.
+            lastDrawAt = now
+            if transition.isFinished(at: now) {
+                self.transition = nil
+                shown = transitionTo
+                return .draw(transitionTo)
+            }
+            return .animate(transition, from: transitionFrom, to: transitionTo, progress: transition.progress(at: now))
+        }
+        if force || shown != target {
+            shown = target
+            lastDrawAt = now
+            return .draw(target)
+        }
+        if let lastDrawAt, now.timeIntervalSince(lastDrawAt) >= Self.heartbeat {
+            self.lastDrawAt = now
+            return .resend
+        }
+        return .wait
     }
 
     mutating func reset() {
-        lastFrame = nil
-        lastPushAt = nil
+        shown = nil
+        transition = nil
+        transitionFrom = nil
+        transitionTo = nil
+        lastDrawAt = nil
     }
 }
 
@@ -144,5 +197,79 @@ enum LyricsPiPTimeline {
     static func needsResync(clockSeconds: Double, clockRate: Double, progressMs: Int, isPlaying: Bool) -> Bool {
         if (clockRate != 0) != isPlaying { return true }
         return abs(clockSeconds - Double(progressMs) / 1000) > tolerance
+    }
+}
+
+/// How the window moves from one frame to the next.
+struct LyricsPiPTransition: Equatable {
+    enum Kind: Equatable {
+        /// Drawn at once: the break dots filling, which already move in small steps.
+        case instant
+        /// The next line moves up into place as the sung one slides away.
+        case advance
+        /// Everything else (another song, a message, pausing) fades across.
+        case crossfade
+    }
+
+    static let advanceDuration: TimeInterval = 0.45
+    static let crossfadeDuration: TimeInterval = 0.6
+
+    let from: LyricsPiPFrame
+    let to: LyricsPiPFrame
+    let kind: Kind
+    let start: Date
+
+    var duration: TimeInterval {
+        switch kind {
+        case .instant: 0
+        case .advance: Self.advanceDuration
+        case .crossfade: Self.crossfadeDuration
+        }
+    }
+
+    /// How far along the transition is at `now`, eased, from 0 to 1.
+    func progress(at now: Date) -> Double {
+        guard duration > 0 else { return 1 }
+        let linear = min(1, max(0, now.timeIntervalSince(start) / duration))
+        return Self.ease(linear)
+    }
+
+    func isFinished(at now: Date) -> Bool {
+        now.timeIntervalSince(start) >= duration
+    }
+
+    /// Ease in and out, so movements start and settle gently.
+    static func ease(_ x: Double) -> Double {
+        x < 0.5 ? 4 * x * x * x : 1 - pow(-2 * x + 2, 3) / 2
+    }
+
+    /// How to go from `from` to `to`. With Reduce Motion, lines fade rather than move.
+    static func kind(from: LyricsPiPFrame, to: LyricsPiPFrame, reduceMotion: Bool = false) -> Kind {
+        let sameSong = from.title == to.title && from.artist == to.artist && from.artworkURL == to.artworkURL
+        guard sameSong, from.isPlaying == to.isPlaying else { return .crossfade }
+        if case let .instrumental(_, fromNext, _) = from.content,
+           case let .instrumental(_, toNext, _) = to.content,
+           fromNext == toNext {
+            return .instant
+        }
+        if !reduceMotion, let upcoming = upcomingLine(of: from), upcoming == firstSungLine(of: to) {
+            return .advance
+        }
+        return .crossfade
+    }
+
+    private static func upcomingLine(of frame: LyricsPiPFrame) -> String? {
+        switch frame.content {
+        case let .lyrics(_, _, next): next
+        case let .instrumental(_, next, _): next
+        case .message: nil
+        }
+    }
+
+    private static func firstSungLine(of frame: LyricsPiPFrame) -> String? {
+        if case let .lyrics(_, current, _) = frame.content {
+            return current.first?.text
+        }
+        return nil
     }
 }

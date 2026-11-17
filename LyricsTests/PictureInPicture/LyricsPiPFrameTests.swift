@@ -52,13 +52,13 @@ struct LyricsPiPFrameTests {
     @Test func aLongBreakCountsDownWithDots() {
         let pause = InstrumentalBreak(nextIndex: 4, start: 16, end: 30)
         #expect(frame(current: 4..<4, pause: pause, progressMs: 16_000).content == .instrumental(previous: "three", next: "four", step: 0))
-        #expect(frame(current: 4..<4, pause: pause, progressMs: 23_000).content == .instrumental(previous: "three", next: "four", step: 6))
-        #expect(frame(current: 4..<4, pause: pause, progressMs: 30_000).content == .instrumental(previous: "three", next: "four", step: 12))
+        #expect(frame(current: 4..<4, pause: pause, progressMs: 23_000).content == .instrumental(previous: "three", next: "four", step: LyricsPiPFrame.breakSteps / 2))
+        #expect(frame(current: 4..<4, pause: pause, progressMs: 30_000).content == .instrumental(previous: "three", next: "four", step: LyricsPiPFrame.breakSteps))
     }
 
     @Test func theIntroCountsDownToTheFirstLine() {
         let pause = InstrumentalBreak(nextIndex: 0, start: 0, end: 10)
-        #expect(frame(current: 0..<0, pause: pause, progressMs: 5_000).content == .instrumental(previous: nil, next: "one", step: 6))
+        #expect(frame(current: 0..<0, pause: pause, progressMs: 5_000).content == .instrumental(previous: nil, next: "one", step: LyricsPiPFrame.breakSteps / 2))
     }
 
     @Test func aShortIntroShowsTheFirstLineComing() {
@@ -84,82 +84,191 @@ struct LyricsPiPFrameTests {
     }
 
     @Test func breakStepsAreClampedAndQuantized() {
+        // A four-second break: one step every 1/6 s.
         #expect(LyricsPiPFrame.breakStep(progressMs: 0, start: 4, end: 8) == 0)
-        #expect(LyricsPiPFrame.breakStep(progressMs: 4_300, start: 4, end: 8) == 0)
-        #expect(LyricsPiPFrame.breakStep(progressMs: 4_340, start: 4, end: 8) == 1)
-        #expect(LyricsPiPFrame.breakStep(progressMs: 9_000, start: 4, end: 8) == 12)
-        #expect(LyricsPiPFrame.breakStep(progressMs: 5_000, start: 8, end: 8) == 12)
+        #expect(LyricsPiPFrame.breakStep(progressMs: 4_150, start: 4, end: 8) == 0)
+        #expect(LyricsPiPFrame.breakStep(progressMs: 4_170, start: 4, end: 8) == 1)
+        #expect(LyricsPiPFrame.breakStep(progressMs: 9_000, start: 4, end: 8) == LyricsPiPFrame.breakSteps)
+        #expect(LyricsPiPFrame.breakStep(progressMs: 5_000, start: 8, end: 8) == LyricsPiPFrame.breakSteps)
     }
 
     @Test func dotsFillOneAfterAnother() {
+        let perDot = LyricsPiPFrame.breakSteps / LyricsPiPFrame.dotCount
         #expect(LyricsPiPFrame.dotLevels(step: 0) == [0, 0, 0])
-        #expect(LyricsPiPFrame.dotLevels(step: 2) == [0.5, 0, 0])
-        #expect(LyricsPiPFrame.dotLevels(step: 6) == [1, 0.5, 0])
-        #expect(LyricsPiPFrame.dotLevels(step: 12) == [1, 1, 1])
+        #expect(LyricsPiPFrame.dotLevels(step: perDot / 2) == [0.5, 0, 0])
+        #expect(LyricsPiPFrame.dotLevels(step: perDot + perDot / 2) == [1, 0.5, 0])
+        #expect(LyricsPiPFrame.dotLevels(step: LyricsPiPFrame.breakSteps) == [1, 1, 1])
     }
 
-    @Test func aFourSecondBreakRedrawsAtMostThreeTimesASecond() {
+    @Test func aFourSecondBreakChangesAtMostSixTimesASecond() {
         let pause = InstrumentalBreak(nextIndex: 4, start: 26, end: 30)
-        // The coordinator ticks every 200 ms.
-        let frames = stride(from: 26_000, through: 30_000, by: 200).map { frame(current: 4..<4, pause: pause, progressMs: $0) }
+        // Every 50 ms, finer than the coordinator's 200 ms ticks.
+        let frames = stride(from: 26_000, through: 30_000, by: 50).map { frame(current: 4..<4, pause: pause, progressMs: $0) }
         let changes = zip(frames, frames.dropFirst()).filter { $0 != $1 }.count
         #expect(changes == LyricsPiPFrame.breakSteps)
-        #expect(Double(changes) / 4 <= 3)
+        #expect(Double(changes) / 4 <= 6)
+    }
+
+    @Test func framesCarryTheAlbumArt() {
+        let art = Track(id: "t2", name: "S", durationMs: 1, artists: [], album: Album(name: "A", images: [SpotifyImage(url: "https://i.scdn.co/a", width: 640, height: 640)]))
+        let shown = LyricsPiPFrame.make(track: art, lines: lines, current: 0..<1, instrumentalBreak: nil, progressMs: 0, isPlaying: true)
+        #expect(shown.artworkURL == URL(string: "https://i.scdn.co/a"))
+    }
+}
+
+@Suite("Floating lyrics transitions")
+struct LyricsPiPTransitionTests {
+    func lyric(_ current: String?, next: String?, title: String = "S", playing: Bool = true) -> LyricsPiPFrame {
+        LyricsPiPFrame(title: title, artist: "A", content: .lyrics(previous: nil, current: current.map { [.init(text: $0)] } ?? [], next: next), isPlaying: playing)
+    }
+
+    @Test func theNextLineMovingUpAdvances() {
+        #expect(LyricsPiPTransition.kind(from: lyric("one", next: "two"), to: lyric("two", next: "three")) == .advance)
+    }
+
+    @Test func theFirstLineAfterTheIntroOrABreakAdvances() {
+        #expect(LyricsPiPTransition.kind(from: lyric(nil, next: "one"), to: lyric("one", next: "two")) == .advance)
+        let dots = LyricsPiPFrame(title: "S", artist: "A", content: .instrumental(previous: nil, next: "one", step: 24), isPlaying: true)
+        #expect(LyricsPiPTransition.kind(from: dots, to: lyric("one", next: "two")) == .advance)
+    }
+
+    @Test func dotsFillingDrawAtOnce() {
+        let a = LyricsPiPFrame(title: "S", artist: "A", content: .instrumental(previous: nil, next: "one", step: 3), isPlaying: true)
+        let b = LyricsPiPFrame(title: "S", artist: "A", content: .instrumental(previous: nil, next: "one", step: 4), isPlaying: true)
+        #expect(LyricsPiPTransition.kind(from: a, to: b) == .instant)
+    }
+
+    @Test func otherChangesFade() {
+        // A seek elsewhere in the song.
+        #expect(LyricsPiPTransition.kind(from: lyric("one", next: "two"), to: lyric("five", next: "six")) == .crossfade)
+        // Another song whose first line happens to match.
+        #expect(LyricsPiPTransition.kind(from: lyric("one", next: "two"), to: lyric("two", next: "x", title: "T")) == .crossfade)
+        // Pausing.
+        #expect(LyricsPiPTransition.kind(from: lyric("one", next: "two"), to: lyric("one", next: "two", playing: false)) == .crossfade)
+        // Into the dots.
+        let dots = LyricsPiPFrame(title: "S", artist: "A", content: .instrumental(previous: "one", next: "two", step: 0), isPlaying: true)
+        #expect(LyricsPiPTransition.kind(from: lyric("one", next: "two"), to: dots) == .crossfade)
+    }
+
+    @Test func reduceMotionFadesInsteadOfMoving() {
+        #expect(LyricsPiPTransition.kind(from: lyric("one", next: "two"), to: lyric("two", next: "three"), reduceMotion: true) == .crossfade)
+    }
+
+    @Test func progressEasesFromZeroToOne() {
+        let start = Date(timeIntervalSinceReferenceDate: 0)
+        let move = LyricsPiPTransition(from: lyric("one", next: "two"), to: lyric("two", next: "three"), kind: .advance, start: start)
+        #expect(move.progress(at: start) == 0)
+        #expect(abs(move.progress(at: start.addingTimeInterval(move.duration / 2)) - 0.5) < 0.0001)
+        #expect(move.progress(at: start.addingTimeInterval(move.duration * 0.1)) < 0.1)
+        #expect(move.progress(at: start.addingTimeInterval(10)) == 1)
+        #expect(move.isFinished(at: start.addingTimeInterval(move.duration)))
+        #expect(!move.isFinished(at: start.addingTimeInterval(move.duration - 0.01)))
     }
 }
 
 @Suite("Floating lyrics frame timing")
-struct LyricsPiPFrameScheduleTests {
-    let a = LyricsPiPFrame(title: "S", artist: "A", content: .message("a"), isPlaying: true)
-    let b = LyricsPiPFrame(title: "S", artist: "A", content: .message("b"), isPlaying: true)
+struct LyricsPiPAnimatorTests {
+    typealias Shown = LyricsPiPAnimator.Shown
     let start = Date(timeIntervalSinceReferenceDate: 1000)
 
-    @Test func theFirstFrameIsAlwaysDrawn() {
-        #expect(LyricsPiPFrameSchedule().needsPush(a, at: start))
+    func lyric(_ current: String, next: String, art: URL? = nil) -> Shown {
+        Shown(frame: LyricsPiPFrame(title: "S", artist: "A", content: .lyrics(previous: nil, current: [.init(text: current)], next: next), isPlaying: true), backdrop: art)
+    }
+
+    @Test func theFirstFrameIsDrawnAtOnce() {
+        var animator = LyricsPiPAnimator()
+        #expect(animator.step(to: lyric("one", next: "two"), at: start) == .draw(lyric("one", next: "two")))
     }
 
     @Test func anUnchangedFrameWaitsForTheHeartbeat() {
-        var schedule = LyricsPiPFrameSchedule()
-        schedule.didPush(a, at: start)
-        #expect(!schedule.needsPush(a, at: start.addingTimeInterval(0.2)))
-        #expect(!schedule.needsPush(a, at: start.addingTimeInterval(1.9)))
-        #expect(schedule.needsPush(a, at: start.addingTimeInterval(LyricsPiPFrameSchedule.heartbeat)))
+        var animator = LyricsPiPAnimator()
+        let shown = lyric("one", next: "two")
+        _ = animator.step(to: shown, at: start)
+        #expect(animator.step(to: shown, at: start.addingTimeInterval(0.2)) == .wait)
+        #expect(animator.step(to: shown, at: start.addingTimeInterval(1.9)) == .wait)
+        #expect(animator.step(to: shown, at: start.addingTimeInterval(LyricsPiPAnimator.heartbeat)) == .resend)
+        #expect(animator.step(to: shown, at: start.addingTimeInterval(LyricsPiPAnimator.heartbeat + 0.2)) == .wait)
     }
 
-    @Test func aChangedFrameIsDrawnAtOnce() {
-        var schedule = LyricsPiPFrameSchedule()
-        schedule.didPush(a, at: start)
-        #expect(schedule.needsPush(b, at: start.addingTimeInterval(0.2)))
+    @Test func aResizeDrawsAgain() {
+        var animator = LyricsPiPAnimator()
+        let shown = lyric("one", next: "two")
+        _ = animator.step(to: shown, at: start)
+        #expect(animator.step(to: shown, at: start, force: true) == .draw(shown))
     }
 
-    @Test func aResizeForcesAFrame() {
-        var schedule = LyricsPiPFrameSchedule()
-        schedule.didPush(a, at: start)
-        #expect(schedule.needsPush(a, at: start, force: true))
-    }
+    @Test func aNewLineAnimatesUntilItSettles() {
+        var animator = LyricsPiPAnimator()
+        let one = lyric("one", next: "two")
+        let two = lyric("two", next: "three")
+        _ = animator.step(to: one, at: start)
 
-    @Test func resetDrawsAgain() {
-        var schedule = LyricsPiPFrameSchedule()
-        schedule.didPush(a, at: start)
-        schedule.reset()
-        #expect(schedule.needsPush(a, at: start))
-    }
-
-    @Test func aPlayingSongRedrawsOnlyWhenTheLineChanges() {
-        // Ticks every 200 ms through 10 s where the line changes at 2 s and 6 s.
-        var schedule = LyricsPiPFrameSchedule()
-        var pushes = 0
-        for tick in 0..<50 {
-            let now = start.addingTimeInterval(Double(tick) * 0.2)
-            let line = tick < 10 ? "one" : tick < 30 ? "two" : "three"
-            let frame = LyricsPiPFrame(title: "S", artist: "A", content: .lyrics(previous: nil, current: [.init(text: line)], next: nil), isPlaying: true)
-            if schedule.needsPush(frame, at: now) {
-                schedule.didPush(frame, at: now)
-                pushes += 1
+        var frames = 0
+        var settled: LyricsPiPAnimator.Step?
+        // Ticks every 33 ms while animating, as the window does.
+        for tick in 1...40 {
+            let step = animator.step(to: two, at: start.addingTimeInterval(Double(tick) / 30))
+            if case let .animate(transition, _, to, progress) = step {
+                #expect(transition.kind == .advance)
+                #expect(to == two)
+                #expect(progress >= 0 && progress < 1)
+                frames += 1
+            } else {
+                settled = step
+                break
             }
         }
-        // Three line changes plus a heartbeat in each 4 s stretch the line held.
-        #expect(pushes == 5)
+        #expect(settled == .draw(two))
+        #expect(!animator.isAnimating)
+        #expect(animator.shown == two)
+        // About 30 frames a second for the length of the move.
+        #expect(abs(Double(frames) - LyricsPiPTransition.advanceDuration * 30) <= 2)
+    }
+
+    @Test func artArrivingFadesTheBackgroundIn() {
+        var animator = LyricsPiPAnimator()
+        let art = URL(string: "https://i.scdn.co/a")!
+        _ = animator.step(to: lyric("one", next: "two"), at: start)
+        let step = animator.step(to: lyric("one", next: "two", art: art), at: start.addingTimeInterval(0.2))
+        guard case let .animate(transition, from, to, _) = step else {
+            Issue.record("Expected a transition, got \(step)")
+            return
+        }
+        #expect(transition.kind == .crossfade)
+        #expect(from == nil)
+        #expect(to.backdrop == art)
+    }
+
+    @Test func aChangeDuringATransitionPlaysAfterIt() {
+        var animator = LyricsPiPAnimator()
+        _ = animator.step(to: lyric("one", next: "two"), at: start)
+        _ = animator.step(to: lyric("two", next: "three"), at: start.addingTimeInterval(0.1))
+        // "three" arrives mid-move; the move to "two" carries on.
+        let mid = animator.step(to: lyric("three", next: "four"), at: start.addingTimeInterval(0.3))
+        guard case let .animate(_, _, to, _) = mid else {
+            Issue.record("Expected a transition, got \(mid)")
+            return
+        }
+        #expect(to == lyric("two", next: "three"))
+        let end = start.addingTimeInterval(0.1 + LyricsPiPTransition.advanceDuration + 0.05)
+        #expect(animator.step(to: lyric("three", next: "four"), at: end) == .draw(lyric("two", next: "three")))
+        // Then the next tick starts the move to "three".
+        let next = animator.step(to: lyric("three", next: "four"), at: end.addingTimeInterval(0.033))
+        guard case let .animate(transition, _, _, _) = next else {
+            Issue.record("Expected a transition, got \(next)")
+            return
+        }
+        #expect(transition.kind == .advance)
+    }
+
+    @Test func dotsFillingNeverAnimate() {
+        var animator = LyricsPiPAnimator()
+        func dots(_ step: Int) -> Shown {
+            Shown(frame: LyricsPiPFrame(title: "S", artist: "A", content: .instrumental(previous: nil, next: "one", step: step), isPlaying: true))
+        }
+        _ = animator.step(to: dots(0), at: start)
+        #expect(animator.step(to: dots(1), at: start.addingTimeInterval(0.2)) == .draw(dots(1)))
+        #expect(!animator.isAnimating)
     }
 }
 
