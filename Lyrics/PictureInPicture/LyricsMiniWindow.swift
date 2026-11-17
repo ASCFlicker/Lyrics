@@ -111,10 +111,10 @@ final class LyricsMiniWindowController: NSObject, ObservableObject {
         panel.isExcludedFromWindowsMenu = true
         panel.animationBehavior = .utilityWindow
         panel.backgroundColor = .black
-        // The content fills the whole frame, so the frame keeps the strip's shape.
-        panel.aspectRatio = LyricsPiPCard.size
-        panel.minSize = LyricsMiniWindowLayout.size(width: LyricsMiniWindowLayout.minimumWidth)
-        panel.maxSize = LyricsMiniWindowLayout.size(width: LyricsMiniWindowLayout.maximumWidth)
+        // Resizes freely: taller shows more lines, and the smallest still fits the sung and
+        // next lines.
+        panel.minSize = LyricsMiniWindowLayout.minimumSize
+        panel.maxSize = LyricsMiniWindowLayout.maximumSize
         panel.delegate = self
 
         let hosting = NSHostingView(rootView: LyricsMiniWindowView(controller: self))
@@ -137,7 +137,7 @@ final class LyricsMiniWindowController: NSObject, ObservableObject {
         return panel
     }
 
-    /// Back to the size it first opened at, keeping its top-right corner.
+    /// Back to the strip it first opened as, keeping its top-right corner.
     func resetSize() {
         guard let panel, let screen = panel.screen ?? NSScreen.main else { return }
         let size = LyricsMiniWindowLayout.size(width: LyricsMiniWindowLayout.defaultWidth)
@@ -177,7 +177,7 @@ final class LyricsMiniWindowController: NSObject, ObservableObject {
     @discardableResult
     private func tick(force: Bool = false) -> Bool {
         animator.reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        switch animator.step(to: source.target(), at: Date(), force: force || scene == nil) {
+        switch animator.step(to: source.target(laterLines: LyricsMiniWindowLayout.laterLines), at: Date(), force: force || scene == nil) {
         case .wait, .resend:
             // A live view keeps showing what it last drew.
             break
@@ -279,7 +279,7 @@ struct LyricsMiniWindowView: View {
             let scale = LyricsMiniWindowLayout.scale(for: geo.size)
             ZStack {
                 if let scene = controller.scene {
-                    scene
+                    sized(scene, to: geo.size)
                         .scaleEffect(scale, anchor: .topLeading)
                         .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
                 } else {
@@ -306,6 +306,13 @@ struct LyricsMiniWindowView: View {
         }
         .contextMenu { menu }
         .environment(\.colorScheme, .dark)
+    }
+
+    /// The scene laid out for the window: the strip, with more lines below in a taller window.
+    private func sized(_ scene: LyricsPiPScene, to size: CGSize) -> LyricsPiPScene {
+        var scene = scene
+        scene.size = LyricsMiniWindowLayout.layoutSize(for: size)
+        return scene
     }
 
     @ViewBuilder

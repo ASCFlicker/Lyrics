@@ -13,8 +13,9 @@ final class LyricsPiPSource {
     private var backdropOrder: [URL] = []
     private var backdropLoads: Set<URL> = []
 
-    /// The frame for the song and line playing now.
-    func currentFrame() -> LyricsPiPFrame {
+    /// The frame for the song and line playing now, with up to `laterLines` lines after the
+    /// next one.
+    func currentFrame(laterLines: Int = 0) -> LyricsPiPFrame {
         let showRomanization = UserDefaults.standard.object(forKey: "showRomanization") as? Bool ?? true
         var frame = LyricsPiPFrame.make(
             track: coordinator.track,
@@ -25,7 +26,8 @@ final class LyricsPiPSource {
             isPlaying: coordinator.isPlaying,
             romanizedLines: showRomanization ? coordinator.romanizedLines : [:],
             lyricsStatus: coordinator.lyricsStatus,
-            playerStatus: coordinator.playerStatus
+            playerStatus: coordinator.playerStatus,
+            laterLines: laterLines
         )
         #if DEBUG
         // The demo song has no art; `-PiPDemoArtwork <image file>` lends it some.
@@ -38,8 +40,8 @@ final class LyricsPiPSource {
 
     /// What the animator should aim for now: the frame, with its background once it's made.
     /// Starts making the background if it isn't yet; a later call picks it up and fades it in.
-    func target() -> LyricsPiPAnimator.Shown {
-        let frame = currentFrame()
+    func target(laterLines: Int = 0) -> LyricsPiPAnimator.Shown {
+        let frame = currentFrame(laterLines: laterLines)
         let backdropURL = frame.artworkURL.flatMap { backdrops[$0] != nil ? $0 : nil }
         if let url = frame.artworkURL, backdropURL == nil {
             loadBackdrop(url)

@@ -109,6 +109,29 @@ struct LyricsPiPFrameTests {
         #expect(Double(changes) / 4 <= 6)
     }
 
+    @Test func laterLinesAreLeftOutUnlessAskedFor() {
+        #expect(frame(current: 0..<1).later.isEmpty)
+    }
+
+    @Test func aTallWindowGetsTheLinesAfterTheNext() {
+        func later(_ current: Range<Int>, pause: InstrumentalBreak? = nil, progressMs: Int = 0, count: Int = 2) -> [String] {
+            LyricsPiPFrame.make(track: track, lines: lines, current: current, instrumentalBreak: pause, progressMs: progressMs,
+                                isPlaying: true, laterLines: count).later
+        }
+        // Singing "one", next "two": then "two translated" and "three".
+        #expect(later(0..<1) == ["two translated", "three"])
+        // As many as there are, up to the count.
+        #expect(later(0..<1, count: 10) == ["two translated", "three", "four"])
+        // Singing "two" and its translation together, next "three".
+        #expect(later(1..<3) == ["four"])
+        // The intro, next "one".
+        #expect(later(0..<0) == ["two", "two translated"])
+        // A break before "four", the last line.
+        #expect(later(4..<4, pause: InstrumentalBreak(nextIndex: 4, start: 16, end: 30), progressMs: 20_000).isEmpty)
+        // The outro.
+        #expect(later(5..<5).isEmpty)
+    }
+
     @Test func framesCarryTheAlbumArt() {
         let art = Track(id: "t2", name: "S", durationMs: 1, artists: [], album: Album(name: "A", images: [SpotifyImage(url: "https://i.scdn.co/a", width: 640, height: 640)]))
         let shown = LyricsPiPFrame.make(track: art, lines: lines, current: 0..<1, instrumentalBreak: nil, progressMs: 0, isPlaying: true)
