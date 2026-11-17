@@ -49,6 +49,14 @@ final class SpotifyPlayerService: ObservableObject {
     /// The app plays no audio, so iOS suspends it soon after it leaves the screen, and Spotify's
     /// position is only known up to then.
     private var backgroundedAt: Date?
+    /// The app is off screen (iOS) or its window can't be seen (Mac).
+    private var isInBackground = false
+    /// Set while something shows the lyrics off screen (the iPhone's Picture in Picture window),
+    /// which keeps the app running: polling then carries on in the background, so the lyrics
+    /// stay in step with Spotify.
+    var keepsPollingInBackground = false {
+        didSet { updateLiveness() }
+    }
     /// Never removed, as this service lasts as long as the app.
     private var lifecycleObservers: [any NSObjectProtocol] = []
 
@@ -152,6 +160,26 @@ final class SpotifyPlayerService: ObservableObject {
     // MARK: App lifecycle
 
     private func appDidEnterBackground() {
+        isInBackground = true
+        updateLiveness()
+    }
+
+    private func appWillEnterForeground() {
+        isInBackground = false
+        updateLiveness()
+    }
+
+    /// Polls while the app is on screen, or off screen while something keeps it running.
+    private func updateLiveness() {
+        let isLive = !isInBackground || keepsPollingInBackground
+        if isLive, onScreenSince == nil {
+            becameLive()
+        } else if !isLive, onScreenSince != nil {
+            wentAway()
+        }
+    }
+
+    private func wentAway() {
         #if DEBUG
         // The demo's song plays on while the app is away, as Spotify's would.
         if DemoSong.isActive { return }
@@ -163,7 +191,7 @@ final class SpotifyPlayerService: ObservableObject {
         }
     }
 
-    private func appWillEnterForeground() {
+    private func becameLive() {
         #if DEBUG
         if DemoSong.isActive { return }
         #endif

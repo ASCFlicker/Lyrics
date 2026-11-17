@@ -1,0 +1,437 @@
+#if os(iOS)
+import AVFoundation
+import AVKit
+import OSLog
+import SwiftUI
+import UIKit
+
+private let logger = Logger(subsystem: "Lyrics", category: "PictureInPicture")
+
+/// Shows the synced lyrics in a Picture in Picture window that floats over other apps.
+///
+/// Picture in Picture only shows video, so the lyrics are drawn as frames (`LyricsPiPCard`) and
+/// fed to a sample buffer display layer, a new one only when the line changes. The window's own
+/// play and skip buttons control Spotify. While the window is up the app keeps polling Spotify
+/// and plays silent audio mixed with Spotify's, so iOS doesn't suspend it and the lyrics keep
+/// moving.
+@MainActor
+final class LyricsPiPController: NSObject, ObservableObject {
+    static let shared = LyricsPiPController()
+
+    /// The floating window is up.
+    @Published private(set) var isActive = false
+    /// The system can show the window now.
+    @Published private(set) var isPossible = false
+
+    let displayLayer = AVSampleBufferDisplayLayer()
+    private var pictureInPicture: AVPictureInPictureController?
+    private var possibleObservation: NSKeyValueObservation?
+    /// The window's clock, which drives its progress bar.
+    private var clock: CMTimebase?
+    private var schedule = LyricsPiPFrameSchedule()
+    private var tickTask: Task<Void, Never>?
+    /// The song the window's progress bar was last set up for.
+    private var timelineTrackID: String?
+    /// How many source views are on screen; the window can start from any of them.
+    private var visibleSources = 0
+    private var keepAlive: AVAudioPlayer?
+    private let coordinator = PlaybackCoordinator.shared
+
+    private override init() {
+        super.init()
+        displayLayer.videoGravity = .resizeAspect
+        var timebase: CMTimebase?
+        CMTimebaseCreateWithSourceClock(allocator: kCFAllocatorDefault, sourceClock: CMClockGetHostTimeClock(), timebaseOut: &timebase)
+        clock = timebase
+        displayLayer.controlTimebase = timebase
+    }
+
+    // MARK: Starting and stopping
+
+    func toggle() {
+        guard let pictureInPicture else { return }
+        if pictureInPicture.isPictureInPictureActive {
+            pictureInPicture.stopPictureInPicture()
+        } else {
+            pushFrame(force: true)
+            pictureInPicture.startPictureInPicture()
+        }
+    }
+
+    /// A source view came on screen: get the window ready to start, from the button or when the
+    /// app leaves the screen.
+    fileprivate func sourceAppeared() {
+        visibleSources += 1
+        setUpIfNeeded()
+        activateAudioSession()
+        startTicking()
+    }
+
+    fileprivate func sourceDisappeared() {
+        visibleSources = max(0, visibleSources - 1)
+        stopIfIdle()
+    }
+
+    private func setUpIfNeeded() {
+        guard pictureInPicture == nil else { return }
+        guard AVPictureInPictureController.isPictureInPictureSupported() else {
+            logger.info("Picture in Picture isn't supported here")
+            return
+        }
+        let source = AVPictureInPictureController.ContentSource(sampleBufferDisplayLayer: displayLayer, playbackDelegate: self)
+        let controller = AVPictureInPictureController(contentSource: source)
+        controller.delegate = self
+        // Leaving the app with the lyrics on screen floats them, as a video would.
+        controller.canStartPictureInPictureAutomaticallyFromInline = true
+        possibleObservation = controller.observe(\.isPictureInPicturePossible, options: [.initial, .new]) { [weak self] controller, _ in
+            let possible = controller.isPictureInPicturePossible
+            Task { @MainActor in self?.isPossible = possible }
+        }
+        pictureInPicture = controller
+    }
+
+    /// Stops drawing once neither the window nor a source view is showing.
+    private func stopIfIdle() {
+        guard visibleSources == 0, !isActive else { return }
+        tickTask?.cancel()
+        tickTask = nil
+        stopKeepAlive()
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
+
+    // MARK: Frames
+
+    private func startTicking() {
+        guard tickTask == nil else { return }
+        schedule.reset()
+        tickTask = Task { [weak self] in
+            while !Task.isCancelled {
+                self?.tick()
+                // The coordinator moves on every 200 ms; a frame is only drawn when it changed.
+                try? await Task.sleep(for: .milliseconds(200))
+            }
+        }
+    }
+
+    private func tick() {
+        pushFrame(force: false)
+        syncTimeline()
+    }
+
+    private func currentFrame() -> LyricsPiPFrame {
+        let showRomanization = UserDefaults.standard.object(forKey: "showRomanization") as? Bool ?? true
+        return LyricsPiPFrame.make(
+            track: coordinator.track,
+            lines: coordinator.lines,
+            current: coordinator.current,
+            instrumentalBreak: coordinator.instrumentalBreak,
+            progressMs: coordinator.clock.progressMs,
+            isPlaying: coordinator.isPlaying,
+            romanizedLines: showRomanization ? coordinator.romanizedLines : [:],
+            lyricsStatus: coordinator.lyricsStatus,
+            playerStatus: coordinator.playerStatus
+        )
+    }
+
+    private func pushFrame(force: Bool) {
+        let frame = currentFrame()
+        let now = Date()
+        guard schedule.needsPush(frame, at: now, force: force) else { return }
+        guard let sample = Self.sampleBuffer(for: frame, at: clock.map(CMTimebaseGetTime) ?? .zero) else {
+            logger.error("Couldn't draw a lyrics frame")
+            return
+        }
+        let renderer = displayLayer.sampleBufferRenderer
+        if renderer.status == .failed {
+            logger.error("Display layer failed: \(renderer.error?.localizedDescription ?? "unknown", privacy: .public)")
+            renderer.flush()
+        }
+        renderer.enqueue(sample)
+        schedule.didPush(frame, at: now)
+        #if DEBUG
+        dumpFrame(frame)
+        #endif
+    }
+
+    #if DEBUG
+    private var dumpedFrames = 0
+
+    /// With `-PiPFrameDump <folder>`, saves each frame as a PNG there, so the window's frames
+    /// can be looked at where Picture in Picture can't run (the simulator).
+    private func dumpFrame(_ frame: LyricsPiPFrame) {
+        guard let folder = UserDefaults.standard.string(forKey: "PiPFrameDump") else { return }
+        let renderer = ImageRenderer(content: LyricsPiPCard(frame: frame))
+        renderer.scale = 2
+        guard let data = renderer.uiImage?.pngData() else { return }
+        dumpedFrames += 1
+        let url = URL(fileURLWithPath: folder).appendingPathComponent(String(format: "frame-%04d.png", dumpedFrames))
+        try? data.write(to: url)
+    }
+    #endif
+
+    /// Draws `frame` into a sample buffer that shows as soon as it's enqueued.
+    private static func sampleBuffer(for frame: LyricsPiPFrame, at time: CMTime) -> CMSampleBuffer? {
+        let renderer = ImageRenderer(content: LyricsPiPCard(frame: frame))
+        renderer.scale = 2
+        guard let image = renderer.cgImage else { return nil }
+
+        let attributes: [CFString: Any] = [
+            kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary,
+            kCVPixelBufferCGImageCompatibilityKey: true,
+            kCVPixelBufferCGBitmapContextCompatibilityKey: true
+        ]
+        var pixelBuffer: CVPixelBuffer?
+        guard CVPixelBufferCreate(kCFAllocatorDefault, image.width, image.height, kCVPixelFormatType_32BGRA, attributes as CFDictionary, &pixelBuffer) == kCVReturnSuccess,
+              let pixelBuffer else { return nil }
+
+        CVPixelBufferLockBaseAddress(pixelBuffer, [])
+        let context = CGContext(
+            data: CVPixelBufferGetBaseAddress(pixelBuffer),
+            width: image.width,
+            height: image.height,
+            bitsPerComponent: 8,
+            bytesPerRow: CVPixelBufferGetBytesPerRow(pixelBuffer),
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        )
+        context?.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        CVPixelBufferUnlockBaseAddress(pixelBuffer, [])
+        guard context != nil else { return nil }
+
+        var format: CMVideoFormatDescription?
+        CMVideoFormatDescriptionCreateForImageBuffer(allocator: kCFAllocatorDefault, imageBuffer: pixelBuffer, formatDescriptionOut: &format)
+        guard let format else { return nil }
+        var timing = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: time, decodeTimeStamp: .invalid)
+        var sample: CMSampleBuffer?
+        CMSampleBufferCreateReadyWithImageBuffer(
+            allocator: kCFAllocatorDefault,
+            imageBuffer: pixelBuffer,
+            formatDescription: format,
+            sampleTiming: &timing,
+            sampleBufferOut: &sample
+        )
+        guard let sample else { return nil }
+        if let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: true),
+           CFArrayGetCount(attachments) > 0 {
+            let dictionary = unsafeBitCast(CFArrayGetValueAtIndex(attachments, 0), to: CFMutableDictionary.self)
+            CFDictionarySetValue(
+                dictionary,
+                Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque(),
+                Unmanaged.passUnretained(kCFBooleanTrue).toOpaque()
+            )
+        }
+        return sample
+    }
+
+    // MARK: Progress bar
+
+    /// Sets the window's clock to the song's position when it has drifted, and tells the window
+    /// when the song or play state changed so its progress bar and play button follow.
+    private func syncTimeline() {
+        guard let clock else { return }
+        let trackChanged = timelineTrackID != coordinator.track?.id
+        let resync = LyricsPiPTimeline.needsResync(
+            clockSeconds: CMTimebaseGetTime(clock).seconds,
+            clockRate: CMTimebaseGetRate(clock),
+            progressMs: coordinator.clock.progressMs,
+            isPlaying: coordinator.isPlaying
+        )
+        guard trackChanged || resync else { return }
+        timelineTrackID = coordinator.track?.id
+        CMTimebaseSetTime(clock, time: CMTime(value: CMTimeValue(coordinator.clock.progressMs), timescale: 1000))
+        CMTimebaseSetRate(clock, rate: coordinator.isPlaying ? 1 : 0)
+        pictureInPicture?.invalidatePlaybackState()
+    }
+
+    // MARK: Staying awake
+
+    /// Playback that mixes with Spotify's rather than interrupting it. Picture in Picture needs
+    /// an active playback session.
+    private func activateAudioSession() {
+        do {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+            try session.setActive(true)
+        } catch {
+            logger.error("Audio session failed: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    /// Plays silence on a loop, so iOS treats the app as playing audio and doesn't suspend it
+    /// while the window is up.
+    private func startKeepAlive() {
+        activateAudioSession()
+        if keepAlive == nil {
+            keepAlive = try? AVAudioPlayer(data: Self.silence)
+            keepAlive?.numberOfLoops = -1
+            keepAlive?.volume = 0
+        }
+        keepAlive?.play()
+    }
+
+    private func stopKeepAlive() {
+        keepAlive?.stop()
+    }
+
+    /// One second of silent 16-bit mono WAV.
+    private static let silence: Data = {
+        let sampleRate: UInt32 = 8000
+        let dataSize = sampleRate * 2
+        var data = Data()
+        func append<T: FixedWidthInteger>(_ value: T) {
+            withUnsafeBytes(of: value.littleEndian) { data.append(contentsOf: $0) }
+        }
+        data.append(contentsOf: Array("RIFF".utf8))
+        append(UInt32(36 + dataSize))
+        data.append(contentsOf: Array("WAVEfmt ".utf8))
+        append(UInt32(16))
+        append(UInt16(1))
+        append(UInt16(1))
+        append(sampleRate)
+        append(sampleRate * 2)
+        append(UInt16(2))
+        append(UInt16(16))
+        data.append(contentsOf: Array("data".utf8))
+        append(dataSize)
+        data.append(Data(count: Int(dataSize)))
+        return data
+    }()
+
+    private func windowStarted() {
+        isActive = true
+        // Keep the lyrics in step with Spotify while the app is off screen.
+        SpotifyPlayerService.shared.keepsPollingInBackground = true
+        startKeepAlive()
+        startTicking()
+    }
+
+    private func windowStopped() {
+        isActive = false
+        SpotifyPlayerService.shared.keepsPollingInBackground = false
+        stopKeepAlive()
+        stopIfIdle()
+    }
+}
+
+// MARK: - Picture in Picture delegates
+
+extension LyricsPiPController: AVPictureInPictureControllerDelegate {
+    nonisolated func pictureInPictureControllerWillStartPictureInPicture(_ controller: AVPictureInPictureController) {
+        MainActor.assumeIsolated { windowStarted() }
+    }
+
+    nonisolated func pictureInPictureControllerDidStopPictureInPicture(_ controller: AVPictureInPictureController) {
+        MainActor.assumeIsolated { windowStopped() }
+    }
+
+    nonisolated func pictureInPictureController(_ controller: AVPictureInPictureController, failedToStartPictureInPictureWithError error: Error) {
+        logger.error("Picture in Picture failed to start: \(error.localizedDescription, privacy: .public)")
+        MainActor.assumeIsolated { windowStopped() }
+    }
+
+    nonisolated func pictureInPictureController(
+        _ controller: AVPictureInPictureController,
+        restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void
+    ) {
+        completionHandler(true)
+    }
+}
+
+extension LyricsPiPController: AVPictureInPictureSampleBufferPlaybackDelegate {
+    nonisolated func pictureInPictureController(_ controller: AVPictureInPictureController, setPlaying playing: Bool) {
+        MainActor.assumeIsolated {
+            if playing != coordinator.isPlaying {
+                coordinator.togglePlayPause()
+            }
+            syncTimeline()
+        }
+    }
+
+    nonisolated func pictureInPictureControllerTimeRangeForPlayback(_ controller: AVPictureInPictureController) -> CMTimeRange {
+        MainActor.assumeIsolated {
+            guard let duration = coordinator.track?.durationMs, duration > 0 else {
+                // Nothing playing: a live stream's range, which hides the progress bar.
+                return CMTimeRange(start: .negativeInfinity, duration: .positiveInfinity)
+            }
+            return CMTimeRange(start: .zero, duration: CMTime(value: CMTimeValue(duration), timescale: 1000))
+        }
+    }
+
+    nonisolated func pictureInPictureControllerIsPlaybackPaused(_ controller: AVPictureInPictureController) -> Bool {
+        MainActor.assumeIsolated { !coordinator.isPlaying }
+    }
+
+    nonisolated func pictureInPictureController(_ controller: AVPictureInPictureController, didTransitionToRenderSize newRenderSize: CMVideoDimensions) {
+        MainActor.assumeIsolated { pushFrame(force: true) }
+    }
+
+    /// The window's skip buttons go to the next or previous song rather than 15 seconds on or back.
+    nonisolated func pictureInPictureController(
+        _ controller: AVPictureInPictureController,
+        skipByInterval skipInterval: CMTime,
+        completion completionHandler: @escaping () -> Void
+    ) {
+        MainActor.assumeIsolated {
+            if skipInterval.seconds > 0 {
+                coordinator.skipToNext()
+            } else {
+                coordinator.skipToPrevious()
+            }
+        }
+        completionHandler()
+    }
+
+    nonisolated func pictureInPictureControllerShouldProhibitBackgroundAudioPlayback(_ controller: AVPictureInPictureController) -> Bool {
+        false
+    }
+}
+
+// MARK: - Views
+
+/// Hosts the display layer the window starts from. It has to be in the window hierarchy for
+/// Picture in Picture to start, so it sits (tiny) behind the button.
+private struct LyricsPiPSourceView: UIViewRepresentable {
+    final class LayerView: UIView {
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            LyricsPiPController.shared.displayLayer.frame = bounds
+        }
+    }
+
+    func makeUIView(context: Context) -> LayerView {
+        let view = LayerView()
+        view.isUserInteractionEnabled = false
+        view.layer.addSublayer(LyricsPiPController.shared.displayLayer)
+        return view
+    }
+
+    func updateUIView(_ view: LayerView, context: Context) {}
+}
+
+/// Floats the lyrics over other apps, or brings them back.
+struct LyricsPiPButton: View {
+    @ObservedObject private var controller = LyricsPiPController.shared
+
+    var body: some View {
+        Button {
+            controller.toggle()
+        } label: {
+            Image(systemName: controller.isActive ? "pip.exit" : "pip.enter")
+                .font(.body.weight(.semibold))
+                .frame(width: 24, height: 24)
+        }
+        .buttonStyle(.glass)
+        .buttonBorderShape(.circle)
+        .controlSize(.large)
+        .disabled(!controller.isPossible && !controller.isActive)
+        .background {
+            LyricsPiPSourceView()
+                .frame(width: 2, height: 2)
+                .allowsHitTesting(false)
+        }
+        .onAppear { controller.sourceAppeared() }
+        .onDisappear { controller.sourceDisappeared() }
+        .accessibilityLabel(controller.isActive ? "Stop floating lyrics" : "Float lyrics over other apps")
+    }
+}
+#endif
