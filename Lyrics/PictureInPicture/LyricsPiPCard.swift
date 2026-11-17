@@ -3,7 +3,7 @@ import SwiftUI
 
 /// The floating lyrics window's picture: a compact strip over the song's blurred album art, with
 /// the line being sung large and the next line dimmed under it. On iPhone it's drawn into frames
-/// for Picture in Picture; a Mac mini-window could show `LyricsPiPScene` as a live view.
+/// for Picture in Picture; the Mac's floating window (`LyricsMiniWindow`) shows `LyricsPiPScene` live.
 enum LyricsPiPCard {
     /// Frames are drawn at this size in points. Picture in Picture takes the frames' shape, so
     /// this wide 21:9 strip keeps the window short.

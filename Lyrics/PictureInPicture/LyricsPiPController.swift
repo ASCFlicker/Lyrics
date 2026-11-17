@@ -104,10 +104,7 @@ final class LyricsPiPController: NSObject, ObservableObject {
     private var animator = LyricsPiPAnimator()
     /// The last image drawn, sent again for the heartbeat.
     private var lastImage: CGImage?
-    /// Backgrounds made from album art, by art URL, for the last few songs.
-    private var backdrops: [URL: CGImage] = [:]
-    private var backdropOrder: [URL] = []
-    private var backdropLoads: Set<URL> = []
+    private let source = LyricsPiPSource.shared
     /// Set to draw on the next tick even if nothing changed (a resized window).
     private var forcesDraw = false
 
@@ -128,13 +125,8 @@ final class LyricsPiPController: NSObject, ObservableObject {
     @discardableResult
     private func tick() -> Bool {
         let now = Date()
-        let frame = currentFrame()
-        let backdropURL = frame.artworkURL.flatMap { backdrops[$0] != nil ? $0 : nil }
-        if let url = frame.artworkURL, backdropURL == nil {
-            loadBackdrop(url)
-        }
         animator.reduceMotion = UIAccessibility.isReduceMotionEnabled
-        let step = animator.step(to: .init(frame: frame, backdrop: backdropURL), at: now, force: forcesDraw)
+        let step = animator.step(to: source.target(), at: now, force: forcesDraw)
         forcesDraw = false
 
         switch step {
@@ -145,62 +137,16 @@ final class LyricsPiPController: NSObject, ObservableObject {
                 enqueue(lastImage)
             }
         case let .draw(shown):
-            draw(LyricsPiPScene(frame: shown.frame, backdrop: shown.backdrop.flatMap { backdrops[$0] }))
+            draw(LyricsPiPScene(frame: shown.frame, backdrop: source.backdrop(for: shown.backdrop)))
         case let .animate(transition, from, to, progress):
             draw(LyricsPiPScene(
                 frame: to.frame,
-                backdrop: to.backdrop.flatMap { backdrops[$0] },
-                transition: .init(from: transition.from, fromBackdrop: from.flatMap { backdrops[$0] }, kind: transition.kind, progress: progress)
+                backdrop: source.backdrop(for: to.backdrop),
+                transition: .init(from: transition.from, fromBackdrop: source.backdrop(for: from), kind: transition.kind, progress: progress)
             ))
         }
         syncTimeline()
         return animator.isAnimating
-    }
-
-    private func currentFrame() -> LyricsPiPFrame {
-        let showRomanization = UserDefaults.standard.object(forKey: "showRomanization") as? Bool ?? true
-        var frame = LyricsPiPFrame.make(
-            track: coordinator.track,
-            lines: coordinator.lines,
-            current: coordinator.current,
-            instrumentalBreak: coordinator.instrumentalBreak,
-            progressMs: coordinator.clock.progressMs,
-            isPlaying: coordinator.isPlaying,
-            romanizedLines: showRomanization ? coordinator.romanizedLines : [:],
-            lyricsStatus: coordinator.lyricsStatus,
-            playerStatus: coordinator.playerStatus
-        )
-        #if DEBUG
-        // The demo song has no art; `-PiPDemoArtwork <image file>` lends it some.
-        if frame.artworkURL == nil, !frame.title.isEmpty, let path = UserDefaults.standard.string(forKey: "PiPDemoArtwork") {
-            frame.artworkURL = URL(fileURLWithPath: path)
-        }
-        #endif
-        return frame
-    }
-
-    /// Loads the art and makes the window's background from it; the next tick fades it in.
-    private func loadBackdrop(_ url: URL) {
-        guard !backdropLoads.contains(url) else { return }
-        backdropLoads.insert(url)
-        Task {
-            let image: PlatformImage?
-            if url.isFileURL {
-                image = UIImage(contentsOfFile: url.path)
-            } else {
-                image = await ArtworkCache.shared.image(for: url)
-            }
-            let backdrop = await Task.detached(priority: .utility) {
-                image?.cgImage.flatMap(LyricsPiPBackdrop.make)
-            }.value
-            backdropLoads.remove(url)
-            guard let backdrop else { return }
-            backdrops[url] = backdrop
-            backdropOrder.append(url)
-            if backdropOrder.count > 4 {
-                backdrops[backdropOrder.removeFirst()] = nil
-            }
-        }
     }
 
     private func draw(_ scene: LyricsPiPScene) {
