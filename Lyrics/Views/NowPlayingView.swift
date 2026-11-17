@@ -437,6 +437,10 @@ struct NowPlayingView: View {
                     showTranslation: $showTranslation,
                     translationModel: $translationModel
                 )
+                #if os(iOS)
+                // Floats the lyrics over other apps in Picture in Picture.
+                LyricsPiPButton()
+                #endif
                 // Account moved to its own section; the device button took its place.
                 if auth.canControlPlayback {
                     DeviceButton(style: .glass)
