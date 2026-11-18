@@ -20,6 +20,9 @@ struct LyricsApp: App {
             CommandMenu("Playback") {
                 PlaybackCommands(coordinator: .shared, auth: .shared)
             }
+            CommandGroup(after: .windowArrangement) {
+                LyricsMiniWindowCommand(controller: .shared)
+            }
         }
         #else
         WindowGroup {
@@ -33,21 +36,37 @@ struct LyricsApp: App {
 /// Spotify or fetch lyrics.
 private struct RootView: View {
     static let isHostingTests = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+    #if os(macOS)
+    @Environment(\.openWindow) private var openWindow
+    #endif
 
     var body: some View {
         if Self.isHostingTests {
             Color.clear
         } else {
             ContentView()
+                #if os(macOS)
+                .onAppear {
+                    // The floating lyrics' Open Lyrics button reopens this window if it was closed.
+                    LyricsMiniWindowController.shared.openMainWindow = { [openWindow] in openWindow(id: "lyrics") }
+                }
+                #endif
         }
     }
 }
 
 #if os(macOS)
 private final class AppDelegate: NSObject, NSApplicationDelegate {
-    /// Closing the window quits, since there's nothing left to show.
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        guard !RootView.isHostingTests else { return }
+        // The floating lyrics come back if they were up when the app quit.
+        MainActor.assumeIsolated { LyricsMiniWindowController.shared.restoreIfNeeded() }
+    }
+
+    /// Closing the window quits, since there's nothing left to show, unless the floating
+    /// lyrics are still up.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        true
+        MainActor.assumeIsolated { !LyricsMiniWindowController.shared.isShown }
     }
 }
 

@@ -30,6 +30,9 @@ struct LyricsPiPFrame: Equatable {
     var isPlaying: Bool
     /// The album art the window's background is made from.
     var artworkURL: URL? = nil
+    /// Lines after the next one, for a window tall enough to show them (the Mac's). Empty
+    /// unless asked for.
+    var later: [String] = []
 
     /// The frame for this playback state. `current` and `instrumentalBreak` are the
     /// coordinator's: the lines being sung (empty between lines, positioned at the next one) and
@@ -43,14 +46,19 @@ struct LyricsPiPFrame: Equatable {
         isPlaying: Bool,
         romanizedLines: [Int: String] = [:],
         lyricsStatus: String? = nil,
-        playerStatus: String? = nil
+        playerStatus: String? = nil,
+        laterLines: Int = 0
     ) -> LyricsPiPFrame {
         guard let track else {
             return LyricsPiPFrame(title: "", artist: "", content: .message(playerStatus ?? "Nothing playing"), isPlaying: false)
         }
         let artist = track.artists.map(\.name).joined(separator: ", ")
-        func frame(_ content: Content) -> LyricsPiPFrame {
-            LyricsPiPFrame(title: track.name, artist: artist, content: content, isPlaying: isPlaying, artworkURL: track.artworkURL)
+        func frame(_ content: Content, laterFrom start: Int? = nil) -> LyricsPiPFrame {
+            var later: [String] = []
+            if let start, laterLines > 0, start < lines.count {
+                later = lines[start..<min(lines.count, start + laterLines)].map(\.text)
+            }
+            return LyricsPiPFrame(title: track.name, artist: artist, content: content, isPlaying: isPlaying, artworkURL: track.artworkURL, later: later)
         }
 
         guard !lines.isEmpty else {
@@ -70,13 +78,13 @@ struct LyricsPiPFrame: Equatable {
 
         if !current.isEmpty {
             let sung = current.clamped(to: lines.indices)
-            return frame(.lyrics(previous: text(sung.lowerBound - 1), current: sung.map(line), next: text(sung.upperBound)))
+            return frame(.lyrics(previous: text(sung.lowerBound - 1), current: sung.map(line), next: text(sung.upperBound)), laterFrom: sung.upperBound + 1)
         }
 
         let next = current.lowerBound
         if let pause = instrumentalBreak, pause.nextIndex == next, lines.indices.contains(next) {
             let step = breakStep(progressMs: progressMs, start: pause.start, end: pause.end)
-            return frame(.instrumental(previous: text(next - 1), next: lines[next].text, step: step))
+            return frame(.instrumental(previous: text(next - 1), next: lines[next].text, step: step), laterFrom: next + 1)
         }
         if next >= lines.count {
             // The outro: the last line has ended.
@@ -84,13 +92,13 @@ struct LyricsPiPFrame: Equatable {
         }
         if next == 0 {
             // A short intro, too short for dots.
-            return frame(.lyrics(previous: nil, current: [], next: lines[0].text))
+            return frame(.lyrics(previous: nil, current: [], next: lines[0].text), laterFrom: 1)
         }
         // A breath between lines, too short for dots: the line just sung stays up rather than
         // the window flashing empty, along with any lines sung at the same time as it.
         let time = lines[next - 1].time
         let start = lines[..<next].lastIndex { $0.time != time }.map { $0 + 1 } ?? 0
-        return frame(.lyrics(previous: text(start - 1), current: (start..<next).map(line), next: lines[next].text))
+        return frame(.lyrics(previous: text(start - 1), current: (start..<next).map(line), next: lines[next].text), laterFrom: next + 1)
     }
 
     /// How far through the break `progressMs` is, from 0 to `breakSteps`.

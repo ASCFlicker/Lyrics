@@ -3,7 +3,7 @@ import SwiftUI
 
 /// The floating lyrics window's picture: a compact strip over the song's blurred album art, with
 /// the line being sung large and the next line dimmed under it. On iPhone it's drawn into frames
-/// for Picture in Picture; a Mac mini-window could show `LyricsPiPScene` as a live view.
+/// for Picture in Picture; the Mac's floating window (`LyricsMiniWindow`) shows `LyricsPiPScene` live.
 enum LyricsPiPCard {
     /// Frames are drawn at this size in points. Picture in Picture takes the frames' shape, so
     /// this wide 21:9 strip keeps the window short.
@@ -15,6 +15,9 @@ struct LyricsPiPScene: View {
     let frame: LyricsPiPFrame
     let backdrop: CGImage?
     var transition: Transition? = nil
+    /// The strip's size, or a taller one (the Mac's resized window), where the lines after the
+    /// next one show below it.
+    var size: CGSize = LyricsPiPCard.size
 
     struct Transition {
         let from: LyricsPiPFrame
@@ -33,20 +36,20 @@ struct LyricsPiPScene: View {
             if let transition, transition.kind != .instant {
                 let t = transition.progress
                 let moves = transition.kind == .advance
-                LyricsPiPLyrics(frame: transition.from)
+                LyricsPiPLyrics(frame: transition.from, height: size.height)
                     .opacity(1 - t)
                     .offset(y: moves ? -Self.travel * t : 0)
                     .blur(radius: moves ? 6 * t : 0)
                     .scaleEffect(moves ? 1 - 0.06 * t : 1, anchor: .leading)
-                LyricsPiPLyrics(frame: frame)
+                LyricsPiPLyrics(frame: frame, height: size.height)
                     .opacity(t)
                     .offset(y: moves ? Self.travel * (1 - t) : 0)
                     .blur(radius: moves ? 4 * (1 - t) : 0)
             } else {
-                LyricsPiPLyrics(frame: frame)
+                LyricsPiPLyrics(frame: frame, height: size.height)
             }
         }
-        .frame(width: LyricsPiPCard.size.width, height: LyricsPiPCard.size.height)
+        .frame(width: size.width, height: size.height)
         .clipped()
         .environment(\.colorScheme, .dark)
     }
@@ -55,12 +58,12 @@ struct LyricsPiPScene: View {
     private var background: some View {
         if let transition, transition.fromBackdrop !== backdrop {
             ZStack {
-                LyricsPiPBackground(backdrop: transition.fromBackdrop)
-                LyricsPiPBackground(backdrop: backdrop)
+                LyricsPiPBackground(backdrop: transition.fromBackdrop, size: size)
+                LyricsPiPBackground(backdrop: backdrop, size: size)
                     .opacity(transition.progress)
             }
         } else {
-            LyricsPiPBackground(backdrop: backdrop)
+            LyricsPiPBackground(backdrop: backdrop, size: size)
         }
     }
 }
@@ -69,6 +72,7 @@ struct LyricsPiPScene: View {
 /// there's no art.
 private struct LyricsPiPBackground: View {
     let backdrop: CGImage?
+    let size: CGSize
 
     var body: some View {
         ZStack {
@@ -77,7 +81,7 @@ private struct LyricsPiPBackground: View {
                     .resizable()
                     .interpolation(.high)
                     .scaledToFill()
-                    .frame(width: LyricsPiPCard.size.width, height: LyricsPiPCard.size.height)
+                    .frame(width: size.width, height: size.height)
             } else {
                 LinearGradient(
                     colors: [Color(red: 0.2, green: 0.12, blue: 0.34), Color(red: 0.05, green: 0.07, blue: 0.16)],
@@ -103,23 +107,46 @@ private struct LyricsPiPBackground: View {
 /// The lines themselves, laid out for one frame.
 private struct LyricsPiPLyrics: View {
     let frame: LyricsPiPFrame
+    var height: CGFloat = LyricsPiPCard.size.height
+
+    /// Whether the window is taller than the strip, with room for the lines after the next.
+    private var showsLater: Bool {
+        height > LyricsPiPCard.size.height && !frame.later.isEmpty
+    }
 
     var body: some View {
-        content
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-            .padding(.horizontal, 34)
-            .padding(.vertical, 24)
-            .overlay(alignment: .topTrailing) {
-                if !frame.isPlaying, !frame.title.isEmpty {
-                    Image(systemName: "pause.fill")
-                        .font(.system(size: 17, weight: .bold))
-                        .foregroundStyle(.white.opacity(0.75))
-                        .frame(width: 38, height: 38)
-                        .background(.black.opacity(0.25), in: .circle)
-                        .padding(18)
+        LyricsPiPColumn {
+            content
+            if showsLater {
+                ForEach(Array(frame.later.enumerated()), id: \.offset) { index, line in
+                    Text(line)
+                        .font(.system(size: 28, weight: .semibold))
+                        .foregroundStyle(.white.opacity(max(0.2, 0.42 - 0.04 * Double(index))))
+                        .lineLimit(2)
                 }
             }
-            .shadow(color: .black.opacity(0.35), radius: 10, y: 2)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .padding(.horizontal, 34)
+        .mask {
+            // Lines cut off at the bottom fade out rather than end in a hard edge.
+            if showsLater {
+                LinearGradient(stops: [.init(color: .black, location: 0), .init(color: .black, location: max(0, 1 - 48 / height)), .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom)
+            } else {
+                Color.black
+            }
+        }
+        .overlay(alignment: .topTrailing) {
+            if !frame.isPlaying, !frame.title.isEmpty {
+                Image(systemName: "pause.fill")
+                    .font(.system(size: 17, weight: .bold))
+                    .foregroundStyle(.white.opacity(0.75))
+                    .frame(width: 38, height: 38)
+                    .background(.black.opacity(0.25), in: .circle)
+                    .padding(18)
+            }
+        }
+        .shadow(color: .black.opacity(0.35), radius: 10, y: 2)
     }
 
     @ViewBuilder
@@ -185,6 +212,32 @@ private struct LyricsPiPLyrics: View {
                 .foregroundStyle(.white.opacity(0.5))
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
+        }
+    }
+}
+
+/// Puts the first view (the sung and next lines) where the strip centers it, and any later
+/// lines straight under it, so a taller window adds lines below without moving the top ones.
+private struct LyricsPiPColumn: Layout {
+    static let padding: CGFloat = 24
+    static let spacing: CGFloat = 10
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        proposal.replacingUnspecifiedDimensions()
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let first = subviews.first else { return }
+        let width = ProposedViewSize(width: bounds.width, height: nil)
+        let stripHeight = LyricsPiPCard.size.height
+        let firstHeight = min(first.sizeThatFits(width).height, stripHeight - 2 * Self.padding)
+        var y = bounds.minY + max(Self.padding, (stripHeight - firstHeight) / 2)
+        first.place(at: CGPoint(x: bounds.minX, y: y), proposal: ProposedViewSize(width: bounds.width, height: firstHeight))
+        y += firstHeight + Self.spacing
+        for line in subviews.dropFirst() {
+            let height = line.sizeThatFits(width).height
+            line.place(at: CGPoint(x: bounds.minX, y: y), proposal: ProposedViewSize(width: bounds.width, height: height))
+            y += height + Self.spacing
         }
     }
 }
