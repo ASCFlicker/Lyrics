@@ -129,6 +129,34 @@ enum NowPlayingDismissDrag {
     }
 }
 
+/// Where the iPhone player's handle sits. Under a status bar it sits just below it, and the
+/// status bar takes the pull too. In landscape there's no status bar and no top safe area, so
+/// a handle at the top would sit on the screen's edge, where a swipe down opens Notification
+/// Center instead; there it moves down, clear of the edge.
+enum NowPlayingHandlePlacement {
+    /// Below this, the top safe area has no status bar over it.
+    static let statusBarThreshold: CGFloat = 20
+    /// How far the handle sits from the screen's edge when nothing is above it.
+    static let edgeClearance: CGFloat = 14
+
+    /// The space above the handle, inside the safe area.
+    static func topPadding(safeAreaTop: CGFloat) -> CGFloat {
+        safeAreaTop < statusBarThreshold ? edgeClearance : 1
+    }
+
+    /// How tall the handle's touch area is, from the top of the safe area, so it reaches a
+    /// little below the handle wherever it sits.
+    static func touchHeight(safeAreaTop: CGFloat) -> CGFloat {
+        topPadding(safeAreaTop: safeAreaTop) + 21
+    }
+
+    /// While the player is up in landscape, the first swipe down from the top edge goes to
+    /// the app, so it can put the player away; Notification Center then needs a second swipe.
+    static func defersTopSystemGestures(isPlayerUp: Bool, isLandscape: Bool) -> Bool {
+        isPlayerUp && isLandscape
+    }
+}
+
 /// The page for each `AppRoute`.
 struct AppRouteDestination: View {
     let route: AppRoute

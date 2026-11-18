@@ -32,6 +32,8 @@ struct NowPlayingView: View {
     @Environment(\.isLargeLayout) private var isLarge
     #endif
     @Environment(AppNavigation.self) private var navigation: AppNavigation?
+    /// The top safe area, which is zero in landscape on iPhone where the status bar goes away.
+    @State private var safeAreaTop: CGFloat = 0
 
     var body: some View {
         GeometryReader { geo in
@@ -48,6 +50,7 @@ struct NowPlayingView: View {
                     if !isLandscape { playerHidden = false }
                 }
         }
+        .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { safeAreaTop = $0 }
         .overlay(alignment: .top) {
             if let dismissal {
                 dismissHandle(dismissal)
@@ -170,13 +173,14 @@ struct NowPlayingView: View {
     // MARK: Putting the player away
 
     /// A small handle at the top, like a sheet's: tap it or pull it down to go back to the
-    /// mini player. The status bar above it takes the pull too.
+    /// mini player. The status bar above it takes the pull too. Without a status bar, in
+    /// landscape, it sits a little lower, clear of the edge that opens Notification Center.
     private func dismissHandle(_ dismissal: NowPlayingDismissal) -> some View {
         Capsule()
             .fill(.white.opacity(0.35))
             .frame(width: 36, height: 5)
-            .padding(.top, 1)
-            .frame(width: 120, height: 22, alignment: .top)
+            .padding(.top, NowPlayingHandlePlacement.topPadding(safeAreaTop: safeAreaTop))
+            .frame(width: 120, height: NowPlayingHandlePlacement.touchHeight(safeAreaTop: safeAreaTop), alignment: .top)
             .background { Color.clear.contentShape(.rect).ignoresSafeArea(edges: .top) }
             .onTapGesture { dismissal.dismiss() }
             .gesture(dismissDrag)
