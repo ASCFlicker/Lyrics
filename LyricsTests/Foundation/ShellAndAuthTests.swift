@@ -145,6 +145,31 @@ struct PhonePlayerNavigationTests {
     func dragPutsThePlayerAway(translation: Double, predicted: Double, dismisses: Bool) {
         #expect(NowPlayingDismissDrag.dismisses(translation: translation, predictedTranslation: predicted) == dismisses)
     }
+
+    @Test func handleSitsJustBelowTheStatusBarInPortrait() {
+        // A Dynamic Island iPhone's portrait safe area.
+        #expect(NowPlayingHandlePlacement.topPadding(safeAreaTop: 59) == 1)
+        #expect(NowPlayingHandlePlacement.touchHeight(safeAreaTop: 59) == 22)
+    }
+
+    @Test(arguments: [0.0, 8.0])
+    func handleMovesClearOfTheTopEdgeWithoutAStatusBar(safeAreaTop: Double) {
+        let padding = NowPlayingHandlePlacement.topPadding(safeAreaTop: safeAreaTop)
+        #expect(padding == NowPlayingHandlePlacement.edgeClearance)
+        #expect(padding >= 12)
+        // The touch area still reaches below the handle.
+        #expect(NowPlayingHandlePlacement.touchHeight(safeAreaTop: safeAreaTop) > padding + 5)
+    }
+
+    @Test(arguments: [
+        (true, true, true),      // up in landscape: the app gets the first swipe from the top
+        (true, false, false),    // portrait keeps Notification Center on the first swipe
+        (false, true, false),    // down in Library, nothing to put away
+        (false, false, false)
+    ])
+    func topEdgeSwipeGoesToThePlayerOnlyInLandscape(isUp: Bool, isLandscape: Bool, defers: Bool) {
+        #expect(NowPlayingHandlePlacement.defersTopSystemGestures(isPlayerUp: isUp, isLandscape: isLandscape) == defers)
+    }
 }
 
 @Suite("Sign-in scopes")

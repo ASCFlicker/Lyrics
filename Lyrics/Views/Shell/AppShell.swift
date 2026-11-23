@@ -77,6 +77,12 @@ struct AppShell: View {
             let below = geo.size.height + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom + 40
             NowPlayingView(coordinator: coordinator, auth: auth, dismissal: dismissal)
                 .offset(y: isUp ? dragOffset : below)
+                #if os(iOS)
+                .defersSystemGestures(on: NowPlayingHandlePlacement.defersTopSystemGestures(
+                    isPlayerUp: isUp,
+                    isLandscape: geo.size.width > geo.size.height
+                ) ? .top : [])
+                #endif
                 .allowsHitTesting(isUp)
                 .accessibilityHidden(!isUp)
         }
