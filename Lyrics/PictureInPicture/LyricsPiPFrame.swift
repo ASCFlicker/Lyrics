@@ -8,6 +8,8 @@ struct LyricsPiPFrame: Equatable {
         var text: String
         /// Shown under the line when romanization is on.
         var romanized: String?
+        /// Shown under the line (and its romanization) when translation is on.
+        var translated: String?
     }
 
     enum Content: Equatable {
@@ -45,6 +47,7 @@ struct LyricsPiPFrame: Equatable {
         progressMs: Int,
         isPlaying: Bool,
         romanizedLines: [Int: String] = [:],
+        translatedLines: [Int: String] = [:],
         lyricsStatus: String? = nil,
         playerStatus: String? = nil,
         laterLines: Int = 0
@@ -70,7 +73,7 @@ struct LyricsPiPFrame: Equatable {
         }
 
         func line(_ index: Int) -> Line {
-            Line(text: lines[index].text, romanized: romanizedLines[lines[index].id])
+            Line(text: lines[index].text, romanized: romanizedLines[lines[index].id], translated: translatedLines[lines[index].id])
         }
         func text(_ index: Int) -> String? {
             lines.indices.contains(index) ? lines[index].text : nil

@@ -174,6 +174,13 @@ private struct LyricsPiPLyrics: View {
                                     .lineLimit(1)
                                     .minimumScaleFactor(0.6)
                             }
+                            if let translated = line.translated {
+                                Text(translated)
+                                    .font(.system(size: 24, weight: .medium))
+                                    .foregroundStyle(.white.opacity(0.7))
+                                    .lineLimit(current.count > 1 ? 1 : 2)
+                                    .minimumScaleFactor(0.6)
+                            }
                         }
                     }
                 }

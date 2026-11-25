@@ -25,6 +25,7 @@ final class LyricsPiPSource {
             progressMs: coordinator.clock.progressMs,
             isPlaying: coordinator.isPlaying,
             romanizedLines: showRomanization ? coordinator.romanizedLines : [:],
+            translatedLines: LyricsPiPTranslations.shared.lines(),
             lyricsStatus: coordinator.lyricsStatus,
             playerStatus: coordinator.playerStatus,
             laterLines: laterLines

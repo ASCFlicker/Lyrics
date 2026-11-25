@@ -1,0 +1,105 @@
+import Foundation
+import NaturalLanguage
+
+/// Translations for the floating lyrics (the iPhone's Picture in Picture and the Mac's window).
+///
+/// Now Playing translates as it shows the song, and shares what it has here. The floating
+/// window is often up without it, though: the iPhone app is in the background during Picture
+/// in Picture, and the Mac's main window can be closed. So for a song Now Playing isn't
+/// translating, this shows what's saved, and translates the rest with the languages already on
+/// the device, the way the next song in the queue is prepared. A language that needs
+/// downloading first waits for Now Playing, which can ask.
+@MainActor
+final class LyricsPiPTranslations {
+    static let shared = LyricsPiPTranslations()
+
+    /// How long a new song waits for Now Playing to start translating before this does.
+    static let nowPlayingGrace: Duration = .seconds(2)
+
+    private let coordinator = PlaybackCoordinator.shared
+    /// Now Playing's translations, for whichever song it last showed.
+    private var live = TranslatedLyrics()
+    /// What's saved or was translated here, for `loaded`.
+    private var saved: [Int: String] = [:]
+    private var loaded: Request?
+    private var loading: Task<Void, Never>?
+
+    private struct Request: Equatable {
+        let trackID: String
+        let lineCount: Int
+        let languageCount: Int
+        let preferred: LyricsTranslation.Model
+    }
+
+    /// Now Playing's latest translations.
+    func publish(_ translated: TranslatedLyrics) {
+        live = translated
+    }
+
+    /// Translations by line id for the song playing now; empty while translation is off.
+    func lines() -> [Int: String] {
+        let enabled = UserDefaults.standard.bool(forKey: "showTranslation")
+        guard enabled, let trackID = coordinator.track?.id, !coordinator.lines.isEmpty else {
+            return [:]
+        }
+        let preferred = UserDefaults.standard.string(forKey: "translationModel").flatMap(LyricsTranslation.Model.init) ?? .fast
+        let request = Request(trackID: trackID, lineCount: coordinator.lines.count, languageCount: coordinator.lineLanguages.count, preferred: preferred)
+        if request != loaded {
+            load(request)
+        }
+        return Self.shown(enabled: enabled, trackID: trackID, live: live, saved: loaded == request ? saved : [:])
+    }
+
+    /// What the window shows: Now Playing's translations when they're for `trackID`, over
+    /// those saved for it.
+    nonisolated static func shown(enabled: Bool, trackID: String?, live: TranslatedLyrics, saved: [Int: String]) -> [Int: String] {
+        guard enabled, let trackID else { return [:] }
+        guard live.trackID == trackID else { return saved }
+        return saved.merging(live.lines) { _, live in live }
+    }
+
+    private func load(_ request: Request) {
+        loading?.cancel()
+        loaded = request
+        saved = [:]
+        let lines = coordinator.lines
+        let languages = coordinator.lineLanguages
+        loading = Task { [weak self] in
+            guard let model = await LyricsTranslation.model(for: Set(languages.values), preferred: request.preferred) else { return }
+            let first = await LyricsTranslation.saved(lines: lines, trackID: request.trackID, languages: languages, model: model)
+            guard !Task.isCancelled, let self, self.loaded == request else { return }
+            self.saved = first
+            let wanted = LyricsTranslation.groups(in: lines, languages: languages).flatMap(\.lines).count
+            guard first.count < wanted else { return }
+
+            // Give Now Playing, if it's on screen, the chance to translate this song itself.
+            try? await Task.sleep(for: Self.nowPlayingGrace)
+            guard !Task.isCancelled, self.loaded == request, self.live.trackID != request.trackID else { return }
+            await LyricsTranslation.prepare(lines: lines, trackID: request.trackID, languages: languages, preferred: request.preferred)
+            let all = await LyricsTranslation.saved(lines: lines, trackID: request.trackID, languages: languages, model: model)
+            guard !Task.isCancelled, self.loaded == request else { return }
+            self.saved = all
+        }
+    }
+}
+
+extension LyricsTranslation {
+    /// The model a song is translated with, chosen as Now Playing chooses it: `preferred` if it
+    /// can translate one of the song's `languages`, or else the first that can; `nil` when no
+    /// line needs translating or none can.
+    static func model(for languages: Set<NLLanguage>, preferred: Model) async -> Model? {
+        guard let models = await models(from: languages) else { return nil }
+        return models.contains(preferred) ? preferred : models.first
+    }
+
+    /// The translations saved for a song by `model`, by line id.
+    static func saved(lines: [LyricLine], trackID: String, languages: [Int: NLLanguage], model: Model) async -> [Int: String] {
+        let groups = groups(in: lines, languages: languages)
+        var byText: [String: String] = [:]
+        for group in groups {
+            let saved = await LyricsCache.shared.translations(for: trackID, key: cacheKey(source: group.source, model: model))
+            byText.merge(saved) { _, new in new }
+        }
+        return lyrics(for: groups, waiting: [], trackID: trackID, from: byText).lines
+    }
+}

@@ -86,6 +86,8 @@ struct NowPlayingView: View {
             currentIndex: coordinator.current.lowerBound,
             translated: $translated
         ))
+        // The floating lyrics show the same translations, rather than translating again.
+        .onChange(of: translated, initial: true) { LyricsPiPTranslations.shared.publish(translated) }
         .task(id: translated.failed) {
             guard translated.failed else {
                 withAnimation(.easeInOut(duration: 0.25)) { showsTranslationFailure = false }
