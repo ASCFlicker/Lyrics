@@ -123,6 +123,30 @@ enum LyricsTranslation {
         return TranslationSession.Configuration(source: source, target: target)
     }
 
+    /// The configuration to translate `source` with `model`, made so `translationTask` runs it.
+    ///
+    /// `translationTask` only runs when its configuration differs from the last one it ran, and
+    /// going to nil in between doesn't count. So the next song in the same language (one Chinese
+    /// song after another) got a configuration equal to the last song's and was never
+    /// translated: its lines waited forever, and only songs prepared ahead of time showed
+    /// translations. The same language as `last` reuses it, invalidated, which bumps its version.
+    static func configuration(source: Locale.Language, model: Model, after last: TranslationSession.Configuration?) -> TranslationSession.Configuration {
+        let fresh = configuration(source: source, model: model)
+        guard var last, sameSession(last, fresh) else { return fresh }
+        last.invalidate()
+        return last
+    }
+
+    /// Whether two configurations translate the same pair the same way, whatever their version.
+    static func sameSession(_ a: TranslationSession.Configuration, _ b: TranslationSession.Configuration) -> Bool {
+        var a = a
+        var b = b
+        // Bring both to the same version, so only what they translate is compared.
+        while a.version < b.version { a.invalidate() }
+        while b.version < a.version { b.invalidate() }
+        return a == b
+    }
+
     /// Where translations of `source` into the device language by `model` are saved.
     static func cacheKey(source: Locale.Language, model: Model) -> String {
         "\(source.minimalIdentifier)>\(target.minimalIdentifier)|\(model.rawValue)"
@@ -303,6 +327,9 @@ struct LyricsTranslationModifier: ViewModifier {
     @Binding var translated: TranslatedLyrics
 
     @State private var configuration: TranslationSession.Configuration?
+    /// The last configuration handed to `translationTask`, kept after `configuration` goes back
+    /// to nil, so the next one is never equal to it.
+    @State private var lastConfiguration: TranslationSession.Configuration?
     /// This song's languages to translate, in the order they're translated.
     @State private var groups: [LyricsTranslation.SourceGroup] = []
     /// This song's languages that failed earlier, which show only what's already saved.
@@ -406,12 +433,9 @@ struct LyricsTranslationModifier: ViewModifier {
             return
         }
 
-        let nextConfiguration = LyricsTranslation.configuration(source: next.source, model: model)
-        if configuration == nextConfiguration {
-            configuration?.invalidate()
-        } else {
-            configuration = nextConfiguration
-        }
+        let nextConfiguration = LyricsTranslation.configuration(source: next.source, model: model, after: lastConfiguration)
+        lastConfiguration = nextConfiguration
+        configuration = nextConfiguration
     }
 
     /// Shows the translations so far. Lines of the language being translated, and of those

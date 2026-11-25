@@ -15,9 +15,9 @@ struct LyricsPiPFrameTests {
     ]
 
     func frame(current: Range<Int>, pause: InstrumentalBreak? = nil, progressMs: Int = 0, lines: [LyricLine]? = nil,
-               romanized: [Int: String] = [:]) -> LyricsPiPFrame {
+               romanized: [Int: String] = [:], translated: [Int: String] = [:]) -> LyricsPiPFrame {
         LyricsPiPFrame.make(track: track, lines: lines ?? self.lines, current: current, instrumentalBreak: pause,
-                            progressMs: progressMs, isPlaying: true, romanizedLines: romanized)
+                            progressMs: progressMs, isPlaying: true, romanizedLines: romanized, translatedLines: translated)
     }
 
     @Test func showsTheSungLineWithItsNeighbours() {
@@ -33,6 +33,30 @@ struct LyricsPiPFrameTests {
             current: [.init(text: "two"), .init(text: "two translated")],
             next: "three"
         ))
+    }
+
+    @Test func translationGoesUnderItsLine() {
+        let shown = frame(current: 0..<1, romanized: [0: "wan"], translated: [0: "uno", 1: "dos"])
+        #expect(shown.content == .lyrics(previous: nil, current: [.init(text: "one", romanized: "wan", translated: "uno")], next: "two"))
+    }
+
+    @Test func translationStaysUpBetweenLines() {
+        // A breath after "one", too short for dots: "one" stays up with its translation.
+        let shown = frame(current: 1..<1, progressMs: 11_500, translated: [0: "uno"])
+        guard case let .lyrics(_, current, _) = shown.content else {
+            Issue.record("Expected lyrics, got \(shown.content)")
+            return
+        }
+        #expect(current.map(\.translated) == ["uno"])
+    }
+
+    @Test func linesSungTogetherEachKeepTheirTranslation() {
+        let shown = frame(current: 1..<3, translated: [1: "dos"])
+        guard case let .lyrics(_, current, _) = shown.content else {
+            Issue.record("Expected lyrics, got \(shown.content)")
+            return
+        }
+        #expect(current.map(\.translated) == ["dos", nil])
     }
 
     @Test func romanizationGoesUnderItsLine() {
