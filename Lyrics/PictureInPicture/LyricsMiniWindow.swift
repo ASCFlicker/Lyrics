@@ -4,7 +4,7 @@ import SwiftUI
 
 /// The Mac's floating lyrics: the iPhone Picture in Picture strip in a small window that stays
 /// above other apps, on every Space and over full-screen apps. Unlike Picture in Picture it's a
-/// live view, so it can be dragged, resized (keeping its 21:9 shape) and used: hovering shows
+/// live view, so it can be dragged, resized freely and used: hovering shows
 /// playback buttons, a double-click opens the app, and right-clicking has the same commands.
 ///
 /// It's a non-activating panel, so clicking its buttons controls Spotify without pulling the
@@ -87,39 +87,11 @@ final class LyricsMiniWindowController: NSObject, ObservableObject {
 
     private func makePanel() -> NSPanel {
         let visible = (NSScreen.main ?? NSScreen.screens[0]).visibleFrame
-        let panel = LyricsMiniPanel(
+        let panel = LyricsMiniPanel.make(
             contentRect: LyricsMiniWindowLayout.defaultFrame(in: visible),
-            styleMask: [.titled, .fullSizeContentView, .resizable, .nonactivatingPanel],
-            backing: .buffered,
-            defer: false
+            rootView: LyricsMiniWindowView(controller: self)
         )
-        panel.title = "Floating Lyrics"
-        panel.titleVisibility = .hidden
-        panel.titlebarAppearsTransparent = true
-        for button in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
-            panel.standardWindowButton(button)?.isHidden = true
-        }
-        panel.isFloatingPanel = true
-        panel.level = .floating
-        // On every Space, and over full-screen apps.
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        // Stays up when another app is in front, and when this one is hidden.
-        panel.hidesOnDeactivate = false
-        panel.canHide = false
-        panel.becomesKeyOnlyIfNeeded = true
-        panel.isReleasedWhenClosed = false
-        panel.isExcludedFromWindowsMenu = true
-        panel.animationBehavior = .utilityWindow
-        panel.backgroundColor = .black
-        // Resizes freely: taller shows more lines, and the smallest still fits the sung and
-        // next lines.
-        panel.minSize = LyricsMiniWindowLayout.minimumSize
-        panel.maxSize = LyricsMiniWindowLayout.maximumSize
         panel.delegate = self
-
-        let hosting = NSHostingView(rootView: LyricsMiniWindowView(controller: self))
-        hosting.sizingOptions = []
-        panel.contentView = hosting
 
         if !panel.setFrameUsingName(Self.frameName) {
             panel.setFrame(LyricsMiniWindowLayout.defaultFrame(in: visible), display: false)
@@ -238,7 +210,61 @@ extension LyricsMiniWindowController: NSWindowDelegate {
 }
 
 /// Becomes key only for keyboard shortcuts typed while it's in front, never just from a click.
-private final class LyricsMiniPanel: NSPanel {
+final class LyricsMiniPanel: NSPanel {
+    /// The floating panel showing `rootView`, sized only by the person and the app, never by
+    /// its SwiftUI content.
+    static func make(contentRect: CGRect, rootView: some View) -> LyricsMiniPanel {
+        let panel = LyricsMiniPanel(
+            contentRect: contentRect,
+            styleMask: [.titled, .fullSizeContentView, .resizable, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        panel.title = "Floating Lyrics"
+        panel.titleVisibility = .hidden
+        panel.titlebarAppearsTransparent = true
+        for button in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+            panel.standardWindowButton(button)?.isHidden = true
+        }
+        panel.isFloatingPanel = true
+        panel.level = .floating
+        // On every Space, and over full-screen apps.
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        // Stays up when another app is in front, and when this one is hidden.
+        panel.hidesOnDeactivate = false
+        panel.canHide = false
+        panel.becomesKeyOnlyIfNeeded = true
+        panel.isReleasedWhenClosed = false
+        panel.isExcludedFromWindowsMenu = true
+        panel.animationBehavior = .utilityWindow
+        panel.backgroundColor = .black
+        // Resizes freely: taller shows more lines, and the smallest still fits the sung and
+        // next lines.
+        panel.minSize = LyricsMiniWindowLayout.minimumSize
+        panel.maxSize = LyricsMiniWindowLayout.maximumSize
+        panel.contentView = hostingContainer(for: rootView, size: contentRect.size)
+        return panel
+    }
+
+    /// `rootView` in a hosting view inside a plain view that follows the window's size.
+    ///
+    /// The hosting view mustn't be the window's content view: SwiftUI then keeps the window
+    /// within its content's size after every window layout, whatever `sizingOptions` says.
+    /// Resizing the window changes the title bar's safe area, which invalidates that size, so
+    /// a tall window could be resized again and again in one layout pass until AppKit threw
+    /// ("more Update Constraints in Window passes than there are views in the window") and the
+    /// app crashed. One level down, the hosting view only follows its container.
+    static func hostingContainer(for rootView: some View, size: CGSize) -> NSView {
+        let container = NSView(frame: CGRect(origin: .zero, size: size))
+        let hosting = NSHostingView(rootView: rootView)
+        hosting.sizingOptions = []
+        hosting.sceneBridgingOptions = []
+        hosting.frame = container.bounds
+        hosting.autoresizingMask = [.width, .height]
+        container.addSubview(hosting)
+        return container
+    }
+
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 
