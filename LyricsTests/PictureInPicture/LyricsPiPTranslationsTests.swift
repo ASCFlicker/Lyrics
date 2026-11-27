@@ -38,18 +38,24 @@ struct LyricsPiPTranslationsTests {
 
     @Test func nowPlayingClosesOnlyWhenTheLastViewGoes() {
         var presence = NowPlayingPresence()
-        #expect(!presence.update(visible: true))
+        // `#expect` can't call a mutating method, so each answer is kept first.
+        let firstAppears = presence.update(visible: true)
         // Another window, or iPad's new view before the old one goes.
-        #expect(!presence.update(visible: true))
-        #expect(!presence.update(visible: false))
+        let secondAppears = presence.update(visible: true)
+        let oneGoes = presence.update(visible: false)
+        #expect(!firstAppears && !secondAppears && !oneGoes)
         #expect(presence.isVisible)
 
-        #expect(presence.update(visible: false))
+        let lastGoes = presence.update(visible: false)
+        #expect(lastGoes)
         #expect(!presence.isVisible)
+
         // An extra disappearance doesn't go below zero.
-        #expect(!presence.update(visible: false))
+        let extraGoes = presence.update(visible: false)
+        #expect(!extraGoes)
         #expect(presence.count == 0)
-        #expect(!presence.update(visible: true))
+        let comesBack = presence.update(visible: true)
+        #expect(!comesBack)
         #expect(presence.isVisible)
     }
 }
