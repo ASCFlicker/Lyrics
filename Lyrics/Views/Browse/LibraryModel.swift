@@ -86,13 +86,14 @@ final class LibraryModel: ObservableObject {
             #endif
         }
 
-        playlists = LibraryPager(api: api) { try await $0.myPlaylists() }
-        albums = LibraryPager(api: api) { try await $0.savedAlbums() }
-        artists = LibraryPager(api: api, firstPage: { try await $0.followedArtists() }, nextPage: { try await $0.nextFollowedArtists(after: $1) })
-        shows = LibraryPager(api: api) { try await $0.savedShows() }
+        playlists = LibraryPager(api: api, itemID: \.id) { try await $0.myPlaylists() }
+        albums = LibraryPager(api: api, itemID: \.album.id) { try await $0.savedAlbums() }
+        artists = LibraryPager(api: api, itemID: \.id, firstPage: { try await $0.followedArtists() }, nextPage: { try await $0.nextFollowedArtists(after: $1) })
+        shows = LibraryPager(api: api, itemID: \.show.id) { try await $0.savedShows() }
         // Songs that come back from Liked Songs are saved, so the like button needn't ask.
         likedSongs = LibraryPager(
             api: api,
+            itemID: \.track.id,
             firstPage: { api in
                 let page = try await api.savedTracks()
                 store.remember(page?.items.map(\.track.playURI) ?? [], saved: true)

@@ -147,4 +147,20 @@ struct PlayServiceTests {
         await service.shuffle(trackURIs: [])
         #expect(spotify.requests.isEmpty)
     }
+
+    @Test func shuffleWithoutActiveDeviceResolvesOnceAndTargetsChosenDevice() async throws {
+        spotify.stub("PUT", "me/player/shuffle", .error(404, message: "No active device"), .noContent)
+        spotify.stub("PUT", "me/player/play", .noContent)
+        let resolver = PickingResolver(device: "dev-1")
+        let service = makeService(resolver: resolver)
+
+        await service.shuffle(contextURI: "spotify:album:al1")
+
+        #expect(resolver.calls == 1)
+        let shuffleRequests = spotify.requests("PUT", "me/player/shuffle")
+        #expect(shuffleRequests.count == 2)
+        #expect(shuffleRequests.last?.query["device_id"] == "dev-1")
+        let playRequest = try #require(spotify.requests("PUT", "me/player/play").first)
+        #expect(playRequest.query["device_id"] == "dev-1")
+    }
 }

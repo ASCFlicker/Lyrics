@@ -123,4 +123,32 @@ struct DeviceStoreTests {
         #expect(await store.transfer(to: tv, play: true) == false)
         #expect(spotify.requests("PUT", "me/player").isEmpty)
     }
+
+    @Test func cancelledLoadLeavesNoError() async {
+        spotify.stub("GET", "me/player/devices", .failure(.cancelled))
+        let store = makeStore()
+
+        await store.refresh()
+
+        #expect(store.errorMessage == nil)
+    }
+
+    @Test func resetClearsDevicesAndDropsInFlightLoad() async {
+        spotify.stub("GET", "me/player/devices", .fixture("devices"), .fixture("devices"))
+        let store = makeStore()
+        await store.refresh()
+        #expect(!store.devices.isEmpty)
+
+        await spotify.tokens.hold()
+        let reload = Task { await store.refresh(force: true) }
+        #expect(await waitUntil { await spotify.tokens.waiting == 1 })
+
+        store.reset()
+        #expect(store.devices.isEmpty)
+
+        await spotify.tokens.releaseAll()
+        await reload.value
+
+        #expect(store.devices.isEmpty)
+    }
 }

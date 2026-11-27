@@ -39,6 +39,8 @@ final class PlaylistPageModel: ObservableObject {
     private var generation = 0
     /// Edits run one at a time, in order, so each sends the snapshot the previous one returned.
     private var editQueue: Task<Void, Never>?
+    /// Bumped when an edit fails or a reload invalidates older queued edits.
+    private var editGeneration = 0
 
     /// Starts loading more this many rows before the end.
     static let prefetchDistance = 5
@@ -78,7 +80,15 @@ final class PlaylistPageModel: ObservableObject {
     }
 
     func reload() async {
+        await reload(waitForEdits: true)
+    }
+
+    private func reload(waitForEdits: Bool) async {
+        if waitForEdits {
+            await editQueue?.value
+        }
         generation += 1
+        editGeneration += 1
         let generation = generation
         // A page still loading for the old list won't clear this itself, and would otherwise
         // stop the new list from ever loading more.
@@ -89,16 +99,17 @@ final class PlaylistPageModel: ObservableObject {
             let loaded = try await api.playlist(id: id)
             guard generation == self.generation else { return }
             guard let loaded else { throw SpotifyAPIError.badResponse }
-            self.userID = user
-            playlist = loaded.playlist
 
             // Without access to the songs, Spotify leaves them out or sends only their count.
             var page = loaded.items.flatMap { $0.items.isEmpty && ($0.total ?? 0) > 0 ? nil : $0 }
             if page == nil, loaded.playlist.isEditable(byUserID: user) {
                 // Some responses leave the songs out even for the user's own playlists.
-                page = try? await api.playlistItems(id: id, offset: 0)
+                // Let cancellations and failures propagate rather than mistaking them for hidden songs.
+                page = try await api.playlistItems(id: id, offset: 0)
                 guard generation == self.generation else { return }
             }
+            self.userID = user
+            playlist = loaded.playlist
             if let page {
                 entries = page.items.map { PlaylistEntry(item: $0) }
                 total = page.total ?? loaded.playlist.itemCount
@@ -172,7 +183,7 @@ final class PlaylistPageModel: ObservableObject {
         if !name.isEmpty, name != playlist.name { change.name = name }
         if description != (playlist.plainDescription ?? "") { change.description = description }
         // Collaborative playlists can't be public.
-        if !playlist.collaborative, isPublic != playlist.isPublic { change.isPublic = isPublic }
+        if !playlist.collaborative, isPublic != (playlist.isPublic ?? false) { change.isPublic = isPublic }
         guard change != PlaylistDetailsChange() else { return true }
         do {
             try await api.updatePlaylistDetails(id: id, change)
@@ -230,17 +241,20 @@ final class PlaylistPageModel: ObservableObject {
         _ edit: @escaping @Sendable (_ snapshotID: String?) async throws -> String?
     ) {
         let previous = editQueue
+        let expectedEditGeneration = editGeneration
         editQueue = Task { [weak self] in
             await previous?.value
-            guard let self else { return }
+            guard let self, expectedEditGeneration == self.editGeneration else { return }
             do {
                 let snapshot = try await edit(playlist?.snapshotID)
                 if let snapshot { playlist?.snapshotID = snapshot }
             } catch {
+                // Drop any later queued edits made against the pre-reload list.
+                self.editGeneration += 1
                 entries = before.0
                 total = before.1
                 editError = error.localizedDescription
-                await reload()
+                await reload(waitForEdits: false)
             }
         }
     }

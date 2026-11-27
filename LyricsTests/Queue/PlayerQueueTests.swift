@@ -102,4 +102,26 @@ struct PlayerQueueTests {
         #expect(!queue.hasLoaded)
         #expect(queue.loadedFor == nil)
     }
+
+    @Test func trackChangeDuringInFlightFetchReplacesStaleRequest() async throws {
+        spotify.stub("GET", "me/player/queue", .json(#"{"queue": []}"#))
+        let queue = makeQueue()
+        await spotify.tokens.hold()
+
+        let first = Task { try? await queue.upcoming(after: "tr1", maxAge: 3) }
+        #expect(await waitUntil { await spotify.tokens.waiting == 1 })
+
+        let second = Task { try await queue.upcoming(after: "tr2", maxAge: 3) }
+        for _ in 0..<5 {
+            await Task.yield()
+        }
+        await spotify.tokens.releaseAll()
+
+        let firstTracks = await first.value
+        let secondTracks = try await second.value
+        #expect(firstTracks == nil)
+        #expect(secondTracks.isEmpty)
+        #expect(queue.loadedFor == "tr2")
+        #expect(!queue.isLoading)
+    }
 }

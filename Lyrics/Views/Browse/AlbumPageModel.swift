@@ -13,6 +13,10 @@ final class AlbumPageModel: ObservableObject {
     @Published private(set) var tracks: [Track] = []
     /// Every page of tracks has loaded, so the total time is known.
     @Published private(set) var hasAllTracks = false
+    /// Additional pages of tracks are currently being fetched.
+    @Published private(set) var isLoadingMoreTracks = false
+    /// Fetching a later track page failed (non-cancellation), so the user can retry it.
+    @Published private(set) var canRetryMoreTracks = false
 
     private let api: SpotifyAPI
     private let playService: PlayService
@@ -25,6 +29,8 @@ final class AlbumPageModel: ObservableObject {
     /// Where paging through the tracks stopped when the page went away: the last page loaded
     /// and how many pages that makes. The next `loadIfNeeded` goes on from there.
     private var interruptedPaging: (page: Page<Track>, pages: Int)?
+    /// Where paging failed with a non-cancellation error, so "Try Again" resumes from there.
+    private var failedPaging: (page: Page<Track>, pages: Int)?
 
     init(id: String, api: SpotifyAPI = .shared, playService: PlayService? = nil) {
         self.id = id
@@ -45,6 +51,9 @@ final class AlbumPageModel: ObservableObject {
         generation += 1
         let generation = generation
         interruptedPaging = nil
+        failedPaging = nil
+        canRetryMoreTracks = false
+        isLoadingMoreTracks = false
         if album == nil { state = .loading }
         do {
             let full = try await api.album(id: id)
@@ -66,9 +75,26 @@ final class AlbumPageModel: ObservableObject {
         }
     }
 
+    func retryRemainingTracks() async {
+        guard let failed = failedPaging, let album, !isLoadingMoreTracks else { return }
+        failedPaging = nil
+        await loadRemainingTracks(after: failed.page, pages: failed.pages, album: album, generation: generation)
+    }
+
     /// Pages through the rest of the tracks. A failure leaves the tracks loaded so far, and
     /// the total time unknown; an interruption is picked up by the next `loadIfNeeded`.
     private func loadRemainingTracks(after first: Page<Track>, pages loaded: Int, album: SimplifiedAlbum, generation: Int) async {
+        guard first.hasMore, loaded < Self.maxTrackPages else {
+            hasAllTracks = !first.hasMore
+            return
+        }
+        isLoadingMoreTracks = true
+        canRetryMoreTracks = false
+        defer {
+            if generation == self.generation {
+                isLoadingMoreTracks = false
+            }
+        }
         var page = first
         var pages = loaded
         while page.hasMore, pages < Self.maxTrackPages {
@@ -76,8 +102,13 @@ final class AlbumPageModel: ObservableObject {
             do {
                 next = try await api.nextPage(after: page)
             } catch {
-                if error.isCancellation, generation == self.generation {
-                    interruptedPaging = (page, pages)
+                if generation == self.generation {
+                    if error.isCancellation {
+                        interruptedPaging = (page, pages)
+                    } else {
+                        failedPaging = (page, pages)
+                        canRetryMoreTracks = true
+                    }
                 }
                 return
             }

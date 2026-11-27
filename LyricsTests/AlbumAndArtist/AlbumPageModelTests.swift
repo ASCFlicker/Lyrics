@@ -73,7 +73,7 @@ struct AlbumPageModelTests {
 
     @Test func aFailedLaterPageKeepsWhatLoaded() async {
         spotify.stub("GET", "albums/al1", fixture: "album")
-        spotify.stub("GET", "albums/al1/tracks", .error(500, message: "Oops"))
+        spotify.stub("GET", "albums/al1/tracks", .error(500, message: "Oops"), .fixture("album_tracks_page2"))
         let model = makeModel()
 
         await model.load()
@@ -81,8 +81,16 @@ struct AlbumPageModelTests {
         #expect(model.state.value != nil)
         #expect(model.tracks.map(\.id) == ["tr1", "tr2"])
         #expect(!model.hasAllTracks)
+        #expect(!model.isLoadingMoreTracks)
+        #expect(model.canRetryMoreTracks)
         // Without every track, the total time isn't known, so it's left out.
         #expect(model.detail == "Album · 2024 · 3 songs")
+
+        await model.retryRemainingTracks()
+        #expect(model.tracks.map(\.id) == ["tr1", "tr2", "tr3"])
+        #expect(model.hasAllTracks)
+        #expect(!model.isLoadingMoreTracks)
+        #expect(!model.canRetryMoreTracks)
     }
 
     @Test func refreshingWhileTracksLoadDoesNotRepeatThem() async {

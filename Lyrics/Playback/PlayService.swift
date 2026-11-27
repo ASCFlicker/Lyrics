@@ -90,17 +90,26 @@ final class PlayService: ObservableObject {
 
     /// Turns shuffle on, then plays the context from a random spot, like a Shuffle button.
     func shuffle(contextURI: String) async {
-        await setShuffle(true)
-        guard errorMessage == nil else { return }
-        await play(contextURI: contextURI)
+        let (shuffled, device) = await runWithDevice("Shuffle") { [api] device in
+            try await api.setShuffle(true, deviceID: device)
+        }
+        guard shuffled, errorMessage == nil else { return }
+        await run("Play") { [api] retryDevice in
+            try await api.play(contextURI: contextURI, deviceID: retryDevice ?? device)
+        }
     }
 
     /// Turns shuffle on, then plays the list from a random track.
     func shuffle(trackURIs: [String]) async {
         guard !trackURIs.isEmpty else { return }
-        await setShuffle(true)
-        guard errorMessage == nil else { return }
-        await play(trackURIs: trackURIs, startingAt: Int.random(in: 0..<trackURIs.count))
+        let (shuffled, device) = await runWithDevice("Shuffle") { [api] device in
+            try await api.setShuffle(true, deviceID: device)
+        }
+        guard shuffled, errorMessage == nil else { return }
+        let (uris, start) = Self.window(of: trackURIs, around: Int.random(in: 0..<trackURIs.count))
+        await run("Play") { [api] retryDevice in
+            try await api.play(uris: uris, offset: .position(start), deviceID: retryDevice ?? device)
+        }
     }
 
     // MARK: Running a command
@@ -113,14 +122,23 @@ final class PlayService: ObservableObject {
         changesPlayback: Bool = true,
         _ request: @escaping (_ deviceID: String?) async throws -> Void
     ) async -> Bool {
+        await runWithDevice(name, changesPlayback: changesPlayback, request).succeeded
+    }
+
+    private func runWithDevice(
+        _ name: String,
+        changesPlayback: Bool = true,
+        _ request: @escaping (_ deviceID: String?) async throws -> Void
+    ) async -> (succeeded: Bool, deviceID: String?) {
         #if DEBUG
         if DemoSong.isActive {
             // The demo has no Spotify to tell.
             show(confirmation: "\(name) (demo)")
-            return true
+            return (true, nil)
         }
         #endif
         errorMessage = nil
+        var resolvedDevice: String?
         do {
             do {
                 try await request(nil)
@@ -128,16 +146,17 @@ final class PlayService: ObservableObject {
                 guard let device = await deviceResolver.resolveNoActiveDevice() else {
                     throw SpotifyAPIError.noActiveDevice
                 }
+                resolvedDevice = device
                 try await request(device)
             }
             if changesPlayback {
                 onPlaybackChanged()
             }
-            return true
+            return (true, resolvedDevice)
         } catch {
             logger.error("\(name, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
             show(error: error.localizedDescription)
-            return false
+            return (false, resolvedDevice)
         }
     }
 

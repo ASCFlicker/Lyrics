@@ -72,18 +72,34 @@ private struct AlbumContent: View {
                 }
             }
 
-            if !model.hasAllTracks {
+            if model.isLoadingMoreTracks {
                 ProgressView()
                     .frame(maxWidth: .infinity)
                     .listRowSeparator(.hidden)
                     .listRowBackground(Color.clear)
                     .accessibilityLabel("Loading more songs")
-            } else if let released = model.releaseDateText {
-                Text(released)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+            } else {
+                if model.canRetryMoreTracks {
+                    HStack {
+                        Text("Couldn't load all songs")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Try Again") {
+                            Task { await model.retryRemainingTracks() }
+                        }
+                        .font(.footnote.weight(.semibold))
+                    }
                     .listRowSeparator(.hidden)
                     .listRowBackground(Color.clear)
+                }
+                if let released = model.releaseDateText {
+                    Text(released)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+                }
             }
         }
         .listStyle(.plain)
@@ -106,7 +122,7 @@ private struct AlbumMenu: View {
     var body: some View {
         // TODO: Add "Save to Library" / "Remove from Library" through
         // `LibraryStore.isSaved(uri:)` and `toggleSaved(uri:)` once feature 2 (Library) merges.
-        let artists = album.artists.filter { $0.id != nil }
+        let artists = album.artists.filter { $0.id?.isEmpty == false }
         if !artists.isEmpty {
             Menu {
                 ForEach(artists, id: \.id) { artist in

@@ -10,30 +10,40 @@ import Observation
 @MainActor
 @Observable
 final class LikedTracks {
-    static let shared = LikedTracks()
+    static let shared = LikedTracks(store: .shared)
 
     /// Known answers by URI. Missing means not checked yet.
     private(set) var saved: [String: Bool] = [:]
     /// URIs with a save or remove still on its way to Spotify.
     private(set) var pending: Set<String> = []
-    /// The last failure, for a short message; cleared on the next change.
+    /// The last failure, for a short message; cleared on the next change or after a few seconds.
     private(set) var errorMessage: String?
 
     private let api: SpotifyAPI
+    private let store: LibraryStore?
     /// Checks in flight, so asking twice sends one request.
     private var checking: Set<String> = []
 
-    init(api: SpotifyAPI = .shared) {
+    init(api: SpotifyAPI = .shared, store: LibraryStore? = nil) {
         self.api = api
+        self.store = store
     }
 
     func isSaved(_ uri: String) -> Bool? {
-        saved[uri]
+        store?.savedState(for: uri) ?? saved[uri]
     }
 
     /// Asks Spotify once per URI; later calls use the cached answer.
     func check(_ uri: String) async {
-        guard saved[uri] == nil, !checking.contains(uri), Self.canSave(uri) else { return }
+        guard Self.canSave(uri), !checking.contains(uri) else { return }
+        if let store {
+            guard store.savedState(for: uri) == nil else { return }
+            checking.insert(uri)
+            defer { checking.remove(uri) }
+            try? await store.refresh([uri])
+            return
+        }
+        guard saved[uri] == nil else { return }
         checking.insert(uri)
         defer { checking.remove(uri) }
         do {
@@ -49,16 +59,32 @@ final class LikedTracks {
 
     /// Saves or removes `uri`, showing the change at once and undoing it if Spotify refuses.
     func toggle(_ uri: String) async {
-        guard let wasSaved = saved[uri], !pending.contains(uri) else { return }
+        guard let wasSaved = isSaved(uri), !pending.contains(uri) else { return }
         errorMessage = nil
         pending.insert(uri)
-        saved[uri] = !wasSaved
         defer { pending.remove(uri) }
+        if let store {
+            do {
+                try await store.setSaved(!wasSaved, uris: [uri])
+            } catch {
+                show(error: error.localizedDescription)
+            }
+            return
+        }
+        saved[uri] = !wasSaved
         do {
             try await api.send(wasSaved ? "DELETE" : "PUT", "me/library", query: [URLQueryItem(name: "uris", value: uri)])
         } catch {
             saved[uri] = wasSaved
-            errorMessage = error.localizedDescription
+            show(error: error.localizedDescription)
+        }
+    }
+
+    private func show(error message: String) {
+        errorMessage = message
+        Task {
+            try? await Task.sleep(for: .seconds(4))
+            if errorMessage == message { errorMessage = nil }
         }
     }
 

@@ -137,11 +137,16 @@ final class SpotifyPlayerService: ObservableObject {
 
     /// Wall-clock interpolated progress between polls.
     var interpolatedProgressMs: Int {
-        progress(at: Date())
+        progress(at: Date(), durationMs: track?.durationMs)
+    }
+
+    /// Interpolated progress clamped to `durationMs`, used when switching to a new track before `track` finishes assigning.
+    func progressMs(clampedTo durationMs: Int?) -> Int {
+        progress(at: Date(), durationMs: durationMs)
     }
 
     /// The position in milliseconds at `date`, counted on from the last known one while playing.
-    private func progress(at date: Date) -> Int {
+    private func progress(at date: Date, durationMs: Int? = nil) -> Int {
         guard isPlaying else { return progressMs }
         var date = date
         if let backgroundedAt {
@@ -151,7 +156,7 @@ final class SpotifyPlayerService: ObservableObject {
             date = min(date, max(backgroundedAt, lastServerFetchDate))
         }
         let value = lastServerProgressMs + Int(date.timeIntervalSince(lastServerFetchDate) * 1000)
-        if let duration = track?.durationMs {
+        if let duration = durationMs ?? track?.durationMs {
             return min(max(0, value), duration)
         }
         return max(0, value)
@@ -391,13 +396,25 @@ final class SpotifyPlayerService: ObservableObject {
             // device, so the controls cost no extra requests.
             let state = try await SpotifyAPI.shared.playbackState()
             let receivedAt = Date()
+            let isCurrent: () -> Bool = { [weak self] in
+                guard let self else { return false }
+                return generation == self.commandGeneration
+                    && self.pendingCommands == 0
+                    && self.onScreenSince == shownSince
+                    && SpotifyAuthService.shared.isAuthenticated
+            }
             // A command (or logout) happened while this request was in flight, so its answer is
             // stale. So is one to a request sent before the app last came on screen, which may
             // have waited out a suspension.
-            guard generation == commandGeneration, pendingCommands == 0, onScreenSince == shownSince else { return }
+            guard isCurrent() else { return }
             backgroundedAt = nil
             // The position was true somewhere between sending and receiving; the middle is the best guess.
-            await apply(state?.nowPlaying, polledAt: sentAt.addingTimeInterval(receivedAt.timeIntervalSince(sentAt) / 2))
+            await apply(
+                state?.nowPlaying,
+                polledAt: sentAt.addingTimeInterval(receivedAt.timeIntervalSince(sentAt) / 2),
+                isCurrent: isCurrent
+            )
+            guard isCurrent() else { return }
             options = Self.options(from: state, keeping: options, showingSong: track != nil)
         } catch SpotifyAPIError.unauthorized {
             guard generation == commandGeneration else { return }
@@ -428,7 +445,7 @@ final class SpotifyPlayerService: ObservableObject {
 
     /// Shows what Spotify reports, except that a recently paused song stays up after Spotify
     /// stops reporting it. `polledAt` is when the reported position was true.
-    private func apply(_ playing: CurrentlyPlaying?, polledAt: Date) async {
+    private func apply(_ playing: CurrentlyPlaying?, polledAt: Date, isCurrent: @escaping () -> Bool = { true }) async {
         // A podcast or ad also comes without an item, but reports itself playing, which ends the hold.
         if playing?.item == nil, playing?.isPlaying != true, track != nil, let pausedSince,
            Date().timeIntervalSince(pausedSince) < Self.pausedHold {
@@ -445,11 +462,12 @@ final class SpotifyPlayerService: ObservableObject {
         // Spotify's position is from ours at the moment it was true.
         let expectedMs = interpolatedProgressMs
         let driftMs = abs(polledMs - progress(at: polledAt))
+        let nextIsPlaying = playing?.isPlaying ?? false
 
-        currentlyPlaying = playing
-        track = playing?.item
-        isPlaying = playing?.isPlaying ?? false
-        pausedSince = track == nil || isPlaying ? nil : (pausedSince ?? Date())
+        // Update progress and play state before assigning `track`, so observers reacting to a track
+        // change already see the new song's position.
+        isPlaying = nextIsPlaying
+        pausedSince = playing?.item == nil || nextIsPlaying ? nil : (pausedSince ?? Date())
 
         if let seekedAt, sameSong, Date().timeIntervalSince(seekedAt) < 3, driftMs > 1500 {
             // Spotify hasn't applied the seek yet; keep the sought position rather than snap back.
@@ -458,26 +476,30 @@ final class SpotifyPlayerService: ObservableObject {
             seekedAt = nil
             // Polls answer after varying delays, so resetting to each one made the lyrics jitter;
             // while the song plays on where expected, keep counting from where it already is.
-            let playingOnAsExpected = sameSong && wasPlaying && isPlaying && driftMs <= 500
+            let playingOnAsExpected = sameSong && wasPlaying && nextIsPlaying && driftMs <= 500
             if !playingOnAsExpected {
                 progressMs = polledMs
                 lastServerProgressMs = polledMs
                 lastServerFetchDate = polledAt
             }
         }
+
+        currentlyPlaying = playing
+        track = playing?.item
+
         if playing?.item != nil {
             statusMessage = nil
         } else if let playing, playing.isPlaying, playing.type == "episode" || playing.type == "ad" {
             // Say what's playing rather than "Nothing playing"; neither has lyrics.
             statusMessage = playing.type == "ad" ? "Spotify is playing an ad" : "Spotify is playing a podcast"
         } else {
-            await updateIdleMessage()
+            await updateIdleMessage(isCurrent: isCurrent)
         }
     }
 
     /// Spotify returns 204 both when nothing plays and when it hides playback,
     /// so check the account's devices (at most every 10 s) to say which.
-    private func updateIdleMessage() async {
+    private func updateIdleMessage(isCurrent: () -> Bool) async {
         guard statusMessage == nil || Date().timeIntervalSince(lastIdleCheckDate) >= 10 else { return }
         lastIdleCheckDate = Date()
         #if DEBUG
@@ -488,10 +510,16 @@ final class SpotifyPlayerService: ObservableObject {
         #endif
 
         let account = accountName.map { "“\($0)”" } ?? "this account"
-        guard let devices = try? await SpotifyAPI.shared.devices() else {
+        let devices: [SpotifyDevice]
+        do {
+            devices = try await SpotifyAPI.shared.devices()
+        } catch {
+            // Stopped (logout) or interrupted by a newer command: don't restore a message over it.
+            guard !error.isCancellation, !Task.isCancelled, isCurrent() else { return }
             statusMessage = "Nothing playing on Spotify"
             return
         }
+        guard isCurrent() else { return }
         logger.info("Idle device check: \(devices.map { "\($0.type) active=\($0.isActive) private=\($0.isPrivateSession)" }, privacy: .public)")
 
         if devices.isEmpty {

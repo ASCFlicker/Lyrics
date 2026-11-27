@@ -19,21 +19,26 @@ final class LibraryPager<Item: Decodable & Sendable>: ObservableObject {
     private let api: SpotifyAPI
     private let firstPage: FirstPage
     private let nextPage: NextPage
+    private let itemID: ((Item) -> String)?
     private var lastPage: Page<Item>?
     /// Bumped by `reload`, so a page still loading for the old list is dropped.
     private var generation = 0
     /// Set by `markStale`, so the next `loadIfNeeded` loads the list again.
     private var isStale = false
+    /// In-flight next-page request, shared with `loadAll` if sorting switches mid-page.
+    private var moreTask: Task<Bool, Never>?
 
     /// Starts loading more this many rows before the end.
     static var prefetchDistance: Int { 5 }
 
     init(
         api: SpotifyAPI = .shared,
+        itemID: ((Item) -> String)? = nil,
         firstPage: @escaping FirstPage,
         nextPage: @escaping NextPage = { api, page in try await api.nextPage(after: page) }
     ) {
         self.api = api
+        self.itemID = itemID
         self.firstPage = firstPage
         self.nextPage = nextPage
     }
@@ -61,6 +66,8 @@ final class LibraryPager<Item: Decodable & Sendable>: ObservableObject {
         let generation = generation
         let wasStale = isStale
         isStale = false
+        moreTask?.cancel()
+        moreTask = nil
         isLoadingMore = false
         if items.isEmpty { state = .loading }
         do {
@@ -89,23 +96,42 @@ final class LibraryPager<Item: Decodable & Sendable>: ObservableObject {
         await loadMore()
     }
 
-    /// Loads the next page, if there is one and none is loading. Returns whether it added any.
+    /// Loads the next page, if there is one and none is loading. If one is already in flight,
+    /// waits for it instead of failing so `loadAll` continues smoothly. Returns whether it added any.
     @discardableResult
     func loadMore() async -> Bool {
-        guard let page = lastPage, page.hasMore, !isLoadingMore else { return false }
+        if let moreTask {
+            return await moreTask.value
+        }
+        guard let page = lastPage, page.hasMore else { return false }
         let generation = generation
         isLoadingMore = true
-        defer { if generation == self.generation { isLoadingMore = false } }
-        do {
-            guard let next = try await nextPage(api, page), generation == self.generation else { return false }
-            lastPage = next
-            items += next.items
-            total = next.total ?? total
-            return !next.items.isEmpty
-        } catch {
-            // Leaves the list as it is; scrolling to the end tries again.
-            return false
+        let task = Task<Bool, Never> { [weak self] in
+            guard let self else { return false }
+            defer {
+                if generation == self.generation {
+                    self.moreTask = nil
+                    self.isLoadingMore = false
+                }
+            }
+            do {
+                guard let next = try await self.nextPage(self.api, page), generation == self.generation else { return false }
+                self.lastPage = next
+                if let itemID = self.itemID {
+                    let known = Set(self.items.map(itemID))
+                    self.items += next.items.filter { !known.contains(itemID($0)) }
+                } else {
+                    self.items += next.items
+                }
+                self.total = next.total ?? self.total
+                return !next.items.isEmpty
+            } catch {
+                // Leaves the list as it is; scrolling to the end tries again.
+                return false
+            }
         }
+        moreTask = task
+        return await task.value
     }
 
     /// Loads pages one after another until the list has at least `count` items or ends.

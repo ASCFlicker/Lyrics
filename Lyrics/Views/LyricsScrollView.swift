@@ -36,6 +36,7 @@ struct LyricsScrollView: View {
     @State private var position = ScrollPosition(idType: Int.self)
     /// The latest scroll offset, kept in a box so scrolling doesn't redraw the view every frame.
     @State private var offset = Offset()
+    @State private var resizeGeneration = 0
 
     private final class Offset {
         var y: CGFloat = 0
@@ -149,10 +150,14 @@ struct LyricsScrollView: View {
             // width rewrapped the lines. Mid-drag the lines stay under the user's finger instead.
             .onGeometryChange(for: CGSize.self) { $0.size } action: { old, new in
                 guard old.height > 0, old != new, scrollPhase != .interacting else { return }
+                resizeGeneration += 1
+                let currentResize = resizeGeneration
                 withAnimation(.artworkResize) {
                     position.scrollTo(y: max(0, offset.y + Self.anchor.y * (old.height - new.height)))
                 } completion: {
-                    follow(proxy)
+                    if resizeGeneration == currentResize {
+                        follow(proxy)
+                    }
                 }
             }
         }

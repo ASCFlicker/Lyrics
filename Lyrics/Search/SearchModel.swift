@@ -25,6 +25,7 @@ final class SearchModel {
     @ObservationIgnored let api: SpotifyAPI
     @ObservationIgnored private let debounce: Duration
     @ObservationIgnored private var task: Task<Void, Never>?
+    @ObservationIgnored private var inFlightQuery: String?
 
     init(api: SpotifyAPI = .shared, history: SearchHistory = .shared, debounce: Duration = .milliseconds(300)) {
         self.api = api
@@ -44,6 +45,8 @@ final class SearchModel {
         guard !query.isEmpty else { return }
         history.add(query)
         guard resultsQuery != query || state.value == nil else { return }
+        // Don't cancel and re-send the exact search already awaiting Spotify.
+        guard !(isSearching && inFlightQuery == query) else { return }
         search(query, after: nil)
     }
 
@@ -103,6 +106,8 @@ final class SearchModel {
     }
 
     private func load(_ query: String) async {
+        inFlightQuery = query
+        defer { if inFlightQuery == query { inFlightQuery = nil } }
         if state.value == nil {
             state = .loading
         }

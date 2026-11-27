@@ -163,4 +163,20 @@ struct LibraryStoreTests {
 
         #expect(spotify.requests.isEmpty)
     }
+
+    @Test func clearDropsInFlightChecks() async throws {
+        spotify.stub("GET", "me/library/contains", json: "[true]")
+        let store = makeStore()
+
+        await spotify.tokens.hold()
+        let check = Task { try await store.refresh(["spotify:track:a"]) }
+        #expect(await waitUntil { await spotify.tokens.waiting == 1 })
+
+        store.clear()
+        await spotify.tokens.releaseAll()
+        _ = try? await check.value
+
+        #expect(store.savedState(for: "spotify:track:a") == nil)
+        #expect(store.savedStates.isEmpty)
+    }
 }

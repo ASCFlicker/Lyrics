@@ -8,6 +8,7 @@ struct PlaybackPanel: View {
     /// The queue is showing in place of the lyrics.
     @Binding var showsQueue: Bool
     @ObservedObject private var player = SpotifyPlayerService.shared
+    private var liked = LikedTracks.shared
 
     var body: some View {
         if let track = coordinator.track {
@@ -24,8 +25,9 @@ struct PlaybackPanel: View {
     }
 
     private var controls: some View {
-        VStack(spacing: 10) {
-            if let error = coordinator.playbackError {
+        let error = coordinator.playbackError ?? liked.errorMessage
+        return VStack(spacing: 10) {
+            if let error {
                 Text(error)
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(.white)
@@ -57,7 +59,7 @@ struct PlaybackPanel: View {
                 SignInAgainPrompt(auth: auth)
             }
         }
-        .animation(.easeInOut(duration: 0.25), value: coordinator.playbackError)
+        .animation(.easeInOut(duration: 0.25), value: error)
     }
 }
 
@@ -70,6 +72,7 @@ struct PlayerOptionsBar: View {
     let showsQueue: Bool
     let onToggleQueue: () -> Void
 
+    @ObservedObject private var store = LibraryStore.shared
     private var liked = LikedTracks.shared
 
     init(player: SpotifyPlayerService, track: Track, showsQueue: Bool, onToggleQueue: @escaping () -> Void) {

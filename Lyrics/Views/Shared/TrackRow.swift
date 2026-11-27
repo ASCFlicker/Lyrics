@@ -73,7 +73,7 @@ struct TrackRow: View {
         if let albumID = track.album.id {
             Button("Go to Album", systemImage: "square.stack") { openRoute(.album(id: albumID)) }
         }
-        let artists = track.artists.filter { $0.id != nil }
+        let artists = track.artists.filter { $0.id?.isEmpty == false }
         if artists.count == 1, let id = artists[0].id {
             Button("Go to Artist", systemImage: "music.microphone") { openRoute(.artist(id: id)) }
         } else if artists.count > 1 {

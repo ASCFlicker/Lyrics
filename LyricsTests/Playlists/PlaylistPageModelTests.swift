@@ -310,4 +310,63 @@ struct PlaylistPageModelTests {
         #expect(service.changes["pl1"] == 1)
         #expect(spotify.requests("POST", "playlists/pl1/items").first?.json?["uris"] as? [String] == ["spotify:track:x"])
     }
+
+    @Test func interruptedFallbackItemsDoesNotMarkOwnPlaylistHidden() async throws {
+        spotify.stub("GET", "playlists/pl1", json: PlaylistJSON.playlist(items: nil))
+        spotify.stub("GET", "playlists/pl1/items", .failure(.cancelled), .json(PlaylistJSON.page(["a", "b"])))
+        let model = spotify.playlistPage()
+
+        await model.loadIfNeeded()
+        #expect(model.state == .idle)
+        #expect(model.playlist == nil)
+
+        await model.loadIfNeeded()
+        #expect(model.state == .loaded(.visible))
+        #expect(model.entries.compactMap(\.item.track?.id) == ["a", "b"])
+    }
+
+    @Test func failedFallbackItemsShowsErrorInsteadOfHidden() async throws {
+        spotify.stub("GET", "playlists/pl1", json: PlaylistJSON.playlist(items: nil))
+        spotify.stub("GET", "playlists/pl1/items", .error(500, message: "Down"))
+        let model = spotify.playlistPage()
+
+        await model.loadIfNeeded()
+
+        guard case .failed(let message) = model.state else {
+            Issue.record("Expected a failure, got \(model.state)")
+            return
+        }
+        #expect(message.contains("Down"))
+        #expect(model.playlist == nil)
+    }
+
+    @Test func queuedEditAfterFailedEditIsDropped() async throws {
+        spotify.stub("GET", "playlists/pl1", json: PlaylistJSON.playlist(items: PlaylistJSON.page(["a", "b", "c", "d"])))
+        spotify.stub("PUT", "playlists/pl1/items", .error(500, message: "Nope"))
+        let model = spotify.playlistPage()
+        await model.loadIfNeeded()
+
+        model.move(from: [0], to: 3)
+        model.move(from: [3], to: 0)
+        await model.finishEdits()
+
+        #expect(spotify.requests("PUT", "playlists/pl1/items").count == 1)
+        #expect(model.entries.compactMap(\.item.track?.id) == ["a", "b", "c", "d"])
+    }
+
+    @Test func nilVisibilityIsNotSentWhenLeavingPublicOff() async throws {
+        let playlist = PlaylistJSON.playlist(items: PlaylistJSON.page(["a"]))
+            .replacingOccurrences(of: #""public": false"#, with: #""public": null"#)
+        spotify.stub("GET", "playlists/pl1", json: playlist)
+        spotify.stub("PUT", "playlists/pl1", .noContent)
+        let model = spotify.playlistPage()
+        await model.loadIfNeeded()
+        #expect(model.playlist?.isPublic == nil)
+
+        let saved = await model.updateDetails(name: "Renamed", description: "Songs", isPublic: false)
+
+        #expect(saved)
+        let json = try #require(spotify.requests("PUT", "playlists/pl1").first?.json)
+        #expect(json as NSDictionary == ["name": "Renamed"] as NSDictionary)
+    }
 }

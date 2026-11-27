@@ -192,4 +192,72 @@ struct ArtistPageModelTests {
         #expect(plays.allSatisfy { $0["context_uri"] as? String == "spotify:artist:ar1" })
         #expect(spotify.requests("PUT", "me/player/shuffle").count == 1)
     }
+
+    @Test func refreshingDropsStaleLoadMore() async {
+        stubArtist()
+        let model = makeModel()
+        await model.load()
+
+        await spotify.tokens.hold()
+        let more = Task { await model.loadMore(.album) }
+        #expect(await waitUntil { await spotify.tokens.waiting == 1 })
+
+        // Pull to refresh runs and completes before the older loadMore finishes.
+        spotify.stub(
+            "GET", "artists/ar1/albums",
+            .fixture("artist_albums_album_page2"),
+            .fixture("artist_albums_album"),
+            .fixture("artist_albums_single"),
+            Self.emptyPage,
+            .fixture("artist_albums_appears_on")
+        )
+        let refresh = Task { await model.load() }
+        #expect(await waitUntil { await spotify.tokens.waiting >= 2 })
+        await spotify.tokens.releaseAll()
+        await more.value
+        await refresh.value
+
+        #expect(model.albums(in: .album).map(\.id) == ["al1", "al0"])
+        #expect(model.shelves[.album]?.isLoadingMore == false)
+    }
+
+    @Test func interruptedArtistRetryPreservesEarlierShelfInterruption() async {
+        spotify.stub("GET", "artists/ar1", .fixture("artist"), .failure(.cancelled), .fixture("artist"))
+        spotify.stub("GET", "me/library/contains", json: "[false]")
+        spotify.stub(
+            "GET", "artists/ar1/albums",
+            .fixture("artist_albums_album"),
+            .failure(.cancelled),
+            .fixture("artist_albums_album"),
+            .fixture("artist_albums_single"),
+            Self.emptyPage,
+            Self.emptyPage
+        )
+        let model = makeModel()
+
+        await model.loadIfNeeded()
+        #expect(model.visibleGroups == [.album])
+
+        // Cancelled while loading the artist itself on the next visit.
+        await model.loadIfNeeded()
+        #expect(model.visibleGroups == [.album])
+
+        // Third visit still finishes loading the missing sections.
+        await model.loadIfNeeded()
+        #expect(model.visibleGroups == [.album, .single])
+    }
+
+    @Test func toggleFollowSyncsWithLibraryStore() async {
+        stubArtist()
+        spotify.stub("PUT", "me/library", .noContent)
+        let store = LibraryStore(api: spotify.api, isDemo: false)
+        let model = ArtistPageModel(id: "ar1", api: spotify.api, playService: PlayService(api: spotify.api) {}, store: store)
+        await model.load()
+
+        await model.toggleFollow()
+
+        #expect(model.isFollowing == true)
+        #expect(store.savedState(for: "spotify:artist:ar1") == true)
+        #expect(store.revision == 1)
+    }
 }

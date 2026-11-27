@@ -84,10 +84,15 @@ struct NowPlayingView: View {
             languages: coordinator.lineLanguages,
             model: showTranslation ? activeTranslationModel : nil,
             currentIndex: coordinator.current.lowerBound,
-            translated: $translated
+            // Publish directly from the binding setter so rapid updates aren't dropped across nested AppKit runs.
+            translated: Binding(
+                get: { translated },
+                set: {
+                    translated = $0
+                    LyricsPiPTranslations.shared.publish($0)
+                }
+            )
         ))
-        // The floating lyrics show the same translations, rather than translating again.
-        .onChange(of: translated, initial: true) { LyricsPiPTranslations.shared.publish(translated) }
         .task(id: translated.failed) {
             guard translated.failed else {
                 withAnimation(.easeInOut(duration: 0.25)) { showsTranslationFailure = false }
@@ -100,6 +105,11 @@ struct NowPlayingView: View {
         }
         .onAppear {
             coordinator.start()
+            LyricsPiPTranslations.shared.publish(translated)
+            LyricsPiPTranslations.shared.setNowPlayingVisible(true)
+        }
+        .onDisappear {
+            LyricsPiPTranslations.shared.setNowPlayingVisible(false)
         }
     }
 
@@ -331,7 +341,7 @@ struct NowPlayingView: View {
                 #endif
         } else if routes.count > 1 {
             Menu {
-                ForEach(routes, id: \.name) { artist in
+                ForEach(routes, id: \.route) { artist in
                     Button(artist.name, systemImage: "music.microphone") { navigation?.open(artist.route) }
                 }
             } label: {
