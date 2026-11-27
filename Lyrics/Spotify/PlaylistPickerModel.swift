@@ -31,8 +31,19 @@ final class PlaylistPickerModel: ObservableObject {
             try await fill(upTo: Self.screenful)
             state = .loaded(())
         } catch {
-            state = .failed(error.localizedDescription)
+            // Closed before the list came: that isn't a failure, and the next time starts over.
+            state = error.isCancellation ? .idle : .failed(error.localizedDescription)
         }
+    }
+
+    /// Try Again: loads the list from the start.
+    func reload() async {
+        guard !state.isLoading else { return }
+        playlists = []
+        nextOffset = 0
+        hasMorePages = true
+        state = .idle
+        await loadIfNeeded()
     }
 
     func loadMore(after index: Int) async {

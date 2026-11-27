@@ -85,6 +85,28 @@ struct AlbumPageModelTests {
         #expect(model.detail == "Album · 2024 · 3 songs")
     }
 
+    @Test func refreshingWhileTracksLoadDoesNotRepeatThem() async {
+        spotify.stub("GET", "albums/al1", fixture: "album")
+        spotify.stub("GET", "albums/al1/tracks", fixture: "album_tracks_page2")
+        let model = makeModel()
+        // The album comes, and its second page of tracks waits.
+        await spotify.tokens.hold(after: 1)
+        let first = Task { await model.load() }
+        #expect(await waitUntil { await spotify.tokens.waiting == 1 })
+
+        // Pull to refresh, whose album comes back before the first load's page does.
+        let refresh = Task { await model.load() }
+        #expect(await waitUntil { await spotify.tokens.waiting == 2 })
+        await spotify.tokens.releaseNewest()
+        #expect(await waitUntil { await spotify.tokens.waiting == 2 })
+        await spotify.tokens.releaseAll()
+        await first.value
+        await refresh.value
+
+        #expect(model.tracks.map(\.id) == ["tr1", "tr2", "tr3"])
+        #expect(model.hasAllTracks)
+    }
+
     @Test func aFailedAlbumShowsTheError() async {
         spotify.stub("GET", "albums/al1", .error(404, message: "Non existing id"))
         let model = makeModel()

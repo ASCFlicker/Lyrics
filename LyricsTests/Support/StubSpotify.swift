@@ -51,6 +51,14 @@ final class StubSpotify: @unchecked Sendable {
         stub(method, path, .init(status: status, body: Data(json.utf8)))
     }
 
+    /// Answers each request from what it asked, for requests sent at the same time, whose
+    /// order isn't fixed.
+    func stub(_ method: String, _ path: String, respond: @escaping @Sendable (RecordedRequest) -> StubResponse) {
+        lock.withLock {
+            routes.append(Route(method: method, path: path, responses: [], respond: respond))
+        }
+    }
+
     /// Every request sent so far, oldest first.
     var requests: [RecordedRequest] {
         lock.withLock { recorded }
@@ -67,6 +75,9 @@ final class StubSpotify: @unchecked Sendable {
             guard let index = routes.lastIndex(where: { $0.method == record.method && $0.path == record.path }) else {
                 return .error(404, message: "No stub for \(record.method) \(record.path)")
             }
+            if let respond = routes[index].respond {
+                return respond(record)
+            }
             let response = routes[index].responses.count > 1
                 ? routes[index].responses.removeFirst()
                 : routes[index].responses[0]
@@ -78,6 +89,7 @@ final class StubSpotify: @unchecked Sendable {
         let method: String
         let path: String
         var responses: [StubResponse]
+        var respond: (@Sendable (RecordedRequest) -> StubResponse)?
     }
 }
 
@@ -85,8 +97,16 @@ struct StubResponse: Sendable {
     var status: Int = 200
     var headers: [String: String] = [:]
     var body = Data()
+    /// Set to fail the request before any response, as URLSession does.
+    var failure: URLError.Code?
 
     static let noContent = StubResponse(status: 204)
+
+    /// The request fails without a response. `.cancelled` is what URLSession throws when the
+    /// task waiting for it is cancelled, as when a page closes mid-load.
+    static func failure(_ code: URLError.Code) -> StubResponse {
+        StubResponse(failure: code)
+    }
 
     static func json(_ json: String, status: Int = 200) -> StubResponse {
         StubResponse(status: status, body: Data(json.utf8))
@@ -147,16 +167,50 @@ struct RecordedRequest: Sendable {
     }
 }
 
-/// Hands out a fixed token and counts how often Spotify rejected it.
+/// Hands out a fixed token and counts how often Spotify rejected it. It can also hold
+/// requests before they're sent, so a test can act while they're in flight.
 actor StubTokens: SpotifyAccessTokenProvider {
     private(set) var invalidated: [String] = []
     var token = "test-token"
     /// Set to make `validAccessToken` fail, as when nobody is signed in.
     var error: Error?
+    /// While holding: how many more requests go through before the rest wait.
+    private var passesLeft: Int?
+    /// Requests waiting to be released, oldest first.
+    private var held: [CheckedContinuation<Void, Never>] = []
 
     func validAccessToken() async throws -> String {
+        if let passes = passesLeft {
+            if passes > 0 {
+                passesLeft = passes - 1
+            } else {
+                await withCheckedContinuation { held.append($0) }
+            }
+        }
+        // Read after a held request is released, so a test can make it fail meanwhile.
         if let error { throw error }
         return token
+    }
+
+    /// Lets the next `count` requests through, then holds the rest until they're released.
+    func hold(after count: Int = 0) {
+        passesLeft = count
+    }
+
+    /// How many requests are being held.
+    var waiting: Int { held.count }
+
+    /// Sends the newest held request on its way; the rest keep waiting.
+    func releaseNewest() {
+        held.popLast()?.resume()
+    }
+
+    /// Sends every held request on its way, oldest first, and stops holding.
+    func releaseAll() {
+        passesLeft = nil
+        let released = held
+        held = []
+        released.forEach { $0.resume() }
     }
 
     func invalidate(_ token: String) async {
@@ -194,6 +248,10 @@ final class StubURLProtocol: URLProtocol {
         let id = request.value(forHTTPHeaderField: Self.stubHeader) ?? ""
         let stub = Self.lock.withLock { Self.stubs[id]?.stub }
         let response = stub?.respond(to: request) ?? .error(500, message: "StubSpotify was released")
+        if let failure = response.failure {
+            client?.urlProtocol(self, didFailWithError: URLError(failure))
+            return
+        }
         let http = HTTPURLResponse(url: request.url!, statusCode: response.status, httpVersion: "HTTP/1.1", headerFields: response.headers)!
         client?.urlProtocol(self, didReceive: http, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: response.body)
@@ -201,4 +259,17 @@ final class StubURLProtocol: URLProtocol {
     }
 
     override func stopLoading() {}
+}
+
+/// Waits until `condition` holds, checking every few milliseconds, for up to `timeout`.
+/// Returns whether it ever did.
+@MainActor
+func waitUntil(timeout: Duration = .seconds(2), _ condition: () async -> Bool) async -> Bool {
+    let clock = ContinuousClock()
+    let deadline = clock.now.advanced(by: timeout)
+    while clock.now < deadline {
+        if await condition() { return true }
+        try? await Task.sleep(for: .milliseconds(5))
+    }
+    return await condition()
 }

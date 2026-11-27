@@ -136,8 +136,9 @@ final class LibraryModel: ObservableObject {
         do {
             let items = try await loadRecentlyPlayed(api)
             recentlyPlayed = .loaded(Self.recentSongs(from: items))
-        } catch is CancellationError {
         } catch {
+            // Interrupted (the Library closed): left as it was, so the next visit tries again.
+            guard !error.isCancellation else { return }
             recentlyPlayed = .failed(error.localizedDescription)
         }
     }

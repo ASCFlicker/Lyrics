@@ -20,6 +20,12 @@ final class AlbumPageModel: ObservableObject {
     /// Albums with more pages than this stop loading there; no real album gets close.
     static let maxTrackPages = 20
 
+    /// Bumped by `load`, so an earlier load still paging through tracks stops adding them.
+    private var generation = 0
+    /// Where paging through the tracks stopped when the page went away: the last page loaded
+    /// and how many pages that makes. The next `loadIfNeeded` goes on from there.
+    private var interruptedPaging: (page: Page<Track>, pages: Int)?
+
     init(id: String, api: SpotifyAPI = .shared, playService: PlayService? = nil) {
         self.id = id
         self.api = api
@@ -27,32 +33,56 @@ final class AlbumPageModel: ObservableObject {
     }
 
     func loadIfNeeded() async {
-        if case .idle = state { await load() }
+        if case .idle = state {
+            await load()
+        } else if let interrupted = interruptedPaging, let album {
+            interruptedPaging = nil
+            await loadRemainingTracks(after: interrupted.page, pages: interrupted.pages, album: album, generation: generation)
+        }
     }
 
     func load() async {
+        generation += 1
+        let generation = generation
+        interruptedPaging = nil
         if album == nil { state = .loading }
         do {
             let full = try await api.album(id: id)
+            guard generation == self.generation else { return }
             album = full.album
             tracks = full.tracksWithAlbum
             hasAllTracks = !full.tracks.hasMore
             state = .loaded(())
-            await loadRemainingTracks(after: full.tracks, album: full.album)
-        } catch is CancellationError {
-            // The page went away.
+            await loadRemainingTracks(after: full.tracks, pages: 1, album: full.album, generation: generation)
         } catch {
-            if album == nil { state = .failed(error.localizedDescription) }
+            guard generation == self.generation else { return }
+            if error.isCancellation {
+                // The page went away before the album came. That isn't a failure: the next
+                // `loadIfNeeded` starts over.
+                if album == nil { state = .idle }
+            } else if album == nil {
+                state = .failed(error.localizedDescription)
+            }
         }
     }
 
     /// Pages through the rest of the tracks. A failure leaves the tracks loaded so far, and
-    /// the total time unknown.
-    private func loadRemainingTracks(after first: Page<Track>, album: SimplifiedAlbum) async {
+    /// the total time unknown; an interruption is picked up by the next `loadIfNeeded`.
+    private func loadRemainingTracks(after first: Page<Track>, pages loaded: Int, album: SimplifiedAlbum, generation: Int) async {
         var page = first
-        var pages = 1
+        var pages = loaded
         while page.hasMore, pages < Self.maxTrackPages {
-            guard let next = try? await api.nextPage(after: page), !Task.isCancelled else { return }
+            let next: Page<Track>?
+            do {
+                next = try await api.nextPage(after: page)
+            } catch {
+                if error.isCancellation, generation == self.generation {
+                    interruptedPaging = (page, pages)
+                }
+                return
+            }
+            // A pull to refresh started over meanwhile; its own paging fills the list.
+            guard generation == self.generation, let next else { return }
             tracks += next.items.map { $0.inAlbum(album) }
             page = next
             pages += 1

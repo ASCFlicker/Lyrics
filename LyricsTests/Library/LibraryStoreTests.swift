@@ -24,12 +24,13 @@ struct LibraryStoreTests {
     }
 
     @Test func checksManyURIsFortyAtATime() async throws {
-        spotify.stub(
-            "GET", "me/library/contains",
-            .json("[" + Array(repeating: "true", count: 40).joined(separator: ",") + "]"),
-            .json("[" + Array(repeating: "false", count: 40).joined(separator: ",") + "]"),
-            .json("[true, false, true, false, true]")
-        )
+        // The requests go out together and may arrive in any order, so each is answered from
+        // its own URIs: even-numbered songs are saved.
+        spotify.stub("GET", "me/library/contains") { request in
+            let uris = request.query["uris"]?.split(separator: ",") ?? []
+            let answers = uris.map { uri in Int(uri.split(separator: ":").last ?? "").map { $0 % 2 == 0 } ?? false }
+            return .json("[" + answers.map { $0 ? "true" : "false" }.joined(separator: ",") + "]")
+        }
         let store = makeStore()
         let uris = (0..<85).map { "spotify:track:\($0)" }
 
@@ -37,10 +38,13 @@ struct LibraryStoreTests {
 
         let requests = spotify.requests
         #expect(requests.count == 3)
-        #expect(requests.map { $0.query["uris"]?.split(separator: ",").count } == [40, 40, 5])
+        #expect(requests.compactMap { $0.query["uris"]?.split(separator: ",").count }.sorted() == [5, 40, 40])
         #expect(store.savedState(for: "spotify:track:0") == true)
-        #expect(store.savedState(for: "spotify:track:40") == false)
+        #expect(store.savedState(for: "spotify:track:41") == false)
         #expect(store.savedState(for: "spotify:track:84") == true)
+        // Each song was asked about once, the repeats too.
+        let asked = requests.flatMap { $0.query["uris"]?.split(separator: ",").map(String.init) ?? [] }
+        #expect(asked.sorted() == uris.sorted())
     }
 
     @Test func onlyAsksAboutWhatIsntCached() async throws {

@@ -37,7 +37,7 @@ actor LyricsService {
         } catch {
             // A skip or Try Again cancelled this load, which says nothing about LRCLIB; keeping the
             // saved lines here would skip their refresh for the rest of the session.
-            if Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled {
+            if Task.isCancelled || error.isCancellation {
                 throw error
             }
             // Saved lyrics that are due a refresh still beat none, whatever went wrong.

@@ -12,6 +12,8 @@ final class LyricsPiPSource {
     private var backdrops: [URL: CGImage] = [:]
     private var backdropOrder: [URL] = []
     private var backdropLoads: Set<URL> = []
+    /// Art that failed, so it isn't asked for again on every tick.
+    private var failedBackdrops = BackdropRetry()
 
     /// The frame for the song and line playing now, with up to `laterLines` lines after the
     /// next one.
@@ -55,7 +57,7 @@ final class LyricsPiPSource {
     }
 
     private func loadBackdrop(_ url: URL) {
-        guard !backdropLoads.contains(url) else { return }
+        guard !backdropLoads.contains(url), failedBackdrops.mayLoad(url, at: Date()) else { return }
         backdropLoads.insert(url)
         Task {
             let image: PlatformImage?
@@ -69,13 +71,42 @@ final class LyricsPiPSource {
                 artwork.flatMap(LyricsPiPBackdrop.make)
             }.value
             backdropLoads.remove(url)
-            guard let backdrop else { return }
+            guard let backdrop else {
+                failedBackdrops.failed(url, at: Date())
+                return
+            }
+            failedBackdrops.loaded(url)
             backdrops[url] = backdrop
             backdropOrder.append(url)
             if backdropOrder.count > 4 {
                 backdrops[backdropOrder.removeFirst()] = nil
             }
         }
+    }
+}
+
+/// When album art that failed to load may be tried again. The floating windows ask for their
+/// background on every tick (at least 5 times a second), so without this, art that can't load
+/// (offline, a CDN error) would be requested that often for as long as the window is up.
+struct BackdropRetry {
+    /// How long to wait before trying failed art again.
+    static let delay: TimeInterval = 30
+
+    private var failures: [URL: Date] = [:]
+
+    func mayLoad(_ url: URL, at now: Date) -> Bool {
+        guard let failed = failures[url] else { return true }
+        return now.timeIntervalSince(failed) >= Self.delay
+    }
+
+    mutating func failed(_ url: URL, at now: Date) {
+        // Failures old enough to try again needn't be kept.
+        failures = failures.filter { now.timeIntervalSince($0.value) < Self.delay }
+        failures[url] = now
+    }
+
+    mutating func loaded(_ url: URL) {
+        failures[url] = nil
     }
 }
 

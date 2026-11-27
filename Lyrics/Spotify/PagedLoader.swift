@@ -50,7 +50,12 @@ final class PagedLoader<Item: Decodable & Sendable>: ObservableObject {
             total = page?.total
             state = .loaded(())
         } catch {
-            guard generation == self.generation, !(error is CancellationError) else { return }
+            guard generation == self.generation else { return }
+            if error.isCancellation {
+                // The page went away. That isn't a failure: the next `loadIfNeeded` starts over.
+                if state.isLoading { state = .idle }
+                return
+            }
             state = .failed(error.localizedDescription)
         }
     }

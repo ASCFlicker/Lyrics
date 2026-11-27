@@ -91,6 +91,21 @@ struct PlaylistServiceTests {
         #expect(message.contains("Down"))
     }
 
+    @Test func pickerTryAgainLoadsFromTheStart() async throws {
+        spotify.stub("GET", "me", json: PlaylistJSON.me)
+        let page = PlaylistJSON.playlistsPage([PlaylistJSON.simplified(id: "mine", owner: "me")], offset: 0, next: false)
+        spotify.stub("GET", "me/playlists", .error(500, message: "Down"), .json(page))
+        let picker = PlaylistPickerModel(service: spotify.playlistService())
+        await picker.loadIfNeeded()
+        #expect(picker.state.failure != nil)
+
+        await picker.reload()
+
+        #expect(picker.state.value != nil)
+        #expect(picker.playlists.map(\.id) == ["mine"])
+        #expect(spotify.requests("GET", "me/playlists").map { $0.query["offset"] } == ["0", "0"])
+    }
+
     @Test func presenterIgnoresEmptyRequests() {
         let presenter = AddToPlaylistPresenter()
         presenter.present(uris: [])
