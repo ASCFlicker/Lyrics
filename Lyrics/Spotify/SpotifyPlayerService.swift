@@ -420,9 +420,13 @@ final class SpotifyPlayerService: ObservableObject {
             guard generation == commandGeneration else { return }
             do {
                 _ = try await SpotifyAuthService.shared.validAccessToken()
+                guard generation == commandGeneration else { return }
                 statusMessage = nil
             } catch {
                 logger.error("Token refresh failed: \(error.localizedDescription, privacy: .public)")
+                // A refresh Spotify refused signs out, which stops this and clears the status; it
+                // shouldn't come back to greet the next sign-in.
+                guard generation == commandGeneration else { return }
                 statusMessage = error.localizedDescription
             }
         } catch {

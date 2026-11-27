@@ -59,6 +59,15 @@ final class ArtistPageModel: ObservableObject {
     func load() async {
         generation += 1
         let generation = generation
+        // A row's next page still loading for the old load stops without clearing its flag, and
+        // this load replaces only the rows whose first page comes back, so clear them here.
+        if shelves.values.contains(where: \.isLoadingMore) {
+            shelves = shelves.mapValues { shelf in
+                var shelf = shelf
+                shelf.isLoadingMore = false
+                return shelf
+            }
+        }
         let hadInterrupted = wasInterrupted
         wasInterrupted = false
         if artist == nil { state = .loading }

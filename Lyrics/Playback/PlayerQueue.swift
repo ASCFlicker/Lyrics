@@ -16,6 +16,8 @@ final class PlayerQueue {
     private(set) var loadedFor: String?
     private(set) var hasLoaded = false
     private(set) var isLoading = false
+    /// Goes up on each `reset`, so an open queue knows to load again.
+    private(set) var resetCount = 0
 
     private let api: SpotifyAPI
     private let now: () -> Date
@@ -90,6 +92,7 @@ final class PlayerQueue {
     /// Forgets everything, as after logging out.
     func reset() {
         generation += 1
+        resetCount += 1
         inFlight?.task.cancel()
         inFlight = nil
         upNext = []

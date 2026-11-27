@@ -90,7 +90,15 @@ struct PlayerOptionsBar: View {
             queueButton
                 .disabled(player.options == nil)
         }
-        .task(id: track.playURI) { await liked.check(track.playURI) }
+        // Asks again if the answer goes missing mid-song, which would otherwise grey out the heart.
+        .task(id: LikeCheck(uri: track.playURI, isNeeded: liked.needsCheck(track.playURI))) {
+            await liked.check(track.playURI)
+        }
+    }
+
+    private struct LikeCheck: Equatable {
+        let uri: String
+        let isNeeded: Bool
     }
 
     @ViewBuilder

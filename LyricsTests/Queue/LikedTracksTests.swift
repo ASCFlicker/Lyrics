@@ -98,4 +98,29 @@ struct LikedTracksTests {
         #expect(store.savedState(for: "spotify:track:tr1") == true)
         #expect(store.revision == 1)
     }
+
+    @Test func heartAsksAgainWhenTheStoreForgetsTheSong() async throws {
+        spotify.stub("GET", "me/library/contains", json: "[true]")
+        let store = LibraryStore(api: spotify.api, isDemo: false)
+        let liked = LikedTracks(api: spotify.api, store: store)
+        #expect(liked.needsCheck("spotify:track:tr1"))
+
+        await liked.check("spotify:track:tr1")
+        #expect(!liked.needsCheck("spotify:track:tr1"))
+
+        // Signing in again clears the store mid-song.
+        store.clear()
+        #expect(liked.isSaved("spotify:track:tr1") == nil)
+        #expect(liked.needsCheck("spotify:track:tr1"))
+
+        await liked.check("spotify:track:tr1")
+        #expect(liked.isSaved("spotify:track:tr1") == true)
+        #expect(spotify.requests("GET", "me/library/contains").count == 2)
+    }
+
+    @Test func localFilesNeverNeedAnAnswer() {
+        let liked = LikedTracks(api: spotify.api, store: LibraryStore(api: spotify.api, isDemo: false))
+
+        #expect(!liked.needsCheck("spotify:local:Artist:Album:Song:180"))
+    }
 }

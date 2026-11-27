@@ -3,10 +3,9 @@ import Observation
 
 /// Whether songs are in the user's Liked Songs, for Now Playing's heart button.
 ///
-/// Feature 2 (Library) adds `LibraryStore` with `isSaved(uri)` / `toggleSaved(uri)`. Until it
-/// merges, this talks to the same generic library endpoints itself (`GET /me/library/contains`,
-/// `PUT` and `DELETE /me/library`, which take Spotify URIs) through the API's transport, so no
-/// endpoint names clash with feature 2's. Once `LibraryStore` is in, this should hand over to it.
+/// The app's one goes through `LibraryStore`, so the heart and the Library share answers and a
+/// change reaches Liked Songs. Without a store (tests), it asks the same generic library
+/// endpoints itself (`GET /me/library/contains`, `PUT` and `DELETE /me/library`).
 @MainActor
 @Observable
 final class LikedTracks {
@@ -31,6 +30,12 @@ final class LikedTracks {
 
     func isSaved(_ uri: String) -> Bool? {
         store?.savedState(for: uri) ?? saved[uri]
+    }
+
+    /// Whether the heart still needs Spotify's answer for `uri`: until it comes, and again if the
+    /// store forgets it (signing in again clears it, and it keeps only the newest answers).
+    func needsCheck(_ uri: String) -> Bool {
+        Self.canSave(uri) && isSaved(uri) == nil
     }
 
     /// Asks Spotify once per URI; later calls use the cached answer.

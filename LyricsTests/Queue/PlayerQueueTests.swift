@@ -124,4 +124,19 @@ struct PlayerQueueTests {
         #expect(queue.loadedFor == "tr2")
         #expect(!queue.isLoading)
     }
+
+    @Test func resetTellsAnOpenQueueToLoadAgain() async throws {
+        spotify.stub("GET", "me/player/queue", fixture: "queue")
+        let queue = makeQueue()
+        _ = try await queue.upcoming(after: "tr1", maxAge: 30)
+        let before = queue.resetCount
+
+        queue.reset()
+
+        #expect(queue.resetCount == before + 1)
+        // The queue view loads again for the same song, and it goes to Spotify.
+        _ = try await queue.upcoming(after: "tr1", maxAge: 3)
+        #expect(spotify.requests("GET", "me/player/queue").count == 2)
+        #expect(queue.loadedFor == "tr1")
+    }
 }
