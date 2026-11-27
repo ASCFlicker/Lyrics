@@ -51,6 +51,14 @@ final class StubSpotify: @unchecked Sendable {
         stub(method, path, .init(status: status, body: Data(json.utf8)))
     }
 
+    /// Answers each request from what it asked, for requests sent at the same time, whose
+    /// order isn't fixed.
+    func stub(_ method: String, _ path: String, respond: @escaping @Sendable (RecordedRequest) -> StubResponse) {
+        lock.withLock {
+            routes.append(Route(method: method, path: path, responses: [], respond: respond))
+        }
+    }
+
     /// Every request sent so far, oldest first.
     var requests: [RecordedRequest] {
         lock.withLock { recorded }
@@ -67,6 +75,9 @@ final class StubSpotify: @unchecked Sendable {
             guard let index = routes.lastIndex(where: { $0.method == record.method && $0.path == record.path }) else {
                 return .error(404, message: "No stub for \(record.method) \(record.path)")
             }
+            if let respond = routes[index].respond {
+                return respond(record)
+            }
             let response = routes[index].responses.count > 1
                 ? routes[index].responses.removeFirst()
                 : routes[index].responses[0]
@@ -78,6 +89,7 @@ final class StubSpotify: @unchecked Sendable {
         let method: String
         let path: String
         var responses: [StubResponse]
+        var respond: (@Sendable (RecordedRequest) -> StubResponse)?
     }
 }
 
