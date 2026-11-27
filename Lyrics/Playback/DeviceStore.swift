@@ -32,6 +32,8 @@ final class DeviceStore: ObservableObject {
     private let refreshAfterTransfer: Duration?
     private var lastRefresh: Date = .distantPast
     private var inFlight: Task<Void, Never>?
+    /// Bumped on `reset()` so an in-flight refresh or post-transfer refresh doesn't restore an old account's devices.
+    private var generation = 0
     private let logger = Logger(subsystem: "lyrics.app", category: "Devices")
 
     init(
@@ -70,28 +72,47 @@ final class DeviceStore: ObservableObject {
             return
         }
         guard force || Date().timeIntervalSince(lastRefresh) >= Self.minimumRefreshInterval else { return }
-        let task = Task { await load() }
+        let generation = self.generation
+        let task = Task { await load(generation: generation) }
         inFlight = task
         await task.value
-        inFlight = nil
+        if generation == self.generation {
+            inFlight = nil
+        }
     }
 
-    private func load() async {
+    /// Forgets the loaded devices, as after signing out or switching accounts.
+    func reset() {
+        generation += 1
+        inFlight?.cancel()
+        inFlight = nil
+        devices = []
+        hasLoaded = false
+        errorMessage = nil
+        transferringTo = nil
+        lastRefresh = .distantPast
+    }
+
+    private func load(generation: Int) async {
         lastRefresh = Date()
         #if DEBUG
         if DemoSong.isActive {
+            guard generation == self.generation else { return }
             if !hasLoaded { devices = Self.demoDevices }
             hasLoaded = true
             return
         }
         #endif
         do {
-            set(try await api.connectDevices())
+            let list = try await api.connectDevices()
+            guard generation == self.generation else { return }
+            set(list)
             hasLoaded = true
             errorMessage = nil
-        } catch is CancellationError {
-            // The view asking went away.
         } catch {
+            guard generation == self.generation else { return }
+            // The view asking went away or the session reset; neither is a failure to show.
+            guard !error.isCancellation else { return }
             logger.error("Listing devices failed: \(error.localizedDescription, privacy: .public)")
             errorMessage = error.localizedDescription
         }
@@ -122,8 +143,10 @@ final class DeviceStore: ObservableObject {
             markActive(id)
             onPlaybackChanged()
             if let refreshAfterTransfer {
+                let generation = self.generation
                 Task {
                     try? await Task.sleep(for: refreshAfterTransfer)
+                    guard generation == self.generation else { return }
                     await refresh(force: true)
                 }
             }

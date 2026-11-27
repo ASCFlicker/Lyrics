@@ -303,4 +303,49 @@ struct LibraryModelTests {
         #expect(model.recentlyPlayed.value?.isEmpty == false)
         #expect(spotify.requests.isEmpty)
     }
+
+    @Test func alphabeticalLoadWaitsForInFlightLoadMoreInsteadOfAborting() async {
+        spotify.stub(
+            "GET", "me/albums",
+            .json(LibraryTestData.savedAlbumsPage(["Zebra", "Mango"], hasNext: true)),
+            .json(LibraryTestData.savedAlbumsPage(["Apple"], hasNext: false))
+        )
+        let (model, _) = makeModel()
+        await model.load(.albums, sort: .recents)
+        #expect(model.albums.items.count == 2)
+
+        await spotify.tokens.hold()
+        let more = Task { await model.albums.loadMore() }
+        #expect(await waitUntil { await spotify.tokens.waiting == 1 })
+
+        let alpha = Task {
+            await model.load(.albums, sort: .alphabetical)
+            return model.albums.items.count
+        }
+        for _ in 0..<5 {
+            await Task.yield()
+        }
+        #expect(model.albums.items.count == 2)
+
+        await spotify.tokens.releaseAll()
+        _ = await more.value
+        let countAfterAlpha = await alpha.value
+
+        #expect(countAfterAlpha == 3)
+        #expect(model.albums.items.count == 3)
+        #expect(spotify.requests("GET", "me/albums").count == 2)
+    }
+
+    @Test func loadMoreDeduplicatesAcrossPages() async {
+        spotify.stub(
+            "GET", "me/albums",
+            .json(LibraryTestData.savedAlbumsPage(["Alpha", "Beta"], hasNext: true)),
+            .json(LibraryTestData.savedAlbumsPage(["Beta", "Gamma"], hasNext: false))
+        )
+        let (model, _) = makeModel()
+        await model.load(.albums, sort: .recents)
+        _ = await model.albums.loadMore()
+
+        #expect(model.albums.items.count == 3)
+    }
 }

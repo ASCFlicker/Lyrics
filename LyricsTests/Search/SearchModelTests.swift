@@ -79,6 +79,28 @@ struct SearchModelTests {
         #expect(spotify.requests("GET", "search").count == 1)
     }
 
+    @Test func submitWhileIdenticalQueryIsInFlightDoesNotSendDuplicate() async throws {
+        spotify.stub("GET", "search", fixture: "search_all")
+        let model = makeModel(debounce: .seconds(30))
+
+        await spotify.tokens.hold()
+        model.query = "night"
+        model.submit()
+        #expect(await waitUntil { await spotify.tokens.waiting == 1 })
+
+        model.submit()
+        for _ in 0..<5 {
+            await Task.yield()
+        }
+        #expect(await spotify.tokens.waiting == 1)
+
+        await spotify.tokens.releaseAll()
+        await model.waitForSearch()
+
+        #expect(spotify.requests("GET", "search").count == 1)
+        #expect(model.resultsQuery == "night")
+    }
+
     @Test func spacesAtTheEndDontSearchAgain() async throws {
         spotify.stub("GET", "search", fixture: "search_all")
         let model = makeModel()

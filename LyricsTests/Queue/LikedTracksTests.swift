@@ -82,4 +82,20 @@ struct LikedTracksTests {
 
         #expect(spotify.requests.isEmpty)
     }
+
+    @Test func sharedStoreSyncsSavedStateAndRevision() async throws {
+        spotify.stub("GET", "me/library/contains", json: "[false]")
+        spotify.stub("PUT", "me/library", .noContent)
+        let store = LibraryStore(api: spotify.api, isDemo: false)
+        let liked = LikedTracks(api: spotify.api, store: store)
+
+        await liked.check("spotify:track:tr1")
+        #expect(liked.isSaved("spotify:track:tr1") == false)
+        #expect(store.savedState(for: "spotify:track:tr1") == false)
+
+        await liked.toggle("spotify:track:tr1")
+        #expect(liked.isSaved("spotify:track:tr1") == true)
+        #expect(store.savedState(for: "spotify:track:tr1") == true)
+        #expect(store.revision == 1)
+    }
 }

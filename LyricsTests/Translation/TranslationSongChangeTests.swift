@@ -12,17 +12,15 @@ private final class Song: ObservableObject {
     @Published var trackID: String?
     @Published var languages: [Int: NLLanguage] = [:]
     @Published var model: LyricsTranslation.Model?
-    var translated = TranslatedLyrics()
+    @Published var translated = TranslatedLyrics()
 }
 
 private struct Host: View {
     @ObservedObject var song: Song
-    @State private var translated = TranslatedLyrics()
 
     var body: some View {
         Color.black
-            .modifier(LyricsTranslationModifier(lines: song.lines, trackID: song.trackID, languages: song.languages, model: song.model, currentIndex: 0, translated: $translated))
-            .onChange(of: translated, initial: true) { song.translated = translated }
+            .modifier(LyricsTranslationModifier(lines: song.lines, trackID: song.trackID, languages: song.languages, model: song.model, currentIndex: 0, translated: $song.translated))
     }
 }
 

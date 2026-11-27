@@ -107,6 +107,26 @@ final class PlaybackCoordinator: ObservableObject {
                 }
             }
             .store(in: &cancellables)
+
+        // Ensure revoked sessions (400/401 on token refresh) stop playback and clear caches just like manual logout.
+        SpotifyAuthService.shared.$isAuthenticated
+            .removeDuplicates()
+            .dropFirst()
+            .sink { [weak self] authenticated in
+                if !authenticated {
+                    self?.stop()
+                }
+            }
+            .store(in: &cancellables)
+
+        // Switching accounts via "Sign in again" resets per-account caches even without logging out first.
+        SpotifyAuthService.shared.$signInGeneration
+            .removeDuplicates()
+            .dropFirst()
+            .sink { _ in
+                Self.resetAccountState()
+            }
+            .store(in: &cancellables)
     }
 
     func start() {
@@ -124,10 +144,20 @@ final class PlaybackCoordinator: ObservableObject {
         tickTask?.cancel()
         tickTask = nil
         upNextTask?.cancel()
+        upNextTask = nil
+        loadTask?.cancel()
+        loadTask = nil
+        loadGeneration += 1
         player.stop()
         // The next sign-in may be another account.
+        Self.resetAccountState()
+    }
+
+    private static func resetAccountState() {
         PlayerQueue.shared.reset()
         LikedTracks.shared.reset()
+        LibraryStore.shared.clear()
+        DeviceStore.shared.reset()
     }
 
     // MARK: Playback control
@@ -165,6 +195,11 @@ final class PlaybackCoordinator: ObservableObject {
     private func trackChanged(to track: Track?) {
         upNextTask?.cancel()
         self.track = track
+        isPlaying = player.isPlaying
+        let progress = player.progressMs(clampedTo: track?.durationMs)
+        if clock.progressMs != progress {
+            clock.progressMs = progress
+        }
         lines = []
         current = 0..<0
         instrumentalBreak = nil

@@ -86,7 +86,7 @@ final class LyricsMiniWindowController: NSObject, ObservableObject {
     private var hasOtherWindows: Bool { !mainWindows.isEmpty }
 
     private func makePanel() -> NSPanel {
-        let visible = (NSScreen.main ?? NSScreen.screens[0]).visibleFrame
+        let visible = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
         let panel = LyricsMiniPanel.make(
             contentRect: LyricsMiniWindowLayout.defaultFrame(in: visible),
             rootView: LyricsMiniWindowView(controller: self)
@@ -272,7 +272,10 @@ final class LyricsMiniPanel: NSPanel {
     override func keyDown(with event: NSEvent) {
         switch event.keyCode {
         case 53: LyricsMiniWindowController.shared.hide()
-        case 49: LyricsMiniWindowController.shared.togglePlayPause()
+        case 49:
+            if LyricsMiniWindowController.shared.canControlPlayback {
+                LyricsMiniWindowController.shared.togglePlayPause()
+            }
         default: super.keyDown(with: event)
         }
     }

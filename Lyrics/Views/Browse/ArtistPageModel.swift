@@ -31,15 +31,17 @@ final class ArtistPageModel: ObservableObject {
 
     private let api: SpotifyAPI
     private let playService: PlayService
+    private let store: LibraryStore?
     /// Bumped by `load`, so an earlier load still filling in the page stops.
     private var generation = 0
     /// The page went away before every section loaded, so the next visit loads it again.
     private var wasInterrupted = false
 
-    init(id: String, api: SpotifyAPI = .shared, playService: PlayService? = nil) {
+    init(id: String, api: SpotifyAPI = .shared, playService: PlayService? = nil, store: LibraryStore? = nil) {
         self.id = id
         self.api = api
         self.playService = playService ?? .shared
+        self.store = store ?? (api === SpotifyAPI.shared ? .shared : nil)
     }
 
     func loadIfNeeded() async {
@@ -57,6 +59,7 @@ final class ArtistPageModel: ObservableObject {
     func load() async {
         generation += 1
         let generation = generation
+        let hadInterrupted = wasInterrupted
         wasInterrupted = false
         if artist == nil { state = .loading }
         async let following = followState()
@@ -69,8 +72,12 @@ final class ArtistPageModel: ObservableObject {
             guard generation == self.generation else { return }
             if error.isCancellation {
                 // The page went away before the artist came. That isn't a failure: the next
-                // `loadIfNeeded` starts over.
-                if artist == nil { state = .idle }
+                // `loadIfNeeded` starts over (and preserves an earlier shelf interruption if any).
+                if artist == nil {
+                    state = .idle
+                } else if hadInterrupted {
+                    wasInterrupted = true
+                }
             } else if artist == nil {
                 state = .failed(error.localizedDescription)
             }
@@ -124,17 +131,19 @@ final class ArtistPageModel: ObservableObject {
     /// Loads the next page of a section, from its last album's `onAppear`.
     func loadMore(_ group: ArtistAlbumGroup) async {
         guard var shelf = shelves[group], let page = shelf.lastPage, page.hasMore, !shelf.isLoadingMore else { return }
+        let generation = self.generation
         shelf.isLoadingMore = true
         shelves[group] = shelf
         let next = try? await api.nextPage(after: page)
-        shelf.isLoadingMore = false
+        guard generation == self.generation, var current = shelves[group] else { return }
+        current.isLoadingMore = false
         if let next {
             // Spotify sometimes repeats an album across pages.
-            let known = Set(shelf.albums.map(\.id))
-            shelf.albums += next.items.filter { !known.contains($0.id) }
-            shelf.lastPage = next
+            let known = Set(current.albums.map(\.id))
+            current.albums += next.items.filter { !known.contains($0.id) }
+            current.lastPage = next
         }
-        shelves[group] = shelf
+        shelves[group] = current
     }
 
     // MARK: Display
@@ -182,7 +191,11 @@ final class ArtistPageModel: ObservableObject {
         followError = nil
         isFollowing = !current
         do {
-            try await api.setFollowing(!current, artistURI: artist.uri)
+            if let store {
+                try await store.setSaved(!current, uris: [artist.uri])
+            } else {
+                try await api.setFollowing(!current, artistURI: artist.uri)
+            }
         } catch {
             isFollowing = current
             followError = current ? "Couldn't unfollow \(artist.name)" : "Couldn't follow \(artist.name)"

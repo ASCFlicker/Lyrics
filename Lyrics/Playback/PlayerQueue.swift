@@ -20,7 +20,8 @@ final class PlayerQueue {
     private let api: SpotifyAPI
     private let now: () -> Date
     private var fetchedAt = Date.distantPast
-    private var inFlight: Task<[Track], Error>?
+    private var generation = 0
+    private var inFlight: (trackID: String?, task: Task<[Track], Error>)?
 
     init(api: SpotifyAPI = .shared, now: @escaping () -> Date = Date.init) {
         self.api = api
@@ -33,7 +34,11 @@ final class PlayerQueue {
             return upNext
         }
         if let inFlight {
-            return try await inFlight.value
+            if inFlight.trackID == trackID {
+                return try await inFlight.task.value
+            }
+            // The playing song changed while an earlier queue fetch was in flight; replace it.
+            inFlight.task.cancel()
         }
         #if DEBUG
         // The demo has no Spotify to ask, so it shows a made-up queue.
@@ -41,14 +46,19 @@ final class PlayerQueue {
         #else
         let demo = false
         #endif
+        generation += 1
+        let generation = self.generation
         let task = Task { [api] in demo ? Self.demoQueue : try await api.queue() }
-        inFlight = task
+        inFlight = (trackID, task)
         isLoading = true
         defer {
-            inFlight = nil
-            isLoading = false
+            if generation == self.generation {
+                inFlight = nil
+                isLoading = false
+            }
         }
         let tracks = try await task.value
+        guard generation == self.generation else { throw CancellationError() }
         upNext = tracks
         loadedFor = trackID
         fetchedAt = now()
@@ -79,7 +89,8 @@ final class PlayerQueue {
 
     /// Forgets everything, as after logging out.
     func reset() {
-        inFlight?.cancel()
+        generation += 1
+        inFlight?.task.cancel()
         inFlight = nil
         upNext = []
         loadedFor = nil

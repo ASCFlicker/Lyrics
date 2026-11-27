@@ -38,7 +38,10 @@ struct LibraryView: View {
                 ToolbarItem(placement: .primaryAction) {
                     // Creates a playlist and opens it; the list picks it up on the way back.
                     NewPlaylistButton { _ in
-                        Task { await model.playlists.reload() }
+                        Task {
+                            await model.playlists.reload()
+                            await model.load(.playlists, sort: sort)
+                        }
                     }
                 }
             }

@@ -490,7 +490,12 @@ struct LyricsTranslationModifier: ViewModifier {
         // Keep whatever finished, even if the song changed partway through.
         await LyricsCache.shared.addTranslations(fresh, for: trackID, key: key)
         // Then the next language, unless a refresh started over meanwhile.
-        guard generation == self.generation, !Task.isCancelled else { return }
+        guard generation == self.generation else { return }
+        if Task.isCancelled {
+            activeLanguage = nil
+            show(trackID: trackID)
+            return
+        }
         startGroup(from: groupIndex + 1, model: model, trackID: trackID)
     }
 }

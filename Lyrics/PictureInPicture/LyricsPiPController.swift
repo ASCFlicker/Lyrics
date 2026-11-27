@@ -34,6 +34,7 @@ final class LyricsPiPController: NSObject, ObservableObject {
     /// How many source views are on screen; the window can start from any of them.
     private var visibleSources = 0
     private var keepAlive: AVAudioPlayer?
+    private var interruptionObserver: (any NSObjectProtocol)?
     private let coordinator = PlaybackCoordinator.shared
 
     private override init() {
@@ -43,6 +44,17 @@ final class LyricsPiPController: NSObject, ObservableObject {
         CMTimebaseCreateWithSourceClock(allocator: kCFAllocatorDefault, sourceClock: CMClockGetHostTimeClock(), timebaseOut: &timebase)
         clock = timebase
         displayLayer.controlTimebase = timebase
+        interruptionObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: AVAudioSession.sharedInstance(),
+            queue: .main
+        ) { [weak self] notification in
+            let rawType = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+            let rawOptions = notification.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt
+            MainActor.assumeIsolated {
+                self?.handleAudioInterruption(typeRaw: rawType, optionsRaw: rawOptions)
+            }
+        }
     }
 
     // MARK: Starting and stopping
@@ -290,6 +302,16 @@ final class LyricsPiPController: NSObject, ObservableObject {
         keepAlive?.stop()
     }
 
+    private func handleAudioInterruption(typeRaw: UInt?, optionsRaw: UInt?) {
+        guard let typeRaw, let type = AVAudioSession.InterruptionType(rawValue: typeRaw) else { return }
+        if type == .ended, isActive {
+            let options = optionsRaw.map(AVAudioSession.InterruptionOptions.init(rawValue:)) ?? []
+            if options.contains(.shouldResume) || keepAlive?.isPlaying == false {
+                startKeepAlive()
+            }
+        }
+    }
+
     /// One second of silent 16-bit mono WAV.
     private static let silence: Data = {
         let sampleRate: UInt32 = 8000
@@ -357,6 +379,10 @@ extension LyricsPiPController: AVPictureInPictureControllerDelegate {
 extension LyricsPiPController: AVPictureInPictureSampleBufferPlaybackDelegate {
     nonisolated func pictureInPictureController(_ controller: AVPictureInPictureController, setPlaying playing: Bool) {
         MainActor.assumeIsolated {
+            guard SpotifyAuthService.shared.canControlPlayback else {
+                syncTimeline()
+                return
+            }
             if playing != coordinator.isPlaying {
                 coordinator.togglePlayPause()
             }
@@ -392,6 +418,7 @@ extension LyricsPiPController: AVPictureInPictureSampleBufferPlaybackDelegate {
         completion completionHandler: @escaping () -> Void
     ) {
         MainActor.assumeIsolated {
+            guard SpotifyAuthService.shared.canControlPlayback else { return }
             if skipInterval.seconds > 0 {
                 coordinator.skipToNext()
             } else {

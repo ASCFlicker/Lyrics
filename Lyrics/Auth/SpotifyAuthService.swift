@@ -19,7 +19,7 @@ final class SpotifyAuthService: NSObject, ObservableObject {
     /// before they were added. Signing in again grants them all at once.
     @Published private(set) var missingScopes: Set<String> = []
     /// Bumped on each completed sign-in, which may be a different account ("Not you?").
-    private(set) var signInGeneration = 0
+    @Published private(set) var signInGeneration = 0
 
     private var codeVerifier: String?
     /// The `state` sent with the sign-in; the callback must bring it back unchanged.

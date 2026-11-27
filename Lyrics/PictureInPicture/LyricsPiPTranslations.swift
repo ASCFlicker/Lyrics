@@ -19,6 +19,8 @@ final class LyricsPiPTranslations {
     private let coordinator = PlaybackCoordinator.shared
     /// Now Playing's translations, for whichever song it last showed.
     private var live = TranslatedLyrics()
+    /// Whether Now Playing is currently mounted on screen and translating live.
+    private var isNowPlayingVisible = false
     /// What's saved or was translated here, for `loaded`.
     private var saved: [Int: String] = [:]
     private var loaded: Request?
@@ -31,6 +33,10 @@ final class LyricsPiPTranslations {
         let preferred: LyricsTranslation.Model
     }
 
+    func setNowPlayingVisible(_ visible: Bool) {
+        isNowPlayingVisible = visible
+    }
+
     /// Now Playing's latest translations.
     func publish(_ translated: TranslatedLyrics) {
         live = translated
@@ -40,6 +46,7 @@ final class LyricsPiPTranslations {
     func lines() -> [Int: String] {
         let enabled = UserDefaults.standard.bool(forKey: "showTranslation")
         guard enabled, let trackID = coordinator.track?.id, !coordinator.lines.isEmpty else {
+            reset()
             return [:]
         }
         let preferred = UserDefaults.standard.string(forKey: "translationModel").flatMap(LyricsTranslation.Model.init) ?? .fast
@@ -48,6 +55,15 @@ final class LyricsPiPTranslations {
             load(request)
         }
         return Self.shown(enabled: enabled, trackID: trackID, live: live, saved: loaded == request ? saved : [:])
+    }
+
+    private func reset() {
+        if loading != nil || loaded != nil || !saved.isEmpty {
+            loading?.cancel()
+            loading = nil
+            loaded = nil
+            saved = [:]
+        }
     }
 
     /// What the window shows: Now Playing's translations when they're for `trackID`, over
@@ -74,7 +90,8 @@ final class LyricsPiPTranslations {
 
             // Give Now Playing, if it's on screen, the chance to translate this song itself.
             try? await Task.sleep(for: Self.nowPlayingGrace)
-            guard !Task.isCancelled, self.loaded == request, self.live.trackID != request.trackID else { return }
+            guard !Task.isCancelled, self.loaded == request else { return }
+            if self.isNowPlayingVisible, self.live.trackID == request.trackID { return }
             await LyricsTranslation.prepare(lines: lines, trackID: request.trackID, languages: languages, preferred: request.preferred)
             let all = await LyricsTranslation.saved(lines: lines, trackID: request.trackID, languages: languages, model: model)
             guard !Task.isCancelled, self.loaded == request else { return }

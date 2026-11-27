@@ -30,6 +30,8 @@ final class LibraryStore: ObservableObject {
     private var cacheOrder: [String] = []
     /// Checks in flight, so asking twice for the same URI sends one request.
     private var pending: [String: Task<Void, Error>] = [:]
+    /// Bumped on `clear()` so checks already in flight don't repopulate after sign-out.
+    private var generation = 0
     private let logger = Logger(subsystem: "lyrics.app", category: "LibraryStore")
 
     init(api: SpotifyAPI = .shared, isDemo: Bool? = nil) {
@@ -65,10 +67,12 @@ final class LibraryStore: ObservableObject {
             if isDemo {
                 remember(missing, saved: false)
             } else {
+                let generation = self.generation
                 for chunk in missing.chunked(into: SpotifyAPI.libraryURIsPerRequest) {
                     let task = Task { [api] in
                         let answers = try await api.libraryContains(chunk)
                         await MainActor.run {
+                            guard generation == self.generation else { return }
                             self.remember(Array(chunk.prefix(answers.count)), answers: answers)
                         }
                     }
@@ -144,6 +148,9 @@ final class LibraryStore: ObservableObject {
 
     /// Forgets every answer, as after signing out.
     func clear() {
+        generation += 1
+        for task in pending.values { task.cancel() }
+        pending = [:]
         savedStates = [:]
         cacheOrder = []
     }
