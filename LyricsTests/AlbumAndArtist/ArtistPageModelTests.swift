@@ -260,4 +260,37 @@ struct ArtistPageModelTests {
         #expect(store.savedState(for: "spotify:artist:ar1") == true)
         #expect(store.revision == 1)
     }
+
+    @Test func refreshThatCantReloadARowLeavesItAbleToLoadMore() async {
+        stubArtist()
+        let model = makeModel()
+        await model.load()
+
+        await spotify.tokens.hold()
+        let more = Task { await model.loadMore(.album) }
+        #expect(await waitUntil { await spotify.tokens.waiting == 1 })
+
+        // Pull to refresh while the albums row loads more, and the row's first page fails.
+        spotify.stub(
+            "GET", "artists/ar1/albums",
+            .fixture("artist_albums_album_page2"),
+            .error(500, message: "Down"),
+            .fixture("artist_albums_single"),
+            Self.emptyPage,
+            .fixture("artist_albums_appears_on"),
+            .fixture("artist_albums_album_page2")
+        )
+        let refresh = Task { await model.load() }
+        #expect(await waitUntil { await spotify.tokens.waiting >= 2 })
+        await spotify.tokens.releaseAll()
+        await more.value
+        await refresh.value
+
+        // The row the refresh couldn't replace isn't stuck loading.
+        #expect(model.albums(in: .album).map(\.id) == ["al1", "al0"])
+        #expect(model.shelves[.album]?.isLoadingMore == false)
+
+        await model.loadMore(.album)
+        #expect(model.albums(in: .album).map(\.id) == ["al1", "al0", "alx"])
+    }
 }

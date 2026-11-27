@@ -39,7 +39,8 @@ final class PlaylistPageModel: ObservableObject {
     private var generation = 0
     /// Edits run one at a time, in order, so each sends the snapshot the previous one returned.
     private var editQueue: Task<Void, Never>?
-    /// Bumped when an edit fails or a reload invalidates older queued edits.
+    /// Bumped when an edit fails, so the edits queued behind it, made against the list it had
+    /// changed, are dropped.
     private var editGeneration = 0
 
     /// Starts loading more this many rows before the end.
@@ -84,11 +85,11 @@ final class PlaylistPageModel: ObservableObject {
     }
 
     private func reload(waitForEdits: Bool) async {
+        // Edits made while this waits still go out: the list loads after them.
         if waitForEdits {
             await editQueue?.value
         }
         generation += 1
-        editGeneration += 1
         let generation = generation
         // A page still loading for the old list won't clear this itself, and would otherwise
         // stop the new list from ever loading more.

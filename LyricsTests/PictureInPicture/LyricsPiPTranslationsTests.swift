@@ -28,4 +28,34 @@ struct LyricsPiPTranslationsTests {
         let live = TranslatedLyrics(trackID: "previous", lines: [0: "wrong", 5: "wrong"])
         #expect(LyricsPiPTranslations.shown(enabled: true, trackID: "t1", live: live, saved: saved) == saved)
     }
+
+    @Test func translatesHereUnlessNowPlayingShowsAndTranslatesTheSong() {
+        #expect(LyricsPiPTranslations.leavesTranslatingToNowPlaying(isVisible: true, liveTrackID: "t1", trackID: "t1"))
+        // The main window closed, so Now Playing's last song doesn't count.
+        #expect(!LyricsPiPTranslations.leavesTranslatingToNowPlaying(isVisible: false, liveTrackID: "t1", trackID: "t1"))
+        #expect(!LyricsPiPTranslations.leavesTranslatingToNowPlaying(isVisible: true, liveTrackID: "previous", trackID: "t1"))
+    }
+
+    @Test func nowPlayingClosesOnlyWhenTheLastViewGoes() {
+        var presence = NowPlayingPresence()
+        // `#expect` can't call a mutating method, so each answer is kept first.
+        let firstAppears = presence.update(visible: true)
+        // Another window, or iPad's new view before the old one goes.
+        let secondAppears = presence.update(visible: true)
+        let oneGoes = presence.update(visible: false)
+        #expect(!firstAppears && !secondAppears && !oneGoes)
+        #expect(presence.isVisible)
+
+        let lastGoes = presence.update(visible: false)
+        #expect(lastGoes)
+        #expect(!presence.isVisible)
+
+        // An extra disappearance doesn't go below zero.
+        let extraGoes = presence.update(visible: false)
+        #expect(!extraGoes)
+        #expect(presence.count == 0)
+        let comesBack = presence.update(visible: true)
+        #expect(!comesBack)
+        #expect(presence.isVisible)
+    }
 }

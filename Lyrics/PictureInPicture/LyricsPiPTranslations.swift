@@ -19,8 +19,8 @@ final class LyricsPiPTranslations {
     private let coordinator = PlaybackCoordinator.shared
     /// Now Playing's translations, for whichever song it last showed.
     private var live = TranslatedLyrics()
-    /// Whether Now Playing is currently mounted on screen and translating live.
-    private var isNowPlayingVisible = false
+    /// The Now Playing views on screen, which translate the song themselves.
+    private var nowPlaying = NowPlayingPresence()
     /// What's saved or was translated here, for `loaded`.
     private var saved: [Int: String] = [:]
     private var loaded: Request?
@@ -33,8 +33,14 @@ final class LyricsPiPTranslations {
         let preferred: LyricsTranslation.Model
     }
 
+    /// A Now Playing view came on screen or went away.
     func setNowPlayingVisible(_ visible: Bool) {
-        isNowPlayingVisible = visible
+        if nowPlaying.update(visible: visible) {
+            // The last one went away (the Mac's main window closed, say), maybe partway through
+            // translating this song, which `load` left to it. Starting over from what's saved
+            // translates the rest here.
+            loaded = nil
+        }
     }
 
     /// Now Playing's latest translations.
@@ -74,6 +80,12 @@ final class LyricsPiPTranslations {
         return saved.merging(live.lines) { _, live in live }
     }
 
+    /// Whether a song is left for Now Playing to translate: only while it's on screen and
+    /// already translating that song.
+    nonisolated static func leavesTranslatingToNowPlaying(isVisible: Bool, liveTrackID: String?, trackID: String) -> Bool {
+        isVisible && liveTrackID == trackID
+    }
+
     private func load(_ request: Request) {
         loading?.cancel()
         loaded = request
@@ -91,12 +103,29 @@ final class LyricsPiPTranslations {
             // Give Now Playing, if it's on screen, the chance to translate this song itself.
             try? await Task.sleep(for: Self.nowPlayingGrace)
             guard !Task.isCancelled, self.loaded == request else { return }
-            if self.isNowPlayingVisible, self.live.trackID == request.trackID { return }
+            if Self.leavesTranslatingToNowPlaying(isVisible: self.nowPlaying.isVisible, liveTrackID: self.live.trackID, trackID: request.trackID) {
+                return
+            }
             await LyricsTranslation.prepare(lines: lines, trackID: request.trackID, languages: languages, preferred: request.preferred)
             let all = await LyricsTranslation.saved(lines: lines, trackID: request.trackID, languages: languages, model: model)
             guard !Task.isCancelled, self.loaded == request else { return }
             self.saved = all
         }
+    }
+}
+
+/// Counts the Now Playing views on screen. The Mac can have several windows, and on iPad one
+/// view can appear before the one it replaces goes away, so a single flag could end up wrong.
+struct NowPlayingPresence: Equatable {
+    private(set) var count = 0
+
+    var isVisible: Bool { count > 0 }
+
+    /// Counts a view coming on screen or going away. Returns whether the last one just went.
+    mutating func update(visible: Bool) -> Bool {
+        let wasVisible = isVisible
+        count = visible ? count + 1 : max(0, count - 1)
+        return wasVisible && !isVisible
     }
 }
 

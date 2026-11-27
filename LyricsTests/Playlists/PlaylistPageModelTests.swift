@@ -369,4 +369,30 @@ struct PlaylistPageModelTests {
         let json = try #require(spotify.requests("PUT", "playlists/pl1").first?.json)
         #expect(json as NSDictionary == ["name": "Renamed"] as NSDictionary)
     }
+
+    @Test func editMadeWhileARefreshWaitsStillGoesOut() async throws {
+        spotify.stub("GET", "playlists/pl1", json: PlaylistJSON.playlist(items: PlaylistJSON.page(["a", "b", "c"])))
+        spotify.stub("DELETE", "playlists/pl1/items", .json(#"{"snapshot_id": "snap2"}"#), .json(#"{"snapshot_id": "snap3"}"#))
+        let model = spotify.playlistPage()
+        await model.loadIfNeeded()
+
+        await spotify.tokens.hold()
+        model.remove(at: [0])
+        #expect(await waitUntil { await spotify.tokens.waiting == 1 })
+
+        // A pull to refresh waits for that removal; another removal comes in meanwhile.
+        let refresh = Task { await model.reload() }
+        for _ in 0..<5 {
+            await Task.yield()
+        }
+        model.remove(at: [0])
+
+        await spotify.tokens.releaseAll()
+        await refresh.value
+        await model.finishEdits()
+
+        let removed = spotify.requests("DELETE", "playlists/pl1/items").compactMap { $0.json?["items"] as? [[String: String]] }
+        #expect(removed == [[["uri": "spotify:track:a"]], [["uri": "spotify:track:b"]]])
+        #expect(model.editError == nil)
+    }
 }

@@ -42,12 +42,18 @@ struct QueueView: View {
             }
         }
         .animation(.easeInOut(duration: 0.25), value: playService.errorMessage ?? playService.confirmation)
-        // Loads when it opens, and again whenever the song changes while it's open.
-        .task(id: player.track?.id) { await load(maxAge: 3) }
+        // Loads when it opens, and again whenever the song changes while it's open, or the queue
+        // was forgotten (signing in again does that).
+        .task(id: LoadKey(trackID: player.track?.id, resetCount: queue.resetCount)) { await load(maxAge: 3) }
         // "Go to Album" from a row switches sections; the lyrics should be back on return.
         .onChange(of: navigation?.selection) { onClose() }
         // The same on iPhone, where it puts the player away instead.
         .onChange(of: navigation?.isNowPlayingExpanded) { onClose() }
+    }
+
+    private struct LoadKey: Equatable {
+        let trackID: String?
+        let resetCount: Int
     }
 
     private var header: some View {
