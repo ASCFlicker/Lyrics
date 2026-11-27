@@ -173,10 +173,9 @@ struct PlaylistView: View {
         return parts.joined(separator: " · ")
     }
 
-    /// `48 min`, or `2 hr 10 min`.
+    /// `48 min`, `1 hr` or `2 hr 10 min`, as on album pages.
     static func formatTotal(ms: Int) -> String {
-        let minutes = max(1, Int((Double(ms) / 60_000).rounded()))
-        return minutes >= 60 ? "\(minutes / 60) hr \(minutes % 60) min" : "\(minutes) min"
+        AlbumPageModel.formatTotal(ms: ms)
     }
 
     @ViewBuilder

@@ -31,6 +31,10 @@ final class ArtistPageModel: ObservableObject {
 
     private let api: SpotifyAPI
     private let playService: PlayService
+    /// Bumped by `load`, so an earlier load still filling in the page stops.
+    private var generation = 0
+    /// The page went away before every section loaded, so the next visit loads it again.
+    private var wasInterrupted = false
 
     init(id: String, api: SpotifyAPI = .shared, playService: PlayService? = nil) {
         self.id = id
@@ -39,7 +43,11 @@ final class ArtistPageModel: ObservableObject {
     }
 
     func loadIfNeeded() async {
-        if case .idle = state { await load() }
+        if case .idle = state {
+            await load()
+        } else if wasInterrupted {
+            await load()
+        }
     }
 
     /// Loads the artist and whether the user follows them together, then the first page of
@@ -47,36 +55,70 @@ final class ArtistPageModel: ObservableObject {
     /// the page never fires a burst of requests. Only the artist itself has to load; a section
     /// or the follow check that fails is left out.
     func load() async {
+        generation += 1
+        let generation = generation
+        wasInterrupted = false
         if artist == nil { state = .loading }
         async let following = followState()
         do {
-            artist = try await api.artist(id: id)
+            let loaded = try await api.artist(id: id)
+            guard generation == self.generation else { return }
+            artist = loaded
             state = .loaded(())
-        } catch is CancellationError {
-            return
         } catch {
-            if artist == nil { state = .failed(error.localizedDescription) }
+            guard generation == self.generation else { return }
+            if error.isCancellation {
+                // The page went away before the artist came. That isn't a failure: the next
+                // `loadIfNeeded` starts over.
+                if artist == nil { state = .idle }
+            } else if artist == nil {
+                state = .failed(error.localizedDescription)
+            }
             return
         }
-        isFollowing = await following
 
-        isLoadingShelves = true
-        defer { isLoadingShelves = false }
-        for group in ArtistAlbumGroup.allCases {
-            guard !Task.isCancelled else { return }
-            if let shelf = await firstShelf(group) {
-                shelves[group] = shelf
+        do {
+            let followed = try await following
+            guard generation == self.generation else { return }
+            isFollowing = followed
+
+            isLoadingShelves = true
+            defer { if generation == self.generation { isLoadingShelves = false } }
+            for group in ArtistAlbumGroup.allCases {
+                try Task.checkCancellation()
+                let shelf = try await firstShelf(group)
+                guard generation == self.generation else { return }
+                if let shelf {
+                    shelves[group] = shelf
+                }
             }
+        } catch {
+            // Only an interruption gets here: what loaded stays, and the next visit fills in
+            // the rest.
+            if generation == self.generation { wasInterrupted = true }
         }
     }
 
-    private func firstShelf(_ group: ArtistAlbumGroup) async -> Shelf? {
-        guard let page = try? await api.artistAlbums(id: id, group: group) else { return nil }
-        return Shelf(albums: page.items, lastPage: page)
+    /// The first page of a section; `nil` when it fails, which leaves the section out. Throws
+    /// only when interrupted, so the section isn't mistaken for an empty one.
+    private func firstShelf(_ group: ArtistAlbumGroup) async throws -> Shelf? {
+        do {
+            let page = try await api.artistAlbums(id: id, group: group)
+            return Shelf(albums: page.items, lastPage: page)
+        } catch {
+            if error.isCancellation { throw error }
+            return nil
+        }
     }
 
-    private func followState() async -> Bool? {
-        try? await api.isFollowing(artistURI: "spotify:artist:\(id)")
+    /// `nil` when Spotify won't say, which hides the button. Throws only when interrupted.
+    private func followState() async throws -> Bool? {
+        do {
+            return try await api.isFollowing(artistURI: "spotify:artist:\(id)")
+        } catch {
+            if error.isCancellation { throw error }
+            return nil
+        }
     }
 
     /// Loads the next page of a section, from its last album's `onAppear`.

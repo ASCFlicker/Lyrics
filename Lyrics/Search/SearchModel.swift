@@ -113,14 +113,10 @@ final class SearchModel {
             resultsQuery = query
         } catch {
             // Cancelled because the query changed: the newer search takes over.
-            guard !Task.isCancelled, !Self.isCancellation(error) else { return }
+            guard !Task.isCancelled, !error.isCancellation else { return }
             state = .failed(error.localizedDescription)
             resultsQuery = query
         }
         isSearching = false
-    }
-
-    private static func isCancellation(_ error: Error) -> Bool {
-        error is CancellationError || (error as? URLError)?.code == .cancelled
     }
 }

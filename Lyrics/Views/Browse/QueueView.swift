@@ -163,9 +163,9 @@ struct QueueView: View {
         do {
             _ = try await queue.upcoming(after: player.track?.id, maxAge: maxAge)
             errorMessage = nil
-        } catch is CancellationError {
-            // The queue closed or the song changed; the next load takes over.
         } catch {
+            // Interrupted (the queue closed or the song changed): the next load takes over.
+            guard !error.isCancellation else { return }
             errorMessage = error.localizedDescription
         }
     }

@@ -59,6 +59,7 @@ final class LibraryPager<Item: Decodable & Sendable>: ObservableObject {
     func reload() async {
         generation += 1
         let generation = generation
+        let wasStale = isStale
         isStale = false
         isLoadingMore = false
         if items.isEmpty { state = .loading }
@@ -70,7 +71,14 @@ final class LibraryPager<Item: Decodable & Sendable>: ObservableObject {
             total = page?.total
             state = .loaded(())
         } catch {
-            guard generation == self.generation, !(error is CancellationError) else { return }
+            guard generation == self.generation else { return }
+            if error.isCancellation {
+                // Whoever asked went away (another filter was picked, the page closed). That
+                // isn't a failure: the next `loadIfNeeded` starts over.
+                if state.isLoading { state = .idle }
+                isStale = wasStale
+                return
+            }
             state = .failed(error.localizedDescription)
         }
     }

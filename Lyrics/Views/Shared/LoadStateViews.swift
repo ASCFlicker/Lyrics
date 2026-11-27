@@ -47,10 +47,13 @@ struct LoadingContent<Value, Content: View>: View {
         if state.value == nil { state = .loading }
         do {
             state = .loaded(try await load())
-        } catch is CancellationError {
-            // The view went away; keep what's there.
         } catch {
-            state = .failed(error.localizedDescription)
+            if error.isCancellation {
+                // The view went away: keep what's there, or start over when it's back.
+                if state.isLoading { state = .idle }
+            } else {
+                state = .failed(error.localizedDescription)
+            }
         }
     }
 }

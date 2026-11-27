@@ -92,7 +92,7 @@ struct AddToPlaylistSheet: View {
         case .idle, .loading:
             LoadingStateView()
         case .failed(let message):
-            ErrorStateView(message: message)
+            ErrorStateView(message: message) { Task { await model.reload() } }
         case .loaded:
             List {
                 Button {
