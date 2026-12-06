@@ -138,10 +138,18 @@ enum NowPlayingHandlePlacement {
     static let statusBarThreshold: CGFloat = 20
     /// How far the handle sits from the screen's edge when nothing is above it.
     static let edgeClearance: CGFloat = 14
+    /// The handle's height.
+    static let height: CGFloat = 5
 
     /// The space above the handle, inside the safe area.
     static func topPadding(safeAreaTop: CGFloat) -> CGFloat {
         safeAreaTop < statusBarThreshold ? edgeClearance : 1
+    }
+
+    /// How far the handle reaches below the top of the safe area. The player's pieces start
+    /// below this, so the handle doesn't sit on them.
+    static func bottom(safeAreaTop: CGFloat) -> CGFloat {
+        topPadding(safeAreaTop: safeAreaTop) + height
     }
 
     /// How tall the handle's touch area is, from the top of the safe area, so it reaches a

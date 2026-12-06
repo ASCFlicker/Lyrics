@@ -120,7 +120,13 @@ struct NowPlayingView: View {
     private func layout(isLandscape: Bool) -> some View {
         let style = trackInfoStyle(isLandscape: isLandscape)
         let hidesPlayer = isLandscape && playerHidden
-        return NowPlayingLayout(isLarge: isLarge, artworkEnlarged: artworkEnlarged, playerHidden: hidesPlayer) {
+        let handleBottom = dismissal == nil ? 0 : NowPlayingHandlePlacement.bottom(safeAreaTop: safeAreaTop)
+        return NowPlayingLayout(
+            isLarge: isLarge,
+            artworkEnlarged: artworkEnlarged,
+            playerHidden: hidesPlayer,
+            handleBottom: handleBottom
+        ) {
             if isLandscape {
                 // Behind the player, so a swipe on the space around its pieces hides it too.
                 Color.clear
@@ -190,7 +196,7 @@ struct NowPlayingView: View {
     private func dismissHandle(_ dismissal: NowPlayingDismissal) -> some View {
         Capsule()
             .fill(.white.opacity(0.35))
-            .frame(width: 36, height: 5)
+            .frame(width: 36, height: NowPlayingHandlePlacement.height)
             .padding(.top, NowPlayingHandlePlacement.topPadding(safeAreaTop: safeAreaTop))
             .frame(width: 120, height: NowPlayingHandlePlacement.touchHeight(safeAreaTop: safeAreaTop), alignment: .top)
             .background { Color.clear.contentShape(.rect).ignoresSafeArea(edges: .top) }
@@ -506,34 +512,70 @@ extension Animation {
     static let artworkResize = Animation.spring(response: 0.55, dampingFraction: 0.88)
 }
 
+/// Where portrait Now Playing starts on iPhone and iPad: the header of small art, title, and
+/// buttons, or the enlarged art.
+enum PortraitHeaderMetrics {
+    /// The header's usual distance from the top of the safe area. Under a status bar, the
+    /// handle that puts the player away fits in this space.
+    static let margin: CGFloat = 8
+    /// The space the header keeps below that handle, as it does under a status bar.
+    static let handleGap: CGFloat = 2
+
+    /// The header's top. Without a status bar above it, as on iPhone Duo's closed screen,
+    /// which keeps its status bar at the side, the handle moves down clear of the screen's
+    /// edge, and the header moves down below it, so the handle doesn't sit on the title or art.
+    static func top(in bounds: CGRect, handleBottom: CGFloat) -> CGFloat {
+        bounds.minY + max(margin, handleBottom + handleGap)
+    }
+}
+
 /// The iPhone's landscape Now Playing player column: art, title, and controls stacked as one
 /// block, kept inside even margins. The bounds are the safe area, which in landscape has no
 /// top inset, so without a margin the art would sit on the screen's top edge.
+///
+/// `controlsWidth` is the narrowest the controls can be. Their capsule of transport buttons
+/// keeps its size, so on a narrow landscape screen, like iPhone Duo's closed screen turned
+/// on its side, the column widens to hold it rather than letting it spill over the lyrics.
 enum PhoneLandscapeMetrics {
     /// Space between the safe area's edges and the content, top, bottom, and sides.
     static let margin: CGFloat = 20
-    /// Space between the art and the title, and between the title and the controls.
+    /// Space between the art and the title, and between the title and the controls; also
+    /// between the buttons in the top right corner and the lyrics under them.
     static let gap: CGFloat = 14
+    /// Space between the player column and the lyrics' lines.
+    static let lyricsGap: CGFloat = 32
+    /// Space between the enlarged art and the column of lyrics, title, and controls beside it.
+    static let enlargedGap: CGFloat = 32
+    /// The buttons' row is at least this tall, even before the first layout pass sizes them.
+    static let minimumButtonsHeight: CGFloat = 44
 
-    static func columnWidth(boundsWidth: CGFloat) -> CGFloat {
-        max(0, boundsWidth * 0.34)
+    /// A share of the screen, or as wide as the controls need, up to the space inside the margins.
+    static func columnWidth(boundsWidth: CGFloat, controlsWidth: CGFloat) -> CGFloat {
+        max(0, min(max(boundsWidth * 0.34, controlsWidth), boundsWidth - margin * 2))
     }
 
     /// The art's side: as large as the margins leave room for, up to a share of the screen,
     /// and smaller when large text makes the title or controls taller.
-    static func artworkSide(in bounds: CGRect, titleHeight: CGFloat, controlsHeight: CGFloat) -> CGFloat {
+    static func artworkSide(
+        in bounds: CGRect,
+        titleHeight: CGFloat,
+        controlsHeight: CGFloat,
+        controlsWidth: CGFloat
+    ) -> CGFloat {
         let room = bounds.height - margin * 2 - gap * 2 - titleHeight - controlsHeight
-        return max(0, min(room, bounds.height * 0.4, columnWidth(boundsWidth: bounds.width)))
+        let width = columnWidth(boundsWidth: bounds.width, controlsWidth: controlsWidth)
+        return max(0, min(room, bounds.height * 0.4, width))
     }
 
     /// The block centered vertically between the margins, along the left margin.
     static func playerColumn(
         in bounds: CGRect,
         titleHeight: CGFloat,
-        controlsHeight: CGFloat
+        controlsHeight: CGFloat,
+        controlsWidth: CGFloat
     ) -> (artwork: CGRect, title: CGRect, controls: CGRect) {
-        let width = columnWidth(boundsWidth: bounds.width)
-        let side = artworkSide(in: bounds, titleHeight: titleHeight, controlsHeight: controlsHeight)
+        let width = columnWidth(boundsWidth: bounds.width, controlsWidth: controlsWidth)
+        let side = artworkSide(in: bounds, titleHeight: titleHeight, controlsHeight: controlsHeight, controlsWidth: controlsWidth)
         let blockHeight = side + gap + titleHeight + gap + controlsHeight
         // Centered; when even the smallest art can't fit, it starts at the top margin.
         let top = max(bounds.minY + margin, bounds.midY - blockHeight / 2)
@@ -542,6 +584,113 @@ enum PhoneLandscapeMetrics {
         let title = CGRect(x: x, y: artwork.maxY + gap, width: width, height: titleHeight)
         let controls = CGRect(x: x, y: title.maxY + gap, width: width, height: controlsHeight)
         return (artwork, title, controls)
+    }
+
+    /// The buttons in the top right corner, at the same margin from the edges as the column.
+    static func buttons(in bounds: CGRect, size: CGSize) -> CGRect {
+        CGRect(x: bounds.maxX - margin - size.width, y: bounds.minY + margin, width: size.width, height: size.height)
+    }
+
+    /// The bottom of the buttons' row, even before the first layout pass has sized them.
+    static func buttonsBottom(in bounds: CGRect, buttonsHeight: CGFloat) -> CGFloat {
+        bounds.minY + margin + max(buttonsHeight, minimumButtonsHeight)
+    }
+
+    /// Where the lyrics beside the player column start: a gap below the buttons, so their
+    /// first lines don't crowd up against them.
+    static func lyricsTop(in bounds: CGRect, buttonsHeight: CGFloat) -> CGFloat {
+        buttonsBottom(in: bounds, buttonsHeight: buttonsHeight) + gap
+    }
+
+    /// The lyrics beside the player column, from `top` to the bottom of the screen. The list
+    /// pads its lines `lineInset` on each side, so its frame reaches that far past where they
+    /// go: from `lyricsGap` after the column to the right margin, level with the buttons.
+    static func lyrics(in bounds: CGRect, beside column: CGRect, top: CGFloat, lineInset: CGFloat) -> CGRect {
+        let x = column.maxX + lyricsGap - lineInset
+        let maxX = bounds.maxX - margin + lineInset
+        return CGRect(x: x, y: top, width: max(0, maxX - x), height: max(0, bounds.maxY - top))
+    }
+
+    /// The enlarged art, on the left beside a column of lyrics, title, and controls. It takes
+    /// the full height inside the margins, up to a share of the width, and gives up size when
+    /// the column beside it would be too narrow for the controls. It sits on the bottom
+    /// margin, where the controls end level with it, so the lyrics above them get any room
+    /// it leaves, and it doesn't jump as a window is resized past the point where it shrinks.
+    static func enlargedArtwork(in bounds: CGRect, controlsWidth: CGFloat) -> CGRect {
+        let full = min(bounds.height - margin * 2, bounds.width * 0.45)
+        let besideControls = bounds.width - margin * 2 - enlargedGap - controlsWidth
+        let side = max(0, min(full, besideControls))
+        return CGRect(x: bounds.minX + margin, y: bounds.maxY - margin - side, width: side, height: side)
+    }
+}
+
+/// The landscape Now Playing on full-screen iPad, a large Mac window, and iPhone Duo's open
+/// screen: the player as a block centered in a left column, the lyrics to its right.
+enum PadLandscapeMetrics {
+    /// Space between the safe area's edges and the buttons, and the sides of the column and lyrics.
+    static let margin: CGFloat = 24
+    /// Space between the buttons in the top right corner and the lyrics under them.
+    static let buttonsGap: CGFloat = 16
+    /// Space between the column and the lyrics' frame, whose lines are inset further.
+    static let columnGap: CGFloat = 32
+    /// Space between the art and the title, and between the title and the controls.
+    static let blockGap: CGFloat = 14
+    /// Room the enlarged art leaves around itself and the column beside it: the margins and
+    /// the 48 pt between them, on each side.
+    static let enlargedSpacing: CGFloat = 144
+
+    /// The art's side, and the block's width where the controls fit it: a share of the screen.
+    static func share(of bounds: CGRect) -> CGFloat {
+        min(bounds.height * 0.36, bounds.width * 0.28)
+    }
+
+    /// The left column's width, and the width of the block centered in it. The block is the
+    /// screen's share, widened when the controls need more, and the column widens to hold
+    /// the block, so the controls never spill over the lyrics.
+    static func column(in bounds: CGRect, controlsWidth: CGFloat) -> (width: CGFloat, block: CGFloat) {
+        let inside = max(0, bounds.width - margin * 2)
+        let block = min(max(share(of: bounds), controlsWidth), inside)
+        return (min(max(bounds.width * 0.34, block), inside), block)
+    }
+
+    /// The art, title, and controls as one block, centered in the left column and between
+    /// the top and bottom, and where the lyrics start beside it. The title and controls take
+    /// the block's width; the art keeps the screen's share even where the controls widened
+    /// the block, so the block doesn't grow taller and lose its margins. When large text makes
+    /// the block too tall for the screen, the art shrinks to make room.
+    static func playerBlock(
+        in bounds: CGRect,
+        columnWidth: CGFloat,
+        blockWidth: CGFloat,
+        titleHeight: CGFloat,
+        controlsHeight: CGFloat
+    ) -> (artwork: CGRect, title: CGRect, controls: CGRect, lyricsX: CGFloat) {
+        let textHeight = blockGap + titleHeight + blockGap + controlsHeight
+        let side = max(0, min(share(of: bounds), blockWidth, bounds.height - textHeight))
+        let x = bounds.minX + margin + (columnWidth - blockWidth) / 2
+        let top = bounds.midY - (side + textHeight) / 2
+        let artwork = CGRect(x: x, y: top, width: side, height: side)
+        let title = CGRect(x: x, y: artwork.maxY + blockGap, width: blockWidth, height: titleHeight)
+        let controls = CGRect(x: x, y: title.maxY + blockGap, width: blockWidth, height: controlsHeight)
+        return (artwork, title, controls, bounds.minX + margin + columnWidth + columnGap)
+    }
+
+    /// Where the lyrics start: a gap below the buttons, so their first lines don't crowd up
+    /// against them.
+    static func lyricsTop(in bounds: CGRect, buttonsHeight: CGFloat) -> CGFloat {
+        bounds.minY + margin + max(buttonsHeight, PhoneLandscapeMetrics.minimumButtonsHeight) + buttonsGap
+    }
+
+    /// The enlarged art's side: the height below `top`, up to a share of the width, and
+    /// smaller when the column beside it would be too narrow for the controls.
+    static func enlargedArtworkSide(in bounds: CGRect, top: CGFloat, controlsWidth: CGFloat) -> CGFloat {
+        max(0, min(bounds.maxY - top - 48, bounds.width * 0.4, bounds.width - enlargedSpacing - controlsWidth))
+    }
+
+    /// The width of the column of lyrics, title, and controls beside the enlarged art: the
+    /// rest of the width, up to a readable width.
+    static func enlargedColumnWidth(in bounds: CGRect, artworkSide: CGFloat) -> CGFloat {
+        max(0, min(640, bounds.width - artworkSide - enlargedSpacing))
     }
 }
 
@@ -559,6 +708,9 @@ private struct NowPlayingLayout: Layout {
     /// Landscape only: the art, title, and controls are off to the left and the lyrics fill
     /// the screen.
     var playerHidden: Bool
+    /// How far the handle that puts the player away reaches below the top, or 0 without one.
+    /// The portrait arrangements start below it; the landscape ones' top margin already clears it.
+    var handleBottom: CGFloat = 0
 
     enum Piece {
         case artwork, title, buttons, lyrics, controls
@@ -631,7 +783,7 @@ private struct NowPlayingLayout: Layout {
                 width: buttonsSize.width,
                 height: buttonsSize.height
             )
-            let artworkTop = bounds.minY + 8
+            let artworkTop = PortraitHeaderMetrics.top(in: bounds, handleBottom: handleBottom)
             let side = max(0, min(column, bounds.height * 0.42, rowY - 12 - 160 - artworkTop))
             let artwork = CGRect(x: bounds.midX - side / 2, y: artworkTop, width: side, height: side)
             let lyricsTop = artwork.maxY + 12
@@ -642,7 +794,7 @@ private struct NowPlayingLayout: Layout {
         // Header of small art, title, and buttons; lyrics across the screen; controls at the bottom.
         // Large text can make the title taller than the art, so the header grows to fit it,
         // with everything centered on it.
-        let headerY = bounds.minY + 8
+        let headerY = PortraitHeaderMetrics.top(in: bounds, handleBottom: handleBottom)
         let side: CGFloat = 56
         let buttonsX = bounds.maxX - 20 - buttonsSize.width
         let titleX = bounds.minX + 20 + side + 14
@@ -663,28 +815,25 @@ private struct NowPlayingLayout: Layout {
     }
 
     private func phoneLandscape(in bounds: CGRect, _ pieces: Pieces) -> [Piece: CGRect] {
+        typealias Metrics = PhoneLandscapeMetrics
         let inset = lyricsInset
-        let margin = PhoneLandscapeMetrics.margin
+        let margin = Metrics.margin
         // The buttons keep the top right corner, at the same margin from the edge as the
         // player column, in both modes.
         let buttonsSize = size(of: pieces[.buttons])
-        let buttons = CGRect(
-            x: bounds.maxX - margin - buttonsSize.width,
-            y: bounds.minY + margin,
-            width: buttonsSize.width,
-            height: buttonsSize.height
-        )
-        // Below the buttons, even before the first layout pass has sized them.
-        let rowHeight = max(buttonsSize.height, 44)
-        let top = bounds.minY + margin + rowHeight
+        let buttons = Metrics.buttons(in: bounds, size: buttonsSize)
+        let controlsWidth = minimumWidth(of: pieces[.controls])
 
         if artworkEnlarged {
             // As on iPad: large art beside a column of lyrics, title, and controls, the controls
             // ending level with the art. The art takes the full height inside the margins,
-            // since the column, and so the lyrics, can only be as tall as it is.
-            let side = max(0, min(bounds.height - margin * 2, bounds.width * 0.45))
-            let artwork = CGRect(x: bounds.minX + margin, y: bounds.midY - side / 2, width: side, height: side)
-            let columnX = artwork.maxX + 32
+            // since the column, and so the lyrics, can only be as tall as it is. On a narrow
+            // screen it gives up some size, so the controls fit beside it. The lyrics get only
+            // a line or two between the buttons and the title here, so they start right under
+            // the buttons, where their top edge fades.
+            let top = Metrics.buttonsBottom(in: bounds, buttonsHeight: buttonsSize.height)
+            let artwork = Metrics.enlargedArtwork(in: bounds, controlsWidth: controlsWidth)
+            let columnX = artwork.maxX + Metrics.enlargedGap
             let column = max(0, bounds.maxX - margin - columnX)
             let controlsHeight = height(of: pieces[.controls], width: column)
             let controls = CGRect(x: columnX, y: artwork.maxY - controlsHeight, width: column, height: controlsHeight)
@@ -700,15 +849,17 @@ private struct NowPlayingLayout: Layout {
         }
 
         // Art, title, and controls as one block in a left column, centered between even top
-        // and bottom margins; lyrics fill the right under the buttons.
-        let columnWidth = PhoneLandscapeMetrics.columnWidth(boundsWidth: bounds.width)
-        let player = PhoneLandscapeMetrics.playerColumn(
+        // and bottom margins; lyrics fill the right, a gap below the buttons. The column is at
+        // least as wide as the controls, so they end before the lyrics start.
+        let top = Metrics.lyricsTop(in: bounds, buttonsHeight: buttonsSize.height)
+        let columnWidth = Metrics.columnWidth(boundsWidth: bounds.width, controlsWidth: controlsWidth)
+        let player = Metrics.playerColumn(
             in: bounds,
             titleHeight: height(of: pieces[.title], width: columnWidth),
-            controlsHeight: height(of: pieces[.controls], width: columnWidth)
+            controlsHeight: height(of: pieces[.controls], width: columnWidth),
+            controlsWidth: controlsWidth
         )
-        let lyricsX = player.controls.maxX + 32
-        let lyrics = CGRect(x: lyricsX, y: top, width: max(0, bounds.maxX - margin - lyricsX), height: max(0, bounds.maxY - top))
+        let lyrics = Metrics.lyrics(in: bounds, beside: player.controls, top: top, lineInset: inset)
         return [.artwork: player.artwork, .title: player.title, .buttons: buttons, .lyrics: lyrics, .controls: player.controls]
     }
 
@@ -755,7 +906,7 @@ private struct NowPlayingLayout: Layout {
 
     private func padPortrait(in bounds: CGRect, _ pieces: Pieces) -> [Piece: CGRect] {
         let inset = lyricsInset
-        let headerY = bounds.minY + 8
+        let headerY = PortraitHeaderMetrics.top(in: bounds, handleBottom: handleBottom)
         // The small art's side, and the header's height unless large text makes the title taller.
         let smallSide: CGFloat = 76
         let buttonsSize = size(of: pieces[.buttons])
@@ -824,23 +975,26 @@ private struct NowPlayingLayout: Layout {
     }
 
     private func padLandscape(in bounds: CGRect, _ pieces: Pieces) -> [Piece: CGRect] {
+        typealias Metrics = PadLandscapeMetrics
         let inset = lyricsInset
+        let margin = Metrics.margin
         // The buttons keep the top right corner, clear of the status bar, in both modes.
         let buttonsSize = size(of: pieces[.buttons])
         let buttons = CGRect(
-            x: bounds.maxX - 24 - buttonsSize.width,
-            y: bounds.minY + 24,
+            x: bounds.maxX - margin - buttonsSize.width,
+            y: bounds.minY + margin,
             width: buttonsSize.width,
             height: buttonsSize.height
         )
         // Below the buttons, even before the first layout pass has sized them.
-        let top = bounds.minY + 24 + max(buttonsSize.height, 44)
+        let top = Metrics.lyricsTop(in: bounds, buttonsHeight: buttonsSize.height)
+        let controlsWidth = minimumWidth(of: pieces[.controls])
 
         if artworkEnlarged {
             // Large art beside a column of lyrics, title, and controls, the controls ending
             // level with the art. The lyrics get all the height above the title.
-            let side = min(bounds.maxY - top - 48, bounds.width * 0.4)
-            let column = min(640, bounds.width - side - 144)
+            let side = Metrics.enlargedArtworkSide(in: bounds, top: top, controlsWidth: controlsWidth)
+            let column = Metrics.enlargedColumnWidth(in: bounds, artworkSide: side)
             let artwork = CGRect(
                 x: bounds.midX - (side + 48 + column) / 2,
                 y: top + (bounds.maxY - top - side) / 2,
@@ -862,27 +1016,30 @@ private struct NowPlayingLayout: Layout {
         }
 
         // Art, title, and controls centered in a left column as one block; lyrics fill the right.
-        // When large text makes the block too tall for the screen, the art shrinks to make
-        // room, while the title and controls keep the width it would have had.
-        let columnWidth = bounds.width * 0.34
-        let blockWidth = min(bounds.height * 0.36, bounds.width * 0.28)
-        let titleHeight = height(of: pieces[.title], width: blockWidth)
-        let controlsHeight = height(of: pieces[.controls], width: blockWidth)
-        let textHeight = 14 + titleHeight + 14 + controlsHeight
-        let side = max(0, min(blockWidth, bounds.height - textHeight))
-        let x = bounds.minX + 24 + (columnWidth - blockWidth) / 2
-        let blockTop = bounds.midY - (side + textHeight) / 2
-        let artwork = CGRect(x: x, y: blockTop, width: side, height: side)
-        let title = CGRect(x: x, y: artwork.maxY + 14, width: blockWidth, height: titleHeight)
-        let controls = CGRect(x: x, y: title.maxY + 14, width: blockWidth, height: controlsHeight)
-        let lyricsX = bounds.minX + 24 + columnWidth + 32
+        // The block is at least as wide as the controls, so they end before the lyrics start.
+        let (columnWidth, blockWidth) = Metrics.column(in: bounds, controlsWidth: controlsWidth)
+        let player = Metrics.playerBlock(
+            in: bounds,
+            columnWidth: columnWidth,
+            blockWidth: blockWidth,
+            titleHeight: height(of: pieces[.title], width: blockWidth),
+            controlsHeight: height(of: pieces[.controls], width: blockWidth)
+        )
+        let lyricsX = player.lyricsX
         // Capped so the lines stay readable in wide Mac windows; full-screen iPads stay under it.
-        let lyrics = CGRect(x: lyricsX, y: top, width: min(880, bounds.maxX - 24 - lyricsX), height: bounds.maxY - top)
-        return [.artwork: artwork, .title: title, .buttons: buttons, .lyrics: lyrics, .controls: controls]
+        let lyrics = CGRect(x: lyricsX, y: top, width: min(880, bounds.maxX - margin - lyricsX), height: bounds.maxY - top)
+        return [.artwork: player.artwork, .title: player.title, .buttons: buttons, .lyrics: lyrics, .controls: player.controls]
     }
 
     private func size(of subview: LayoutSubview?) -> CGSize {
         subview?.sizeThatFits(.unspecified) ?? .zero
+    }
+
+    /// The narrowest `subview` can be; zero for a piece that isn't there. The controls'
+    /// capsule keeps its buttons' size however little room it's offered, so a column
+    /// narrower than this would have it spill out the side, over whatever is next to it.
+    private func minimumWidth(of subview: LayoutSubview?) -> CGFloat {
+        subview?.sizeThatFits(ProposedViewSize(width: 0, height: nil)).width ?? 0
     }
 
     /// Height of `subview` at `width`; zero for a piece that isn't there.
