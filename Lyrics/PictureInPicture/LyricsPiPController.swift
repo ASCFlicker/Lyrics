@@ -36,6 +36,13 @@ final class LyricsPiPController: NSObject, ObservableObject {
     private var keepAlive: AVAudioPlayer?
     private var interruptionObserver: (any NSObjectProtocol)?
     private let coordinator = PlaybackCoordinator.shared
+    /// Keeps the window's close button from pausing the song: see `LyricsPiPPauseHold`.
+    private var pauseHold = LyricsPiPPauseHold()
+
+    /// Playing, as the window shows it: paused already while a pause from it waits.
+    private var showsPlaying: Bool {
+        coordinator.isPlaying && !pauseHold.isPausePending
+    }
 
     private override init() {
         super.init()
@@ -263,12 +270,12 @@ final class LyricsPiPController: NSObject, ObservableObject {
             clockSeconds: CMTimebaseGetTime(clock).seconds,
             clockRate: CMTimebaseGetRate(clock),
             progressMs: coordinator.clock.progressMs,
-            isPlaying: coordinator.isPlaying
+            isPlaying: showsPlaying
         )
         guard trackChanged || resync else { return }
         timelineTrackID = coordinator.track?.id
         CMTimebaseSetTime(clock, time: CMTime(value: CMTimeValue(coordinator.clock.progressMs), timescale: 1000))
-        CMTimebaseSetRate(clock, rate: coordinator.isPlaying ? 1 : 0)
+        CMTimebaseSetRate(clock, rate: showsPlaying ? 1 : 0)
         pictureInPicture?.invalidatePlaybackState()
     }
 
@@ -338,14 +345,28 @@ final class LyricsPiPController: NSObject, ObservableObject {
 
     private func windowStarted() {
         isActive = true
+        pauseHold.windowOpened()
         // Keep the lyrics in step with Spotify while the app is off screen.
         SpotifyPlayerService.shared.keepsPollingInBackground = true
         startKeepAlive()
         startTicking()
     }
 
+    /// Pauses the song for a pause from the window that waited out its grace period, unless the
+    /// window began closing meanwhile, which means it was the close button's.
+    private func commitPause(_ request: Int) {
+        let pauses = pauseHold.commit(request)
+        logger.debug("Pause from the window \(pauses ? "taken" : "dropped", privacy: .public)")
+        if pauses, coordinator.isPlaying, SpotifyAuthService.shared.canControlPlayback {
+            coordinator.togglePlayPause()
+        }
+        syncTimeline()
+        pictureInPicture?.invalidatePlaybackState()
+    }
+
     private func windowStopped() {
         isActive = false
+        pauseHold.windowClosing()
         SpotifyPlayerService.shared.keepsPollingInBackground = false
         stopKeepAlive()
         stopIfIdle()
@@ -357,6 +378,12 @@ final class LyricsPiPController: NSObject, ObservableObject {
 extension LyricsPiPController: AVPictureInPictureControllerDelegate {
     nonisolated func pictureInPictureControllerWillStartPictureInPicture(_ controller: AVPictureInPictureController) {
         MainActor.assumeIsolated { windowStarted() }
+    }
+
+    /// Comes as the close button is tapped, and as the window goes back into the app, so a pause
+    /// the close button asked for just before is dropped.
+    nonisolated func pictureInPictureControllerWillStopPictureInPicture(_ controller: AVPictureInPictureController) {
+        MainActor.assumeIsolated { pauseHold.windowClosing() }
     }
 
     nonisolated func pictureInPictureControllerDidStopPictureInPicture(_ controller: AVPictureInPictureController) {
@@ -377,14 +404,25 @@ extension LyricsPiPController: AVPictureInPictureControllerDelegate {
 }
 
 extension LyricsPiPController: AVPictureInPictureSampleBufferPlaybackDelegate {
+    /// The window's play and pause button. The close button pauses through here too, just before
+    /// the window goes, so a pause waits a moment and is dropped if the window starts closing.
     nonisolated func pictureInPictureController(_ controller: AVPictureInPictureController, setPlaying playing: Bool) {
         MainActor.assumeIsolated {
+            logger.debug("Window asked to \(playing ? "play" : "pause", privacy: .public)")
             guard SpotifyAuthService.shared.canControlPlayback else {
                 syncTimeline()
                 return
             }
-            if playing != coordinator.isPlaying {
-                coordinator.togglePlayPause()
+            if playing {
+                pauseHold.playRequested()
+                if !coordinator.isPlaying {
+                    coordinator.togglePlayPause()
+                }
+            } else if let request = pauseHold.pauseRequested() {
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: LyricsPiPPauseHold.grace)
+                    self?.commitPause(request)
+                }
             }
             syncTimeline()
         }
@@ -401,7 +439,7 @@ extension LyricsPiPController: AVPictureInPictureSampleBufferPlaybackDelegate {
     }
 
     nonisolated func pictureInPictureControllerIsPlaybackPaused(_ controller: AVPictureInPictureController) -> Bool {
-        MainActor.assumeIsolated { !coordinator.isPlaying }
+        MainActor.assumeIsolated { !showsPlaying }
     }
 
     nonisolated func pictureInPictureController(_ controller: AVPictureInPictureController, didTransitionToRenderSize newRenderSize: CMVideoDimensions) {
