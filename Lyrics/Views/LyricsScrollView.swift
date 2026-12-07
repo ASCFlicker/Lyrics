@@ -99,7 +99,7 @@ struct LyricsScrollView: View {
                             .padding(.top, 24)
                     }
                 }
-                .padding(.horizontal, isLarge ? 32 : 24)
+                .padding(.horizontal, Self.lineInset(isLarge: isLarge))
                 .padding(.vertical, 160)
                 // The lines below slide to make room for the dots, and back once the break ends.
                 .animation(.spring(response: 0.5, dampingFraction: 0.85), value: instrumentalBreak)
@@ -288,6 +288,15 @@ struct LyricsScrollView: View {
             startPoint: .top,
             endPoint: .bottom
         )
+    }
+}
+
+extension LyricsScrollView {
+    /// How far the lines sit inside the list's sides. Now Playing frames the lyrics this much
+    /// wider than the column they line up with, and the queue that takes their place keeps
+    /// its rows the same distance in, so both line up with the rest of the screen.
+    static func lineInset(isLarge: Bool) -> CGFloat {
+        isLarge ? 32 : 24
     }
 }
 
