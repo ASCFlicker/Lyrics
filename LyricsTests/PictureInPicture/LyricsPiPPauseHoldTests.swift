@@ -63,4 +63,27 @@ struct LyricsPiPPauseHoldTests {
         let pauses = hold.commit(request!)
         #expect(pauses)
     }
+
+    @Test func aPauseFromBeforeTheWindowClosedAndReopenedIsNotTaken() {
+        var hold = LyricsPiPPauseHold()
+        hold.windowOpened()
+        let stale = hold.pauseRequested()!
+        hold.windowClosing()
+        hold.windowOpened()
+        let fresh = hold.pauseRequested()!
+        let stalePauses = hold.commit(stale)
+        #expect(!stalePauses)
+        #expect(hold.isPausePending)
+        let freshPauses = hold.commit(fresh)
+        #expect(freshPauses)
+    }
+
+    @Test func playingWhileTheWindowClosesKeepsItsPausesIgnored() {
+        var hold = LyricsPiPPauseHold()
+        hold.windowOpened()
+        hold.windowClosing()
+        hold.playRequested()
+        #expect(hold.isClosing)
+        #expect(hold.pauseRequested() == nil)
+    }
 }
