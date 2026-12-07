@@ -80,7 +80,7 @@ struct AppShell: View {
                 #if os(iOS)
                 .defersSystemGestures(on: NowPlayingHandlePlacement.defersTopSystemGestures(
                     isPlayerUp: isUp,
-                    isLandscape: geo.size.width > geo.size.height
+                    safeAreaTop: geo.safeAreaInsets.top
                 ) ? .top : [])
                 #endif
                 .allowsHitTesting(isUp)

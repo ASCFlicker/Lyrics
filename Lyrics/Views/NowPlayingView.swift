@@ -32,30 +32,40 @@ struct NowPlayingView: View {
     @Environment(\.isLargeLayout) private var isLarge
     #endif
     @Environment(AppNavigation.self) private var navigation: AppNavigation?
-    /// The top safe area, which is zero in landscape on iPhone where the status bar goes away.
-    @State private var safeAreaTop: CGFloat = 0
+    /// iPhone Duo's hinge is part way open, standing on a table or held like a book, so the
+    /// layout keeps its pieces off the crease.
+    @State private var isHalfOpen = false
 
     var body: some View {
         GeometryReader { geo in
             let isLandscape = geo.size.width > geo.size.height
-            layout(isLandscape: isLandscape)
+            // The safe area's insets: the top one is zero in landscape on iPhone, where the
+            // status bar goes away, and with all four the whole screen, and so iPhone Duo's
+            // crease, can be found. Read here, so they're never a pass behind the size.
+            let safeArea = geo.safeAreaInsets
+            let bounds = CGRect(origin: .zero, size: geo.size)
+            let fold = isLarge ? NowPlayingFold.resolve(isHalfOpen: isHalfOpen, bounds: bounds, safeArea: safeArea) : nil
+            let lyricsOnly = NowPlayingFold.offersLyricsOnly(isLandscape: isLandscape, fold: fold)
+            layout(isLandscape: isLandscape, lyricsOnly: lyricsOnly, fold: fold, safeArea: safeArea)
                 .overlay(alignment: .leading) {
-                    if isLandscape && playerHidden {
+                    if lyricsOnly && playerHidden {
                         showPlayerEdge
                             .transition(.opacity)
                     }
                 }
-                .onChange(of: isLandscape) {
-                    // Portrait always shows the player, so it comes back on rotation too.
-                    if !isLandscape { playerHidden = false }
+                .overlay(alignment: .top) {
+                    if let dismissal {
+                        dismissHandle(dismissal, safeAreaTop: safeArea.top)
+                            .offset(x: NowPlayingFold.handleOffset(in: bounds, fold: fold))
+                    }
+                }
+                .onChange(of: lyricsOnly) {
+                    // Portrait always shows the player, so it comes back on rotation too, and
+                    // so it does when iPhone Duo folds like a book, giving it a page of its own.
+                    if !lyricsOnly { playerHidden = false }
                 }
         }
-        .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { safeAreaTop = $0 }
-        .overlay(alignment: .top) {
-            if let dismissal {
-                dismissHandle(dismissal)
-            }
-        }
+        .modifier(HalfOpenHingeReader(isHalfOpen: $isHalfOpen))
         .onChange(of: pullDown) { _, pull in
             if let pull {
                 dismissal?.dragChanged(pull)
@@ -117,32 +127,39 @@ struct NowPlayingView: View {
 
     /// The same five pieces in every arrangement, placed by `NowPlayingLayout`, so tapping the
     /// art slides and resizes them into place.
-    private func layout(isLandscape: Bool) -> some View {
+    ///
+    /// `lyricsOnly` says the player can be swiped away for the lyrics alone, as in landscape,
+    /// except when iPhone Duo is folded like a book. `fold` is where it's folded, if it is.
+    private func layout(isLandscape: Bool, lyricsOnly: Bool, fold: NowPlayingFold?, safeArea: EdgeInsets) -> some View {
         let style = trackInfoStyle(isLandscape: isLandscape)
-        let hidesPlayer = isLandscape && playerHidden
-        let handleBottom = dismissal == nil ? 0 : NowPlayingHandlePlacement.bottom(safeAreaTop: safeAreaTop)
+        let hidesPlayer = lyricsOnly && playerHidden
+        let handleBottom = dismissal == nil ? 0 : NowPlayingHandlePlacement.bottom(safeAreaTop: safeArea.top)
+        let pullsDown = NowPlayingFold.pullsDown(hasDismissal: dismissal != nil, isLandscape: isLandscape, fold: fold)
+        let swipeTakesDrags = NowPlayingFold.swipeTakesDrags(isLandscape: isLandscape, fold: fold)
         return NowPlayingLayout(
             isLarge: isLarge,
             artworkEnlarged: artworkEnlarged,
             playerHidden: hidesPlayer,
-            handleBottom: handleBottom
+            handleBottom: handleBottom,
+            isHalfOpen: isHalfOpen,
+            safeArea: safeArea
         ) {
-            if isLandscape {
+            if lyricsOnly {
                 // Behind the player, so a swipe on the space around its pieces hides it too.
                 Color.clear
                     .contentShape(.rect)
-                    .gesture(hidePlayerSwipe)
+                    .gesture(hidePlayerSwipe(offered: lyricsOnly))
                     .layoutValue(key: NowPlayingLayout.PieceKey.self, value: .playerArea)
             }
-            artworkButton(cornerRadius: isLandscape || artworkEnlarged ? 16 : (isLarge ? 12 : 10), canHidePlayer: isLandscape)
-                .highPriorityGesture(hidePlayerSwipe, including: isLandscape ? .all : .subviews)
-                .highPriorityGesture(dismissDrag, including: pullsDown(isLandscape: isLandscape) ? .all : .subviews)
+            artworkButton(cornerRadius: isLandscape || artworkEnlarged || fold != nil ? 16 : (isLarge ? 12 : 10), canHidePlayer: lyricsOnly)
+                .highPriorityGesture(hidePlayerSwipe(offered: lyricsOnly), including: swipeTakesDrags ? .all : .subviews)
+                .highPriorityGesture(dismissDrag, including: pullsDown ? .all : .subviews)
                 .playerPiece(hidden: hidesPlayer)
                 .layoutValue(key: NowPlayingLayout.PieceKey.self, value: .artwork)
             trackInfo(titleFont: style.title, artistFont: style.artist, titleLines: style.lines)
                 .contentShape(.rect)
-                .gesture(hidePlayerSwipe, including: isLandscape ? .all : .subviews)
-                .gesture(dismissDrag, including: pullsDown(isLandscape: isLandscape) ? .all : .subviews)
+                .gesture(hidePlayerSwipe(offered: lyricsOnly), including: swipeTakesDrags ? .all : .subviews)
+                .gesture(dismissDrag, including: pullsDown ? .all : .subviews)
                 .playerPiece(hidden: hidesPlayer)
                 .layoutValue(key: NowPlayingLayout.PieceKey.self, value: .title)
             headerButtons
@@ -193,7 +210,7 @@ struct NowPlayingView: View {
     /// A small handle at the top, like a sheet's: tap it or pull it down to go back to the
     /// mini player. The status bar above it takes the pull too. Without a status bar, in
     /// landscape, it sits a little lower, clear of the edge that opens Notification Center.
-    private func dismissHandle(_ dismissal: NowPlayingDismissal) -> some View {
+    private func dismissHandle(_ dismissal: NowPlayingDismissal, safeAreaTop: CGFloat) -> some View {
         Capsule()
             .fill(.white.opacity(0.35))
             .frame(width: 36, height: NowPlayingHandlePlacement.height)
@@ -217,21 +234,16 @@ struct NowPlayingView: View {
             .onEnded { dismissal?.dragEnded($0.translation.height, $0.predictedEndTranslation.height) }
     }
 
-    /// In portrait the art and title take the pull as well. In landscape they sit beside the
-    /// lyrics and a sideways swipe hides them, so only the handle does.
-    private func pullsDown(isLandscape: Bool) -> Bool {
-        dismissal != nil && !isLandscape
-    }
-
     // MARK: Lyrics only
 
     /// A swipe left on the art, title, or the space around the controls slides them off, so
     /// the lyrics take the whole screen. Not on the controls themselves, where a sideways drag
-    /// scrubs. A drag on the art cancels its tap once it starts moving.
-    private var hidePlayerSwipe: some Gesture {
+    /// scrubs. A drag on the art cancels its tap once it starts moving. On iPhone Duo half open,
+    /// the swipe isn't `offered` but still takes the drag, so it doesn't end as a tap on the art.
+    private func hidePlayerSwipe(offered: Bool) -> some Gesture {
         DragGesture(minimumDistance: 20)
             .onEnded { value in
-                guard isSwipe(value, left: true, distance: 60) else { return }
+                guard offered, isSwipe(value, left: true, distance: 60) else { return }
                 withAnimation(.artworkResize) { playerHidden = true }
             }
     }
@@ -711,6 +723,11 @@ private struct NowPlayingLayout: Layout {
     /// How far the handle that puts the player away reaches below the top, or 0 without one.
     /// The portrait arrangements start below it; the landscape ones' top margin already clears it.
     var handleBottom: CGFloat = 0
+    /// iPhone Duo's hinge is part way open. On its inner screen, which is large, the pieces
+    /// then keep off the crease: see `NowPlayingFold`.
+    var isHalfOpen: Bool
+    /// The safe area's insets, which with the bounds give the whole screen, and so where it folds.
+    var safeArea: EdgeInsets
 
     enum Piece {
         case artwork, title, buttons, lyrics, controls
@@ -740,11 +757,14 @@ private struct NowPlayingLayout: Layout {
             }
         }
         let isLandscape = bounds.width > bounds.height
-        var frames = switch (isLarge, isLandscape) {
-        case (true, true): padLandscape(in: bounds, pieces)
-        case (true, false): padPortrait(in: bounds, pieces)
-        case (false, true): phoneLandscape(in: bounds, pieces)
-        case (false, false): phonePortrait(in: bounds, pieces)
+        let fold = isLarge ? NowPlayingFold.resolve(isHalfOpen: isHalfOpen, bounds: bounds, safeArea: safeArea) : nil
+        var frames = switch (fold, isLarge, isLandscape) {
+        case (.tabletop(let creaseY), _, _): tabletop(in: bounds, creaseY: creaseY, pieces)
+        case (.book(let creaseX), _, _): book(in: bounds, creaseX: creaseX, pieces)
+        case (nil, true, true): padLandscape(in: bounds, pieces)
+        case (nil, true, false): padPortrait(in: bounds, pieces)
+        case (nil, false, true): phoneLandscape(in: bounds, pieces)
+        case (nil, false, false): phonePortrait(in: bounds, pieces)
         }
         if isLandscape {
             frames = withPlayerArea(frames)
@@ -1028,6 +1048,108 @@ private struct NowPlayingLayout: Layout {
         let lyricsX = player.lyricsX
         // Capped so the lines stay readable in wide Mac windows; full-screen iPads stay under it.
         let lyrics = CGRect(x: lyricsX, y: top, width: min(880, bounds.maxX - margin - lyricsX), height: bounds.maxY - top)
+        return [.artwork: player.artwork, .title: player.title, .buttons: buttons, .lyrics: lyrics, .controls: player.controls]
+    }
+
+    // MARK: iPhone Duo, half open
+
+    /// Stood on a table: the lyrics on the half facing the person, the rest on the flat half.
+    private func tabletop(in bounds: CGRect, creaseY: CGFloat, _ pieces: Pieces) -> [Piece: CGRect] {
+        typealias Metrics = TabletopMetrics
+        let inset = lyricsInset
+        let upper = Metrics.upperHalf(in: bounds, creaseY: creaseY)
+        let lower = Metrics.lowerHalf(in: bounds, creaseY: creaseY)
+        let top = Metrics.lyricsTop(in: bounds, handleBottom: handleBottom)
+        let buttonsSize = size(of: pieces[.buttons])
+
+        if artworkEnlarged {
+            // The art moves up beside the lyrics; the buttons, title, and controls keep the
+            // flat half, centered.
+            let artwork = Metrics.enlargedArtwork(in: upper, top: top)
+            let column = Metrics.enlargedDeckColumn(in: lower)
+            let deck = Metrics.deck(
+                in: lower,
+                artworkSide: 0,
+                columnX: column.columnX,
+                columnWidth: column.columnWidth,
+                buttonsSize: buttonsSize,
+                titleHeight: height(of: pieces[.title], width: column.columnWidth),
+                controlsHeight: height(of: pieces[.controls], width: column.columnWidth)
+            )
+            let lyricsX = artwork.maxX + Metrics.gap - inset
+            let lyrics = CGRect(
+                x: lyricsX,
+                y: top,
+                width: max(0, upper.maxX - Metrics.margin + inset - lyricsX),
+                height: max(0, upper.maxY - top)
+            )
+            return [.artwork: artwork, .title: deck.title, .buttons: deck.buttons, .lyrics: lyrics, .controls: deck.controls]
+        }
+
+        let columns = Metrics.deckColumns(in: lower, controlsWidth: minimumWidth(of: pieces[.controls]))
+        let deck = Metrics.deck(
+            in: lower,
+            artworkSide: columns.artworkSide,
+            columnX: columns.columnX,
+            columnWidth: columns.columnWidth,
+            buttonsSize: buttonsSize,
+            titleHeight: height(of: pieces[.title], width: columns.columnWidth),
+            controlsHeight: height(of: pieces[.controls], width: columns.columnWidth)
+        )
+        // Across the half in a readable width, as in portrait.
+        let lyricsWidth = min(760, bounds.width)
+        let lyrics = CGRect(x: bounds.midX - lyricsWidth / 2, y: top, width: lyricsWidth, height: max(0, upper.maxY - top))
+        return [.artwork: deck.artwork, .title: deck.title, .buttons: deck.buttons, .lyrics: lyrics, .controls: deck.controls]
+    }
+
+    /// Held like a book: the player on the left page, the lyrics on the right.
+    private func book(in bounds: CGRect, creaseX: CGFloat, _ pieces: Pieces) -> [Piece: CGRect] {
+        typealias Metrics = BookMetrics
+        let inset = lyricsInset
+        let left = Metrics.leftPage(in: bounds, creaseX: creaseX)
+        let right = Metrics.rightPage(in: bounds, creaseX: creaseX)
+        // The buttons keep the top right corner, as on iPad, with the lyrics a gap below them.
+        let buttonsSize = size(of: pieces[.buttons])
+        let buttons = CGRect(
+            x: right.maxX - buttonsSize.width,
+            y: bounds.minY + Metrics.margin,
+            width: buttonsSize.width,
+            height: buttonsSize.height
+        )
+        let top = PadLandscapeMetrics.lyricsTop(in: bounds, buttonsHeight: buttonsSize.height)
+
+        if artworkEnlarged {
+            // The art fills the left page; the lyrics, title, and controls share the right,
+            // the controls on the bottom margin.
+            let artwork = Metrics.enlargedArtwork(in: left)
+            let column = Metrics.enlargedColumn(in: right)
+            let controlsHeight = height(of: pieces[.controls], width: column.width)
+            let controls = CGRect(
+                x: column.x,
+                y: bounds.maxY - Metrics.margin - controlsHeight,
+                width: column.width,
+                height: controlsHeight
+            )
+            let titleHeight = height(of: pieces[.title], width: column.width)
+            let title = CGRect(x: column.x, y: controls.minY - 16 - titleHeight, width: column.width, height: titleHeight)
+            let lyrics = CGRect(
+                x: column.x - inset,
+                y: top,
+                width: column.width + inset * 2,
+                height: max(0, title.minY - 16 - top)
+            )
+            return [.artwork: artwork, .title: title, .buttons: buttons, .lyrics: lyrics, .controls: controls]
+        }
+
+        let blockWidth = Metrics.blockWidth(in: left, controlsWidth: minimumWidth(of: pieces[.controls]))
+        let player = Metrics.playerBlock(
+            in: left,
+            blockWidth: blockWidth,
+            titleHeight: height(of: pieces[.title], width: blockWidth),
+            controlsHeight: height(of: pieces[.controls], width: blockWidth)
+        )
+        // The page's width, and the list pads its lines back inside it.
+        let lyrics = CGRect(x: right.minX - inset, y: top, width: right.width + inset * 2, height: max(0, bounds.maxY - top))
         return [.artwork: player.artwork, .title: player.title, .buttons: buttons, .lyrics: lyrics, .controls: player.controls]
     }
 
