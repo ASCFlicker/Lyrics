@@ -741,7 +741,7 @@ private struct NowPlayingLayout: Layout {
 
     /// `LyricsScrollView` pads its lines this much, so lyrics that line up with a column get a
     /// frame this much wider on each side.
-    private var lyricsInset: CGFloat { isLarge ? 32 : 24 }
+    private var lyricsInset: CGFloat { LyricsScrollView.lineInset(isLarge: isLarge) }
 
     private typealias Pieces = [Piece: LayoutSubview]
 

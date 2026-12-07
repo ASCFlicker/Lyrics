@@ -13,7 +13,15 @@ struct QueueView: View {
 
     @ObservedObject private var playService = PlayService.shared
     @Environment(AppNavigation.self) private var navigation: AppNavigation?
+    @Environment(\.isLargeLayout) private var isLarge
     @State private var errorMessage: String?
+
+    /// How far the rows sit inside the queue's sides: as far as the lyrics' lines, since the
+    /// queue takes their frame, which Now Playing makes that much wider than the column it
+    /// lines up with. Rows any further out would reach past the screen's margin.
+    private var inset: CGFloat {
+        LyricsScrollView.lineInset(isLarge: isLarge)
+    }
 
     private var content: QueueContent {
         QueueContent.make(
@@ -77,8 +85,9 @@ struct QueueView: View {
             .keyboardShortcut(.cancelAction)
             #endif
         }
-        .padding(.leading, 24)
-        .padding(.trailing, 12)
+        .padding(.leading, inset)
+        // The close button's touch area reaches past its chevron.
+        .padding(.trailing, max(0, inset - 12))
     }
 
     @ViewBuilder
@@ -125,7 +134,7 @@ struct QueueView: View {
                         .padding(.top, 12)
                 }
             }
-            .padding(.horizontal, 24)
+            .padding(.horizontal, inset)
             .padding(.top, 8)
             .padding(.bottom, 24)
         }
@@ -147,7 +156,7 @@ struct QueueView: View {
             .font(.body.weight(.semibold))
             .foregroundStyle(.white.opacity(0.6))
             .multilineTextAlignment(.center)
-            .padding(.horizontal, 24)
+            .padding(.horizontal, inset)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 

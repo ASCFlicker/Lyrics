@@ -38,6 +38,24 @@ struct LyricsResizeTests {
         #expect(!LyricsResize.repeatsScroll(sameResize: sameResize, isBrowsing: isBrowsing, scrollPhase: phase))
     }
 
+    @Test func theLineBeingReadComesBackBelowTheTopFade() {
+        // At the very top the line would sit where the list fades out, all but invisible.
+        #expect(LyricsResize.readingAnchor.y == LyricsScrollView.topFadeEnd)
+        #expect(LyricsResize.readingAnchor.y > UnitPoint.top.y)
+        #expect(LyricsResize.readingAnchor.x == UnitPoint.top.x)
+    }
+
+    @Test(arguments: [ScrollPhase.interacting])
+    func aFingerOnTheLyricsEndsAPendingResize(phase: ScrollPhase) {
+        #expect(LyricsResize.endsPendingResize(phase))
+    }
+
+    @Test(arguments: [ScrollPhase.idle, .animating, .decelerating, .tracking])
+    func otherScrollPhasesLeaveAPendingResizeAlone(phase: ScrollPhase) {
+        // Putting the line back animates the scroll itself, which mustn't cancel it.
+        #expect(!LyricsResize.endsPendingResize(phase))
+    }
+
     @Test func topmostIsTheHighestLineOnScreen() {
         let lines = VisibleLyricLines()
         #expect(lines.topmost == nil)

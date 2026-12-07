@@ -99,7 +99,7 @@ struct LyricsScrollView: View {
                             .padding(.top, 24)
                     }
                 }
-                .padding(.horizontal, isLarge ? 32 : 24)
+                .padding(.horizontal, Self.lineInset(isLarge: isLarge))
                 .padding(.vertical, 160)
                 // The lines below slide to make room for the dots, and back once the break ends.
                 .animation(.spring(response: 0.5, dampingFraction: 0.85), value: instrumentalBreak)
@@ -120,6 +120,11 @@ struct LyricsScrollView: View {
             .onChange(of: translating) { follow(proxy) }
             .onScrollPhaseChange { _, phase in
                 scrollPhase = phase
+                // A finger on the lyrics takes over from a resize still putting back the line
+                // being read, which would otherwise scroll them back once it settles.
+                if LyricsResize.endsPendingResize(phase) {
+                    resizeGeneration += 1
+                }
                 switch phase {
                 case .interacting:
                     browsingEnd?.cancel()
@@ -163,7 +168,7 @@ struct LyricsScrollView: View {
                 let currentResize = resizeGeneration
                 if LyricsResize.keepsReadingLine(isBrowsing: isBrowsing, old: old, new: new),
                    let line = visibleLines.topmost {
-                    proxy.scrollTo(line, anchor: .top)
+                    proxy.scrollTo(line, anchor: LyricsResize.readingAnchor)
                     Task {
                         try? await Task.sleep(for: LyricsResize.settleDelay)
                         if LyricsResize.repeatsScroll(
@@ -171,7 +176,7 @@ struct LyricsScrollView: View {
                             isBrowsing: isBrowsing,
                             scrollPhase: scrollPhase
                         ) {
-                            proxy.scrollTo(line, anchor: .top)
+                            proxy.scrollTo(line, anchor: LyricsResize.readingAnchor)
                         }
                     }
                     return
@@ -281,13 +286,26 @@ struct LyricsScrollView: View {
         LinearGradient(
             stops: [
                 .init(color: .clear, location: 0),
-                .init(color: .black, location: 0.14),
+                .init(color: .black, location: Self.topFadeEnd),
                 .init(color: .black, location: 0.82),
                 .init(color: .clear, location: 1)
             ],
             startPoint: .top,
             endPoint: .bottom
         )
+    }
+}
+
+extension LyricsScrollView {
+    /// How far down the list, as a share of its height, its top edge fades in; lines below it
+    /// show fully.
+    static let topFadeEnd: CGFloat = 0.14
+
+    /// How far the lines sit inside the list's sides. Now Playing frames the lyrics this much
+    /// wider than the column they line up with, and the queue that takes their place keeps
+    /// its rows the same distance in, so both line up with the rest of the screen.
+    static func lineInset(isLarge: Bool) -> CGFloat {
+        isLarge ? 32 : 24
     }
 }
 
@@ -324,6 +342,16 @@ enum LyricsResize {
     /// height alone, like the album art growing, keeps the lines as they are.
     static func keepsReadingLine(isBrowsing: Bool, old: CGSize, new: CGSize) -> Bool {
         isBrowsing && old.width != new.width
+    }
+
+    /// Where the line being read is put back: at the top, just below the top edge's fade, so
+    /// it shows fully. At the very top it would sit in the fade, all but invisible.
+    static let readingAnchor = UnitPoint(x: 0.5, y: LyricsScrollView.topFadeEnd)
+
+    /// Whether a change of scroll phase means the user took over the lyrics, so a resize still
+    /// waiting to put back the line they were reading shouldn't move them any more.
+    static func endsPendingResize(_ phase: ScrollPhase) -> Bool {
+        phase == .interacting
     }
 
     /// Whether the line being read goes back to the top again once the resize has settled.
