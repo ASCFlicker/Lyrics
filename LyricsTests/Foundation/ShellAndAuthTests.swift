@@ -162,13 +162,14 @@ struct PhonePlayerNavigationTests {
     }
 
     @Test(arguments: [
-        (true, true, true),      // up in landscape: the app gets the first swipe from the top
-        (true, false, false),    // portrait keeps Notification Center on the first swipe
-        (false, true, false),    // down in Library, nothing to put away
-        (false, false, false)
+        (true, 0.0, true),       // up in landscape, or upright on iPhone Duo: the app gets the first swipe from the top
+        (true, 8.0, true),       // a small inset without a status bar in it
+        (true, 59.0, false),     // under a status bar, Notification Center keeps the first swipe
+        (false, 0.0, false),     // down in Library, nothing to put away
+        (false, 59.0, false)
     ])
-    func topEdgeSwipeGoesToThePlayerOnlyInLandscape(isUp: Bool, isLandscape: Bool, defers: Bool) {
-        #expect(NowPlayingHandlePlacement.defersTopSystemGestures(isPlayerUp: isUp, isLandscape: isLandscape) == defers)
+    func topEdgeSwipeGoesToThePlayerOnlyWithoutAStatusBar(isUp: Bool, safeAreaTop: Double, defers: Bool) {
+        #expect(NowPlayingHandlePlacement.defersTopSystemGestures(isPlayerUp: isUp, safeAreaTop: safeAreaTop) == defers)
     }
 }
 

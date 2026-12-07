@@ -59,7 +59,10 @@ final class AppNavigation {
         isSettlingLaunch = !nowPlayingIsTab
     }
 
-    /// False on iPhone, whose tab bar would only repeat the mini player above it.
+    /// False on iPhone, whose tab bar would only repeat the mini player above it. That holds
+    /// on iPhone Duo's big inner screen too: it folds and unfolds while the app runs, and the
+    /// player, which lays itself out like iPad's section there, keeps its place and state
+    /// through both, where switching to a sidebar section would rebuild it each time.
     static var platformHasNowPlayingTab: Bool {
         #if os(iOS)
         UIDevice.current.userInterfaceIdiom != .phone
@@ -130,18 +133,27 @@ enum NowPlayingDismissDrag {
 }
 
 /// Where the iPhone player's handle sits. Under a status bar it sits just below it, and the
-/// status bar takes the pull too. In landscape there's no status bar and no top safe area, so
-/// a handle at the top would sit on the screen's edge, where a swipe down opens Notification
-/// Center instead; there it moves down, clear of the edge.
+/// status bar takes the pull too. In landscape there's no status bar and no top safe area, and
+/// neither is there on iPhone Duo's screens, which keep the status bar at the side or in a
+/// corner, so a handle at the top would sit on the screen's edge, where a swipe down opens
+/// Notification Center instead; there it moves down, clear of the edge.
 enum NowPlayingHandlePlacement {
     /// Below this, the top safe area has no status bar over it.
     static let statusBarThreshold: CGFloat = 20
     /// How far the handle sits from the screen's edge when nothing is above it.
     static let edgeClearance: CGFloat = 14
+    /// The handle's height.
+    static let height: CGFloat = 5
 
     /// The space above the handle, inside the safe area.
     static func topPadding(safeAreaTop: CGFloat) -> CGFloat {
         safeAreaTop < statusBarThreshold ? edgeClearance : 1
+    }
+
+    /// How far the handle reaches below the top of the safe area. The player's pieces start
+    /// below this, so the handle doesn't sit on them.
+    static func bottom(safeAreaTop: CGFloat) -> CGFloat {
+        topPadding(safeAreaTop: safeAreaTop) + height
     }
 
     /// How tall the handle's touch area is, from the top of the safe area, so it reaches a
@@ -150,10 +162,12 @@ enum NowPlayingHandlePlacement {
         topPadding(safeAreaTop: safeAreaTop) + 21
     }
 
-    /// While the player is up in landscape, the first swipe down from the top edge goes to
-    /// the app, so it can put the player away; Notification Center then needs a second swipe.
-    static func defersTopSystemGestures(isPlayerUp: Bool, isLandscape: Bool) -> Bool {
-        isPlayerUp && isLandscape
+    /// While the player is up with no status bar above its handle, the first swipe down from
+    /// the top edge goes to the app, so it can put the player away; Notification Center then
+    /// needs a second swipe. That's landscape on iPhone, and upright too on iPhone Duo, whose
+    /// status bar isn't across the top.
+    static func defersTopSystemGestures(isPlayerUp: Bool, safeAreaTop: CGFloat) -> Bool {
+        isPlayerUp && safeAreaTop < statusBarThreshold
     }
 }
 
