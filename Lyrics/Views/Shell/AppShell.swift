@@ -129,15 +129,17 @@ struct BrowseStack<Root: View>: View {
     @ViewBuilder var root: Root
 
     @ObservedObject private var playService = PlayService.shared
-    /// How far down the toast moves to clear what the screen has at the top (Search's field).
-    @State private var toastInset: CGFloat = 0
+    /// What the screen asks the toast to stay below (Search's open field), and where the
+    /// section's safe area starts, both global.
+    @State private var toastClearance: CGFloat?
+    @State private var safeTop: CGFloat = 0
 
     var body: some View {
         NavigationStack(path: $path) {
             root
                 .appRouteDestinations()
         }
-        .onPreferenceChange(ToastTopInsetKey.self) { toastInset = $0 }
+        .onPreferenceChange(ToastClearanceKey.self) { toastClearance = $0 }
         .safeAreaInset(edge: .top, spacing: 0) {
             if auth.needsReauthorization {
                 SignInAgainPrompt(auth: auth, style: .banner)
@@ -151,33 +153,37 @@ struct BrowseStack<Root: View>: View {
         .overlay(alignment: .top) {
             if let message = playService.errorMessage ?? playService.confirmation {
                 Toast(text: message, isError: playService.errorMessage != nil)
-                    .padding(.top, 8 + toastInset)
+                    .padding(.top, 8 + ToastClearanceKey.inset(clearBelow: toastClearance, top: safeTop))
                     .transition(.opacity.combined(with: .move(edge: .top)))
             }
+        }
+        .overlay(alignment: .top) {
+            // Where the toast starts without an inset: the top of this view's safe area.
+            Color.clear
+                .frame(height: 0)
+                .onGeometryChange(for: CGFloat.self, of: { $0.frame(in: .global).minY }) { safeTop = $0 }
         }
         .animation(.easeInOut(duration: 0.25), value: playService.errorMessage ?? playService.confirmation)
     }
 }
 
-/// How far below the top of a browse section the toast should start, so it doesn't cover
-/// something there. Search sets it while its field is open, which on iPhone and iPad moves up
-/// to where the toast would be.
-struct ToastTopInsetKey: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = max(value, nextValue())
+/// Where, in global coordinates, a browse section's toast should start below, so it doesn't
+/// cover what the screen has at the top. Search sets it to the bottom of its open field, which
+/// on iPhone and iPad moves up to where the toast would be (how far depends on the device: the
+/// closed iPhone Duo has no status bar on top, and its field starts lower). Nil leaves the
+/// toast at the top.
+struct ToastClearanceKey: PreferenceKey {
+    static let defaultValue: CGFloat? = nil
+    static func reduce(value: inout CGFloat?, nextValue: () -> CGFloat?) {
+        if let next = nextValue() { value = max(value ?? next, next) }
     }
 
-    /// The field's height and a little space. The Mac keeps its field in the toolbar.
-    static func inset(isSearchFieldActive: Bool) -> CGFloat {
-        #if os(iOS)
-        isSearchFieldActive ? searchFieldClearance : 0
-        #else
-        0
-        #endif
+    /// How far below the top of the section's safe area (`top`, global) the toast moves to
+    /// start below `clearBelow` (global).
+    static func inset(clearBelow: CGFloat?, top: CGFloat) -> CGFloat {
+        guard let clearBelow else { return 0 }
+        return max(0, clearBelow - top)
     }
-
-    static let searchFieldClearance: CGFloat = 52
 }
 
 /// A short message in a glass capsule.

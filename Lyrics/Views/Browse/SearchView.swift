@@ -7,10 +7,18 @@ struct SearchView: View {
     @State private var model = SearchModel()
     /// The field is open for typing, which on iPhone moves it up to where the toast shows.
     @State private var isFieldActive = false
+    /// Where the results start, just below the field (global).
+    @State private var contentTop: CGFloat = 0
 
     var body: some View {
         @Bindable var model = model
         content
+            .overlay(alignment: .top) {
+                // Sits at the top of the safe area, just below the field when it's open.
+                Color.clear
+                    .frame(height: 0)
+                    .onGeometryChange(for: CGFloat.self, of: { $0.frame(in: .global).minY }) { contentTop = $0 }
+            }
             .navigationTitle("Search")
             .searchable(
                 text: $model.query,
@@ -20,7 +28,17 @@ struct SearchView: View {
             )
             .onSubmit(of: .search) { model.submit() }
             // "Added to queue" and the like go below the open field rather than over it.
-            .preference(key: ToastTopInsetKey.self, value: ToastTopInsetKey.inset(isSearchFieldActive: isFieldActive))
+            .preference(key: ToastClearanceKey.self, value: Self.toastClearance(isFieldActive: isFieldActive, contentTop: contentTop))
+    }
+
+    /// What the toast should stay below: the open field, whose bottom is where the results
+    /// start. The Mac keeps its field in the toolbar, out of the toast's way.
+    static func toastClearance(isFieldActive: Bool, contentTop: CGFloat) -> CGFloat? {
+        #if os(iOS)
+        isFieldActive ? contentTop : nil
+        #else
+        nil
+        #endif
     }
 
     /// Always shown on iPhone and iPad. With the default placement, the field slides away

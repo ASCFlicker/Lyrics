@@ -312,13 +312,22 @@ struct SongQuickActionsTests {
     }
 
     @Test func theToastMovesBelowSearchsOpenField() {
-        // On iPhone and iPad the open field moves up to where the toast shows.
+        // On iPhone and iPad the open field moves up to where the toast shows; the results
+        // start just below it.
         #if os(iOS)
-        #expect(ToastTopInsetKey.inset(isSearchFieldActive: true) == ToastTopInsetKey.searchFieldClearance)
+        #expect(SearchView.toastClearance(isFieldActive: true, contentTop: 105) == 105)
         #else
-        #expect(ToastTopInsetKey.inset(isSearchFieldActive: true) == 0)
+        #expect(SearchView.toastClearance(isFieldActive: true, contentTop: 105) == nil)
         #endif
-        #expect(ToastTopInsetKey.inset(isSearchFieldActive: false) == 0)
+        #expect(SearchView.toastClearance(isFieldActive: false, contentTop: 105) == nil)
+
+        // iPhone 18 Pro: status bar on top (62), field down to 105.
+        #expect(ToastClearanceKey.inset(clearBelow: 105, top: 62) == 43)
+        // Closed iPhone Duo: no status bar on top, and the field starts lower.
+        #expect(ToastClearanceKey.inset(clearBelow: 67, top: 0) == 67)
+        // Nothing to clear, or nothing below the top.
+        #expect(ToastClearanceKey.inset(clearBelow: nil, top: 62) == 0)
+        #expect(ToastClearanceKey.inset(clearBelow: 40, top: 62) == 0)
     }
 
     // MARK: Demo
