@@ -240,4 +240,44 @@ struct SongQuickActionsTests {
         #expect(actions.playService.confirmation == nil)
         #expect(actions.playService.errorMessage?.hasPrefix("Couldn't add to Liked Songs.") == true)
     }
+
+    // MARK: Demo
+
+    @Test func demoSearchFindsMadeUpSongsWithoutSpotify() async throws {
+        let model = SearchModel(api: spotify.api, history: makeSearchHistory(), debounce: .milliseconds(1), isDemo: true)
+
+        model.query = "paper"
+        await model.waitForSearch()
+
+        #expect(spotify.requests.isEmpty)
+        let songs = try #require(model.state.value?[.track].items)
+        #expect(songs.map(\.title) == ["Paper Planes"])
+        #expect(songs.first?.uri == "spotify:track:demo-tr4")
+        #expect(model.state.value?[.album].items.map(\.title) == ["Paper Planes"])
+        #expect(model.state.value?[.track].hasMore == false)
+    }
+
+    @Test func demoSearchShowsNothingForAnUnknownWord() async throws {
+        #expect(LibraryDemo.search("zzzz").isEmpty)
+        #expect(LibraryDemo.search("The Testers")[.track].items.count == 3)
+        #expect(LibraryDemo.search("The Testers")[.artist].items.map(\.title) == ["The Testers"])
+    }
+
+    @Test func demoLikeIsRememberedWithoutSpotify() async throws {
+        let actions = SongQuickActions(
+            playService: PlayService(api: spotify.api) {},
+            library: LibraryStore(api: spotify.api, isDemo: true)
+        )
+        let song = try #require(LibraryDemo.search("Streetlights")[.track].items.first)
+        guard case .track(let track) = song else {
+            Issue.record("Not a song: \(song)")
+            return
+        }
+
+        #expect(await actions.like(track) == .added)
+        #expect(await actions.like(track) == .alreadyLiked)
+
+        #expect(spotify.requests.isEmpty)
+        #expect(actions.library.savedState(for: "spotify:track:demo-tr1") == true)
+    }
 }

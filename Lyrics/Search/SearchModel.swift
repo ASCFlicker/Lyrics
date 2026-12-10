@@ -26,11 +26,23 @@ final class SearchModel {
     @ObservationIgnored private let debounce: Duration
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var inFlightQuery: String?
+    /// `-DemoSong` launches search made-up songs instead of Spotify (`LibraryDemo.search`).
+    @ObservationIgnored private let isDemo: Bool
 
-    init(api: SpotifyAPI = .shared, history: SearchHistory = .shared, debounce: Duration = .milliseconds(300)) {
+    init(
+        api: SpotifyAPI = .shared,
+        history: SearchHistory = .shared,
+        debounce: Duration = .milliseconds(300),
+        isDemo: Bool? = nil
+    ) {
         self.api = api
         self.history = history
         self.debounce = debounce
+        #if DEBUG
+        self.isDemo = isDemo ?? DemoSong.isActive
+        #else
+        self.isDemo = isDemo ?? false
+        #endif
     }
 
     /// The query without surrounding spaces; empty means "show recent searches".
@@ -112,7 +124,7 @@ final class SearchModel {
             state = .loading
         }
         do {
-            let results = try await api.search(query)
+            let results = try await results(for: query)
             guard !Task.isCancelled else { return }
             state = .loaded(results)
             resultsQuery = query
@@ -123,5 +135,12 @@ final class SearchModel {
             resultsQuery = query
         }
         isSearching = false
+    }
+
+    private func results(for query: String) async throws -> SearchResults {
+        #if DEBUG
+        if isDemo { return LibraryDemo.search(query) }
+        #endif
+        return try await api.search(query)
     }
 }
