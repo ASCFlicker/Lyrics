@@ -1,0 +1,243 @@
+import Foundation
+import Testing
+@testable import Lyrics
+
+/// Search's swipe actions on a song: queue it (from the left) and add it to Liked Songs (from
+/// the right), with the toast saying how it went.
+@MainActor
+@Suite("Search swipe actions")
+struct SongQuickActionsTests {
+    let spotify = StubSpotify()
+
+    final class PickingResolver: ActiveDeviceResolver {
+        let device: String?
+        init(device: String?) { self.device = device }
+        func resolveNoActiveDevice() async -> String? { device }
+    }
+
+    func makeActions(resolver: ActiveDeviceResolver? = nil) -> SongQuickActions {
+        SongQuickActions(
+            playService: PlayService(api: spotify.api, deviceResolver: resolver) {},
+            library: LibraryStore(api: spotify.api, isDemo: false)
+        )
+    }
+
+    func song(_ id: String = "tr1", uri: String? = nil) -> Track {
+        Track(id: id, name: "Song", durationMs: 1000, artists: [Artist(name: "A")], album: Album(name: "Album", images: []), uri: uri)
+    }
+
+    // MARK: Queue
+
+    @Test func queueAddsTheSongToSpotifysQueue() async throws {
+        spotify.stub("POST", "me/player/queue", .noContent)
+        let actions = makeActions()
+
+        let queued = await actions.queue(song(uri: "spotify:track:tr1"))
+
+        #expect(queued)
+        let request = try #require(spotify.requests("POST", "me/player/queue").first)
+        #expect(request.query["uri"] == "spotify:track:tr1")
+        #expect(actions.playService.confirmation == "Added to queue")
+        #expect(actions.playService.errorMessage == nil)
+    }
+
+    @Test func queueUsesTheTrackURIWhenSpotifyGaveNone() async throws {
+        spotify.stub("POST", "me/player/queue", .noContent)
+        let actions = makeActions()
+
+        await actions.queue(song("abc"))
+
+        #expect(spotify.requests.first?.query["uri"] == "spotify:track:abc")
+    }
+
+    @Test func queueWithNoDeviceSaysSo() async throws {
+        spotify.stub("POST", "me/player/queue", .error(404, message: "No active device found", reason: "NO_ACTIVE_DEVICE"))
+        let actions = makeActions()
+
+        let queued = await actions.queue(song())
+
+        #expect(!queued)
+        #expect(actions.playService.errorMessage == SpotifyAPIError.noActiveDevice.errorDescription)
+        #expect(actions.playService.confirmation == nil)
+    }
+
+    @Test func queueRetriesOnTheDeviceThePickerChose() async throws {
+        spotify.stub(
+            "POST", "me/player/queue",
+            .error(404, message: "No active device found", reason: "NO_ACTIVE_DEVICE"),
+            .noContent
+        )
+        let actions = makeActions(resolver: PickingResolver(device: "phone"))
+
+        let queued = await actions.queue(song())
+
+        #expect(queued)
+        let requests = spotify.requests("POST", "me/player/queue")
+        #expect(requests.count == 2)
+        #expect(requests.last?.query["device_id"] == "phone")
+        #expect(actions.playService.confirmation == "Added to queue")
+    }
+
+    @Test func queueWithoutPremiumSaysSo() async throws {
+        spotify.stub("POST", "me/player/queue", .error(403, message: "Premium required", reason: "PREMIUM_REQUIRED"))
+        let actions = makeActions()
+
+        let queued = await actions.queue(song())
+
+        #expect(!queued)
+        #expect(actions.playService.errorMessage == SpotifyAPIError.premiumRequired.errorDescription)
+    }
+
+    // MARK: Like
+
+    @Test func likeSavesTheSongToLikedSongs() async throws {
+        spotify.stub("PUT", "me/library", .noContent)
+        let actions = makeActions()
+
+        let outcome = await actions.like(song(uri: "spotify:track:tr1"))
+
+        #expect(outcome == .added)
+        let request = try #require(spotify.requests("PUT", "me/library").first)
+        #expect(request.query["uris"] == "spotify:track:tr1")
+        #expect(actions.playService.confirmation == SongQuickActions.addedToLikedSongs)
+        #expect(actions.playService.errorMessage == nil)
+    }
+
+    @Test func likeUpdatesTheLibrarySoLikedSongsAndTheHeartFollow() async throws {
+        spotify.stub("PUT", "me/library", .noContent)
+        let actions = makeActions()
+        let heart = LikedTracks(api: spotify.api, store: actions.library)
+        #expect(actions.library.revision == 0)
+
+        await actions.like(song(uri: "spotify:track:tr1"))
+
+        #expect(actions.library.savedState(for: "spotify:track:tr1") == true)
+        // Liked Songs reloads when the revision goes up.
+        #expect(actions.library.revision == 1)
+        // Now Playing's heart reads the same answer, without asking Spotify again.
+        #expect(heart.isSaved("spotify:track:tr1") == true)
+        #expect(spotify.requests("GET", "me/library/contains").isEmpty)
+    }
+
+    @Test func likeOfASongAlreadyLikedSendsNothing() async throws {
+        let actions = makeActions()
+        actions.library.remember(["spotify:track:tr1"], saved: true)
+
+        let outcome = await actions.like(song(uri: "spotify:track:tr1"))
+
+        #expect(outcome == .alreadyLiked)
+        #expect(spotify.requests.isEmpty)
+        #expect(actions.playService.confirmation == SongQuickActions.alreadyInLikedSongs)
+        #expect(actions.library.revision == 0)
+    }
+
+    @Test func likeOfASongKnownNotLikedSavesIt() async throws {
+        spotify.stub("PUT", "me/library", .noContent)
+        let actions = makeActions()
+        actions.library.remember(["spotify:track:tr1"], saved: false)
+
+        let outcome = await actions.like(song(uri: "spotify:track:tr1"))
+
+        #expect(outcome == .added)
+        #expect(actions.library.savedState(for: "spotify:track:tr1") == true)
+    }
+
+    @Test func failedLikeShowsAnErrorAndPutsTheStateBack() async throws {
+        spotify.stub("PUT", "me/library", .error(403, message: "Insufficient client scope"))
+        let actions = makeActions()
+
+        let outcome = await actions.like(song(uri: "spotify:track:tr1"))
+
+        #expect(outcome == .failed)
+        let message = try #require(actions.playService.errorMessage)
+        #expect(message.hasPrefix("Couldn't add to Liked Songs."))
+        #expect(message.contains("Insufficient client scope"))
+        #expect(actions.playService.confirmation == nil)
+        // Not known, as before, so the next swipe tries again.
+        #expect(actions.library.savedState(for: "spotify:track:tr1") == nil)
+        #expect(actions.library.revision == 0)
+    }
+
+    @Test func failedLikeOfASongKnownNotLikedKeepsItNotLiked() async throws {
+        spotify.stub("PUT", "me/library", .failure(.notConnectedToInternet))
+        let actions = makeActions()
+        actions.library.remember(["spotify:track:tr1"], saved: false)
+
+        let outcome = await actions.like(song(uri: "spotify:track:tr1"))
+
+        #expect(outcome == .failed)
+        #expect(actions.library.savedState(for: "spotify:track:tr1") == false)
+        #expect(actions.playService.errorMessage?.hasPrefix("Couldn't add to Liked Songs.") == true)
+    }
+
+    @Test func likeAfterAFailureTriesAgain() async throws {
+        spotify.stub("PUT", "me/library", .error(500, message: "Server error"), .noContent)
+        let actions = makeActions()
+
+        #expect(await actions.like(song(uri: "spotify:track:tr1")) == .failed)
+        #expect(await actions.like(song(uri: "spotify:track:tr1")) == .added)
+
+        #expect(spotify.requests("PUT", "me/library").count == 2)
+        #expect(actions.playService.errorMessage == nil)
+        #expect(actions.playService.confirmation == SongQuickActions.addedToLikedSongs)
+    }
+
+    @Test func secondLikeWhileTheFirstIsOnItsWaySendsOnce() async throws {
+        spotify.stub("PUT", "me/library", .noContent)
+        let actions = makeActions()
+        await spotify.tokens.hold()
+
+        let first = Task { await actions.like(song(uri: "spotify:track:tr1")) }
+        while await spotify.tokens.waiting == 0 { await Task.yield() }
+        // The first swipe shows the song as liked straight away.
+        #expect(actions.library.savedState(for: "spotify:track:tr1") == true)
+        let second = await actions.like(song(uri: "spotify:track:tr1"))
+        await spotify.tokens.releaseAll()
+
+        #expect(second == .alreadyLiked)
+        #expect(await first.value == .added)
+        #expect(spotify.requests("PUT", "me/library").count == 1)
+    }
+
+    @Test func localFilesCantBeLiked() async throws {
+        let local = song(uri: "spotify:local:Artist:Album:Song:200")
+        #expect(!SongQuickActions.canLike(local))
+        #expect(SongQuickActions.canLike(song()))
+        let actions = makeActions()
+
+        let outcome = await actions.like(local)
+
+        #expect(outcome == .failed)
+        #expect(spotify.requests.isEmpty)
+        #expect(actions.playService.errorMessage != nil)
+    }
+
+    // MARK: Toast
+
+    @Test func aNewConfirmationReplacesAnOlderError() async throws {
+        spotify.stub("POST", "me/player/queue", .error(404, message: "No active device found", reason: "NO_ACTIVE_DEVICE"))
+        spotify.stub("PUT", "me/library", .noContent)
+        let actions = makeActions()
+
+        await actions.queue(song())
+        #expect(actions.playService.errorMessage != nil)
+        await actions.like(song())
+
+        // The toast shows an error before a confirmation, so the old error has to go.
+        #expect(actions.playService.errorMessage == nil)
+        #expect(actions.playService.confirmation == SongQuickActions.addedToLikedSongs)
+    }
+
+    @Test func aNewErrorReplacesAnOlderConfirmation() async throws {
+        spotify.stub("POST", "me/player/queue", .noContent)
+        spotify.stub("PUT", "me/library", .error(500, message: "Server error"))
+        let actions = makeActions()
+
+        await actions.queue(song())
+        #expect(actions.playService.confirmation == "Added to queue")
+        await actions.like(song())
+
+        #expect(actions.playService.confirmation == nil)
+        #expect(actions.playService.errorMessage?.hasPrefix("Couldn't add to Liked Songs.") == true)
+    }
+}

@@ -73,13 +73,30 @@ final class PlayService: ObservableObject {
         }
     }
 
-    func addToQueue(uri: String) async {
+    /// Adds `uri` to the end of the queue, confirming with "Added to queue". Returns whether it
+    /// worked.
+    @discardableResult
+    func addToQueue(uri: String) async -> Bool {
         let added = await run("Add to queue", changesPlayback: false) { [api] device in
             try await api.addToQueue(uri: uri, deviceID: device)
         }
         if added {
             show(confirmation: "Added to queue")
         }
+        return added
+    }
+
+    /// Shows `message` in the same toast as playback's confirmations, for actions beside
+    /// playback such as adding a song to Liked Songs.
+    func announce(confirmation message: String) {
+        errorMessage = nil
+        show(confirmation: message)
+    }
+
+    /// Shows `message` in the same toast as playback's errors.
+    func announce(error message: String) {
+        confirmation = nil
+        show(error: message)
     }
 
     func setShuffle(_ isOn: Bool) async {

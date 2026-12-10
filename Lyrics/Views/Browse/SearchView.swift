@@ -144,19 +144,48 @@ struct SearchCategoryView: View {
 
 /// One result. Songs, podcasts and episodes play when tapped; artists, albums and playlists
 /// open their page. `onUse` runs on either, so the search is remembered.
+///
+/// Songs also swipe: from the left to add them to the queue, from the right to add them to
+/// Liked Songs. Both are in the context menu too, for the Mac.
 struct SearchResultRow: View {
     let item: SearchItem
     var onUse: () -> Void = {}
 
     @Environment(AppNavigation.self) private var navigation: AppNavigation?
+    @ObservedObject private var library = LibraryStore.shared
+    /// Bumped when a swipe action works or fails, for the haptic.
+    @State private var successes = 0
+    @State private var failures = 0
 
     var body: some View {
         switch item {
         case .track(let track):
-            TrackRow(track: track) {
-                onUse()
-                play()
+            TrackRow(
+                track: track,
+                onPlay: {
+                    onUse()
+                    play()
+                },
+                onQueue: { queue(track) },
+                onLike: SongQuickActions.canLike(track) ? { like(track) } : nil
+            )
+            .swipeActions(edge: .leading) {
+                Button { queue(track) } label: {
+                    Label("Queue", systemImage: "text.line.last.and.arrowtriangle.forward")
+                }
+                .tint(.indigo)
             }
+            .swipeActions(edge: .trailing) {
+                if SongQuickActions.canLike(track) {
+                    let isLiked = library.savedState(for: track.playURI) == true
+                    Button { like(track) } label: {
+                        Label(isLiked ? "Liked" : "Like", systemImage: isLiked ? "heart.fill" : "heart")
+                    }
+                    .tint(.pink)
+                }
+            }
+            .sensoryFeedback(.success, trigger: successes)
+            .sensoryFeedback(.error, trigger: failures)
         default:
             Button(action: activate) {
                 SearchResultLabel(item: item, isPlayable: item.route == nil)
@@ -192,6 +221,24 @@ struct SearchResultRow: View {
 
     private func play() {
         Task { await item.play(with: PlayService.shared) }
+    }
+
+    private func queue(_ track: Track) {
+        onUse()
+        Task {
+            let queued = await SongQuickActions().queue(track)
+            if queued { successes += 1 } else { failures += 1 }
+        }
+    }
+
+    private func like(_ track: Track) {
+        onUse()
+        Task {
+            switch await SongQuickActions().like(track) {
+            case .added, .alreadyLiked: successes += 1
+            case .failed: failures += 1
+            }
+        }
     }
 }
 
