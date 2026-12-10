@@ -114,21 +114,43 @@ struct SongQuickActionsTests {
         #expect(actions.library.savedState(for: "spotify:track:tr1") == true)
         // Liked Songs reloads when the revision goes up.
         #expect(actions.library.revision == 1)
-        // Now Playing's heart reads the same answer, without asking Spotify again.
+        // Now Playing's heart reads the same answer.
         #expect(heart.isSaved("spotify:track:tr1") == true)
-        #expect(spotify.requests("GET", "me/library/contains").isEmpty)
+        #expect(!heart.needsCheck("spotify:track:tr1"))
     }
 
-    @Test func likeOfASongAlreadyLikedSendsNothing() async throws {
+    @Test func likeOfASongKnownLikedSaysSoAndStillSaves() async throws {
+        // The app's answer may be stale (removed in Spotify since), and saving again is harmless.
+        spotify.stub("PUT", "me/library", .noContent)
         let actions = makeActions()
         actions.library.remember(["spotify:track:tr1"], saved: true)
 
         let outcome = await actions.like(song(uri: "spotify:track:tr1"))
 
         #expect(outcome == .alreadyLiked)
-        #expect(spotify.requests.isEmpty)
+        #expect(spotify.requests("PUT", "me/library").first?.query["uris"] == "spotify:track:tr1")
         #expect(actions.playService.confirmation == SongQuickActions.alreadyInLikedSongs)
-        #expect(actions.library.revision == 0)
+        #expect(actions.library.savedState(for: "spotify:track:tr1") == true)
+    }
+
+    @Test func checkSentBeforeALikeDoesntUndoIt() async throws {
+        // Now Playing's heart asks about the song just as it's swiped; the old "no" comes back
+        // after the like and mustn't replace it.
+        spotify.stub("GET", "me/library/contains", json: "[false]")
+        spotify.stub("PUT", "me/library", .noContent)
+        let actions = makeActions()
+        await spotify.tokens.hold()
+
+        let check = Task { try await actions.library.refresh(["spotify:track:tr1"]) }
+        while await spotify.tokens.waiting < 1 { await Task.yield() }
+        let like = Task { await actions.like(song(uri: "spotify:track:tr1")) }
+        while await spotify.tokens.waiting < 2 { await Task.yield() }
+        await spotify.tokens.releaseAll()
+
+        #expect(await like.value == .added)
+        try await check.value
+        #expect(spotify.requests("GET", "me/library/contains").count == 1)
+        #expect(actions.library.savedState(for: "spotify:track:tr1") == true)
     }
 
     @Test func likeOfASongKnownNotLikedSavesIt() async throws {
@@ -197,6 +219,7 @@ struct SongQuickActionsTests {
         #expect(second == .alreadyLiked)
         #expect(await first.value == .added)
         #expect(spotify.requests("PUT", "me/library").count == 1)
+        #expect(!actions.library.isChanging("spotify:track:tr1"))
     }
 
     @Test func localFilesCantBeLiked() async throws {

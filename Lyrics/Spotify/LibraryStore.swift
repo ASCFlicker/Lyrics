@@ -32,6 +32,11 @@ final class LibraryStore: ObservableObject {
     private var pending: [String: Task<Void, Error>] = [:]
     /// Bumped on `clear()` so checks already in flight don't repopulate after sign-out.
     private var generation = 0
+    /// Goes up for a URI each time `setSaved` changes it, so a check sent before the change
+    /// doesn't overwrite it with the answer from before.
+    private var writeStamps: [String: Int] = [:]
+    /// How many saves or removals of each URI are on their way to Spotify.
+    private var writesInFlight: [String: Int] = [:]
     private let logger = Logger(subsystem: "lyrics.app", category: "LibraryStore")
 
     init(api: SpotifyAPI = .shared, isDemo: Bool? = nil) {
@@ -48,6 +53,11 @@ final class LibraryStore: ObservableObject {
     /// The cached answer, or `nil` when it isn't known yet. Call `refresh` or `isSaved` to ask.
     func savedState(for uri: String) -> Bool? {
         savedStates[uri]
+    }
+
+    /// A save or removal of `uri` is on its way to Spotify.
+    func isChanging(_ uri: String) -> Bool {
+        writesInFlight[uri, default: 0] > 0
     }
 
     /// Whether `uri` is in the library, asking Spotify if the answer isn't cached.
@@ -69,11 +79,15 @@ final class LibraryStore: ObservableObject {
             } else {
                 let generation = self.generation
                 for chunk in missing.chunked(into: SpotifyAPI.libraryURIsPerRequest) {
+                    let stamps = chunk.map { writeStamps[$0, default: 0] }
                     let task = Task { [api] in
                         let answers = try await api.libraryContains(chunk)
                         await MainActor.run {
                             guard generation == self.generation else { return }
-                            self.remember(Array(chunk.prefix(answers.count)), answers: answers)
+                            // A save or removal made while this was on its way is newer.
+                            let unchanged = zip(zip(chunk, stamps), answers)
+                                .filter { self.writeStamps[$0.0.0, default: 0] == $0.0.1 }
+                            self.remember(unchanged.map(\.0.0), answers: unchanged.map(\.1))
                         }
                     }
                     for uri in chunk { pending[uri] = task }
@@ -115,6 +129,16 @@ final class LibraryStore: ObservableObject {
     func setSaved(_ saved: Bool, uris: [String]) async throws {
         guard !uris.isEmpty else { return }
         let previous = uris.map { savedStates[$0] }
+        for uri in uris {
+            writeStamps[uri, default: 0] += 1
+            writesInFlight[uri, default: 0] += 1
+        }
+        defer {
+            for uri in uris {
+                let left = writesInFlight[uri, default: 1] - 1
+                writesInFlight[uri] = left > 0 ? left : nil
+            }
+        }
         remember(uris, saved: saved)
         guard !isDemo else {
             revision += 1
@@ -153,6 +177,7 @@ final class LibraryStore: ObservableObject {
         pending = [:]
         savedStates = [:]
         cacheOrder = []
+        writeStamps = [:]
     }
 
     // MARK: Cache

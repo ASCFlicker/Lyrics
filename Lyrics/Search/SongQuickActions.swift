@@ -14,7 +14,8 @@ struct SongQuickActions {
     /// How a like went, for the row's haptic.
     enum LikeOutcome: Equatable {
         case added
-        /// It was already in Liked Songs, so nothing was sent.
+        /// It was already in Liked Songs as far as the app knew, or a like for it was already on
+        /// its way.
         case alreadyLiked
         case failed
     }
@@ -28,7 +29,9 @@ struct SongQuickActions {
         await playService.addToQueue(uri: track.playURI)
     }
 
-    /// Adds `track` to Liked Songs, unless it's known to be there already.
+    /// Adds `track` to Liked Songs. The save is sent even when the app thinks the song is
+    /// liked already (saving is harmless then), because that answer may be stale: it could have
+    /// been removed in Spotify since. Only a like still on its way is not sent twice.
     @discardableResult
     func like(_ track: Track) async -> LikeOutcome {
         let uri = track.playURI
@@ -36,14 +39,15 @@ struct SongQuickActions {
             playService.announce(error: "Local files can't be added to Liked Songs")
             return .failed
         }
-        if library.savedState(for: uri) == true {
+        let wasLiked = library.savedState(for: uri) == true
+        if wasLiked, library.isChanging(uri) {
             playService.announce(confirmation: Self.alreadyInLikedSongs)
             return .alreadyLiked
         }
         do {
             try await library.setSaved(true, uris: [uri])
-            playService.announce(confirmation: Self.addedToLikedSongs)
-            return .added
+            playService.announce(confirmation: wasLiked ? Self.alreadyInLikedSongs : Self.addedToLikedSongs)
+            return wasLiked ? .alreadyLiked : .added
         } catch where error.isCancellation {
             return .failed
         } catch {

@@ -179,4 +179,53 @@ struct LibraryStoreTests {
         #expect(store.savedState(for: "spotify:track:a") == nil)
         #expect(store.savedStates.isEmpty)
     }
+
+    @Test func aCheckAnsweredAfterASaveKeepsTheSave() async throws {
+        spotify.stub("GET", "me/library/contains", json: "[false]")
+        spotify.stub("PUT", "me/library", .noContent)
+        let store = makeStore()
+        await spotify.tokens.hold()
+
+        let check = Task { try await store.refresh(["spotify:track:a"]) }
+        while await spotify.tokens.waiting < 1 { await Task.yield() }
+        let save = Task { try await store.setSaved(true, uris: ["spotify:track:a"]) }
+        while await spotify.tokens.waiting < 2 { await Task.yield() }
+        #expect(store.isChanging("spotify:track:a"))
+        await spotify.tokens.releaseAll()
+
+        try await save.value
+        try await check.value
+        #expect(store.savedState(for: "spotify:track:a") == true)
+        #expect(!store.isChanging("spotify:track:a"))
+    }
+
+    @Test func aCheckStillAnswersSongsNotChangedMeanwhile() async throws {
+        spotify.stub("GET", "me/library/contains", json: "[false, true]")
+        spotify.stub("PUT", "me/library", .noContent)
+        let store = makeStore()
+        await spotify.tokens.hold()
+
+        let check = Task { try await store.refresh(["spotify:track:a", "spotify:track:b"]) }
+        while await spotify.tokens.waiting < 1 { await Task.yield() }
+        let save = Task { try await store.setSaved(true, uris: ["spotify:track:a"]) }
+        while await spotify.tokens.waiting < 2 { await Task.yield() }
+        await spotify.tokens.releaseAll()
+
+        try await save.value
+        try await check.value
+        #expect(store.savedState(for: "spotify:track:a") == true)
+        #expect(store.savedState(for: "spotify:track:b") == true)
+    }
+
+    @Test func aFailedSaveIsNoLongerChanging() async throws {
+        spotify.stub("PUT", "me/library", .error(500, message: "Server error"))
+        let store = makeStore()
+
+        await #expect(throws: (any Error).self) {
+            try await store.setSaved(true, uris: ["spotify:track:a"])
+        }
+
+        #expect(!store.isChanging("spotify:track:a"))
+        #expect(store.savedState(for: "spotify:track:a") == nil)
+    }
 }
