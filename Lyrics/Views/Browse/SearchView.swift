@@ -5,13 +5,22 @@ import SwiftUI
 /// type with "See All" for more.
 struct SearchView: View {
     @State private var model = SearchModel()
+    /// The field is open for typing, which on iPhone moves it up to where the toast shows.
+    @State private var isFieldActive = false
 
     var body: some View {
         @Bindable var model = model
         content
             .navigationTitle("Search")
-            .searchable(text: $model.query, placement: Self.fieldPlacement, prompt: "Songs, artists, albums, podcasts")
+            .searchable(
+                text: $model.query,
+                isPresented: $isFieldActive,
+                placement: Self.fieldPlacement,
+                prompt: "Songs, artists, albums, podcasts"
+            )
             .onSubmit(of: .search) { model.submit() }
+            // "Added to queue" and the like go below the open field rather than over it.
+            .preference(key: ToastTopInsetKey.self, value: ToastTopInsetKey.inset(isSearchFieldActive: isFieldActive))
     }
 
     /// Always shown on iPhone and iPad. With the default placement, the field slides away
@@ -56,6 +65,11 @@ private struct SearchResultsList: View {
     let results: SearchResults
     let model: SearchModel
 
+    /// The songs shown, whose place in Liked Songs is asked about (`checkLikes`).
+    private var songURIs: [String] {
+        SongQuickActions.urisToCheck(in: Array(results[.track].items.prefix(SearchType.track.overviewCount)))
+    }
+
     var body: some View {
         List {
             ForEach(results.typesFound) { type in
@@ -91,6 +105,7 @@ private struct SearchResultsList: View {
         }
         .listStyle(.plain)
         .scrollDismissesKeyboard(.immediately)
+        .task(id: songURIs) { await checkLikes(songURIs) }
         .overlay(alignment: .top) {
             if model.isSearching {
                 ProgressView()
@@ -123,6 +138,9 @@ struct SearchCategoryView: View {
         }
         .navigationTitle(loader.type.title)
         .task { await loader.loadIfNeeded() }
+        .task(id: SongQuickActions.urisToCheck(in: loader.items)) {
+            await checkLikes(SongQuickActions.urisToCheck(in: loader.items))
+        }
     }
 
     private var list: some View {
@@ -240,6 +258,14 @@ struct SearchResultRow: View {
             }
         }
     }
+}
+
+/// Asks Spotify which of Search's songs are in Liked Songs (40 per request, skipping the ones
+/// already known), so their swipe buttons say Like or Liked. A failure just leaves them unknown.
+@MainActor
+private func checkLikes(_ uris: [String]) async {
+    guard !uris.isEmpty else { return }
+    try? await LibraryStore.shared.refresh(uris)
 }
 
 /// Artwork, title and subtitle, with a chevron for pages and a play symbol for things that play.

@@ -133,10 +133,44 @@ struct SongQuickActionsTests {
         #expect(actions.library.savedState(for: "spotify:track:tr1") == true)
     }
 
-    @Test func checkSentBeforeALikeDoesntUndoIt() async throws {
-        // Now Playing's heart asks about the song just as it's swiped; the old "no" comes back
-        // after the like and mustn't replace it.
+    @Test func likeOfASongNotKnownAsksFirstSoItCanSayItWasThere() async throws {
+        // The swipe came before Search's check of its songs got back, and it was liked already.
+        spotify.stub("GET", "me/library/contains", json: "[true]")
+        spotify.stub("PUT", "me/library", .noContent)
+        let actions = makeActions()
+
+        let outcome = await actions.like(song(uri: "spotify:track:tr1"))
+
+        #expect(outcome == .alreadyLiked)
+        #expect(actions.playService.confirmation == SongQuickActions.alreadyInLikedSongs)
+        // Asked first, then saved anyway (the answer could be stale by the time it's read).
+        #expect(spotify.requests.map(\.method) == ["GET", "PUT"])
+        #expect(actions.library.savedState(for: "spotify:track:tr1") == true)
+    }
+
+    @Test func likeOfASongNotKnownThatWasntLikedSaysAdded() async throws {
         spotify.stub("GET", "me/library/contains", json: "[false]")
+        spotify.stub("PUT", "me/library", .noContent)
+        let actions = makeActions()
+
+        #expect(await actions.like(song(uri: "spotify:track:tr1")) == .added)
+        #expect(actions.playService.confirmation == SongQuickActions.addedToLikedSongs)
+    }
+
+    @Test func likeStillSavesWhenTheCheckFails() async throws {
+        spotify.stub("GET", "me/library/contains", .failure(.notConnectedToInternet))
+        spotify.stub("PUT", "me/library", .noContent)
+        let actions = makeActions()
+
+        #expect(await actions.like(song(uri: "spotify:track:tr1")) == .added)
+        #expect(spotify.requests("PUT", "me/library").count == 1)
+        #expect(actions.library.savedState(for: "spotify:track:tr1") == true)
+    }
+
+    @Test func likeWaitsForACheckAlreadyOnItsWay() async throws {
+        // Search asked about the song as it showed; the swipe uses that answer instead of
+        // asking again.
+        spotify.stub("GET", "me/library/contains", json: "[true]")
         spotify.stub("PUT", "me/library", .noContent)
         let actions = makeActions()
         await spotify.tokens.hold()
@@ -144,13 +178,24 @@ struct SongQuickActionsTests {
         let check = Task { try await actions.library.refresh(["spotify:track:tr1"]) }
         while await spotify.tokens.waiting < 1 { await Task.yield() }
         let like = Task { await actions.like(song(uri: "spotify:track:tr1")) }
-        while await spotify.tokens.waiting < 2 { await Task.yield() }
+        for _ in 0..<20 { await Task.yield() }
+        // Nothing more was sent while the check was out.
+        #expect(await spotify.tokens.waiting == 1)
         await spotify.tokens.releaseAll()
 
-        #expect(await like.value == .added)
+        #expect(await like.value == .alreadyLiked)
         try await check.value
         #expect(spotify.requests("GET", "me/library/contains").count == 1)
+        #expect(spotify.requests("PUT", "me/library").count == 1)
         #expect(actions.library.savedState(for: "spotify:track:tr1") == true)
+    }
+
+    @Test func searchChecksItsSongsButNotLocalFilesOrOtherResults() {
+        let results = LibraryDemo.search("Harbour")
+        let uris = SongQuickActions.urisToCheck(in: results[.track].items + results[.artist].items)
+        #expect(uris == ["spotify:track:demo-tr3", "spotify:track:demo-tr4"])
+        let local = SearchItem.track(song(uri: "spotify:local:Artist:Album:Song:200"))
+        #expect(SongQuickActions.urisToCheck(in: [local]).isEmpty)
     }
 
     @Test func likeOfASongKnownNotLikedSavesIt() async throws {
@@ -205,9 +250,11 @@ struct SongQuickActionsTests {
     }
 
     @Test func secondLikeWhileTheFirstIsOnItsWaySendsOnce() async throws {
+        spotify.stub("GET", "me/library/contains", json: "[false]")
         spotify.stub("PUT", "me/library", .noContent)
         let actions = makeActions()
-        await spotify.tokens.hold()
+        // The first swipe's check goes through; its save is held.
+        await spotify.tokens.hold(after: 1)
 
         let first = Task { await actions.like(song(uri: "spotify:track:tr1")) }
         while await spotify.tokens.waiting == 0 { await Task.yield() }
@@ -262,6 +309,16 @@ struct SongQuickActionsTests {
 
         #expect(actions.playService.confirmation == nil)
         #expect(actions.playService.errorMessage?.hasPrefix("Couldn't add to Liked Songs.") == true)
+    }
+
+    @Test func theToastMovesBelowSearchsOpenField() {
+        // On iPhone and iPad the open field moves up to where the toast shows.
+        #if os(iOS)
+        #expect(ToastTopInsetKey.inset(isSearchFieldActive: true) == ToastTopInsetKey.searchFieldClearance)
+        #else
+        #expect(ToastTopInsetKey.inset(isSearchFieldActive: true) == 0)
+        #endif
+        #expect(ToastTopInsetKey.inset(isSearchFieldActive: false) == 0)
     }
 
     // MARK: Demo

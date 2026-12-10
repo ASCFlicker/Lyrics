@@ -32,6 +32,11 @@ struct SongQuickActions {
     /// Adds `track` to Liked Songs. The save is sent even when the app thinks the song is
     /// liked already (saving is harmless then), because that answer may be stale: it could have
     /// been removed in Spotify since. Only a like still on its way is not sent twice.
+    ///
+    /// When the app doesn't know yet (Search asks about its songs as they show, so this is
+    /// rare), it asks Spotify first, or waits for the question already on its way, so the
+    /// message can say "Already in Liked Songs" rather than "Added". If that check fails, the
+    /// save goes ahead anyway.
     @discardableResult
     func like(_ track: Track) async -> LikeOutcome {
         let uri = track.playURI
@@ -39,6 +44,10 @@ struct SongQuickActions {
             playService.announce(error: "Local files can't be added to Liked Songs")
             return .failed
         }
+        if library.savedState(for: uri) == nil, !library.isChanging(uri) {
+            _ = try? await library.isSaved(uri)
+        }
+        // Read after the check: another swipe may have sent its like while this one waited.
         let wasLiked = library.savedState(for: uri) == true
         if wasLiked, library.isChanging(uri) {
             playService.announce(confirmation: Self.alreadyInLikedSongs)
@@ -59,6 +68,15 @@ struct SongQuickActions {
     /// Songs can be liked; local files can't.
     static func canLike(_ track: Track) -> Bool {
         LikedTracks.canSave(track.playURI)
+    }
+
+    /// The songs among `items` whose place in Liked Songs Search asks about as they show, so
+    /// the swipe's button says Like or Liked and a like can say whether it was there already.
+    static func urisToCheck(in items: [SearchItem]) -> [String] {
+        items.compactMap { item in
+            guard case .track(let track) = item, canLike(track) else { return nil }
+            return track.playURI
+        }
     }
 
     nonisolated static func likeFailureMessage(_ error: Error) -> String {

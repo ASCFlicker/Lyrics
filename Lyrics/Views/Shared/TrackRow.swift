@@ -19,39 +19,41 @@ struct TrackRow: View {
     @Environment(AppNavigation.self) private var navigation: AppNavigation?
 
     var body: some View {
-        Button(action: onPlay) {
-            HStack(spacing: 12) {
-                leading
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 4) {
-                        Text(track.name)
-                            .font(.body)
-                            .foregroundStyle(isPlaying ? Color.accentColor : .primary)
-                            .lineLimit(1)
-                        if track.explicit {
-                            Image(systemName: "e.square.fill")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .accessibilityLabel("Explicit")
-                        }
-                    }
-                    Text(track.artistNames)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+        HStack(spacing: 12) {
+            leading
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 4) {
+                    Text(track.name)
+                        .font(.body)
+                        .foregroundStyle(isPlaying ? Color.accentColor : .primary)
                         .lineLimit(1)
+                    if track.explicit {
+                        Image(systemName: "e.square.fill")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .accessibilityLabel("Explicit")
+                    }
                 }
-                Spacer(minLength: 8)
-                Text(Self.formatDuration(ms: track.durationMs))
-                    .font(.subheadline.monospacedDigit())
+                Text(track.artistNames)
+                    .font(.subheadline)
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
-            .contentShape(.rect)
+            Spacer(minLength: 8)
+            Text(Self.formatDuration(ms: track.durationMs))
+                .font(.subheadline.monospacedDigit())
+                .foregroundStyle(.secondary)
         }
-        .buttonStyle(.plain)
+        .contentShape(.rect)
+        // A tap rather than a Button: a Button also fires when a sideways swipe lets go inside
+        // the row, so swiping a song in Liked Songs or on an album (as one does in Search to
+        // queue it) would play it instead.
+        .onTapGesture(perform: onPlay)
         .contextMenu { menu }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityLabel)
         .accessibilityAddTraits(.isButton)
+        .accessibilityAction(.default, onPlay)
         .accessibilityAction(named: "Add to Queue", addToQueue)
         .accessibilityActions {
             if let onLike {

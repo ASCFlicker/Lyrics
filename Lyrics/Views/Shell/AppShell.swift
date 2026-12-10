@@ -129,12 +129,15 @@ struct BrowseStack<Root: View>: View {
     @ViewBuilder var root: Root
 
     @ObservedObject private var playService = PlayService.shared
+    /// How far down the toast moves to clear what the screen has at the top (Search's field).
+    @State private var toastInset: CGFloat = 0
 
     var body: some View {
         NavigationStack(path: $path) {
             root
                 .appRouteDestinations()
         }
+        .onPreferenceChange(ToastTopInsetKey.self) { toastInset = $0 }
         .safeAreaInset(edge: .top, spacing: 0) {
             if auth.needsReauthorization {
                 SignInAgainPrompt(auth: auth, style: .banner)
@@ -148,12 +151,33 @@ struct BrowseStack<Root: View>: View {
         .overlay(alignment: .top) {
             if let message = playService.errorMessage ?? playService.confirmation {
                 Toast(text: message, isError: playService.errorMessage != nil)
-                    .padding(.top, 8)
+                    .padding(.top, 8 + toastInset)
                     .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }
         .animation(.easeInOut(duration: 0.25), value: playService.errorMessage ?? playService.confirmation)
     }
+}
+
+/// How far below the top of a browse section the toast should start, so it doesn't cover
+/// something there. Search sets it while its field is open, which on iPhone and iPad moves up
+/// to where the toast would be.
+struct ToastTopInsetKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+
+    /// The field's height and a little space. The Mac keeps its field in the toolbar.
+    static func inset(isSearchFieldActive: Bool) -> CGFloat {
+        #if os(iOS)
+        isSearchFieldActive ? searchFieldClearance : 0
+        #else
+        0
+        #endif
+    }
+
+    static let searchFieldClearance: CGFloat = 52
 }
 
 /// A short message in a glass capsule.
