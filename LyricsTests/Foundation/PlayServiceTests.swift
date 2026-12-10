@@ -163,4 +163,37 @@ struct PlayServiceTests {
         let playRequest = try #require(spotify.requests("PUT", "me/player/play").first)
         #expect(playRequest.query["device_id"] == "dev-1")
     }
+
+    // MARK: Toast timing
+
+    @Test func aRepeatedConfirmationStaysItsFullTime() async throws {
+        spotify.stub("POST", "me/player/queue", .noContent)
+        let service = PlayService(api: spotify.api, onPlaybackChanged: {}, confirmationDuration: .milliseconds(1000))
+
+        // Two songs queued 0.6 s apart from Search show the same words twice.
+        await service.addToQueue(uri: "spotify:track:a")
+        try await Task.sleep(for: .milliseconds(600))
+        await service.addToQueue(uri: "spotify:track:b")
+
+        // The first one's time is up, but the second's isn't.
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(service.confirmation == "Added to queue")
+
+        try await Task.sleep(for: .milliseconds(1000))
+        #expect(service.confirmation == nil)
+    }
+
+    @Test func aRepeatedErrorStaysItsFullTime() async throws {
+        let service = PlayService(api: spotify.api, onPlaybackChanged: {}, errorDuration: .milliseconds(1000))
+
+        service.announce(error: "Couldn't add to Liked Songs.")
+        try await Task.sleep(for: .milliseconds(600))
+        service.announce(error: "Couldn't add to Liked Songs.")
+
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(service.errorMessage == "Couldn't add to Liked Songs.")
+
+        try await Task.sleep(for: .milliseconds(1000))
+        #expect(service.errorMessage == nil)
+    }
 }

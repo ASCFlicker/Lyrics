@@ -37,6 +37,13 @@ final class PlayService: ObservableObject {
     private let api: SpotifyAPI
     /// Run after each command that changed playback; the app's makes Now Playing poll soon.
     private let onPlaybackChanged: @MainActor () -> Void
+    /// How long a confirmation and an error stay up.
+    private let confirmationDuration: Duration
+    private let errorDuration: Duration
+    /// Go up with each message shown, so a message shown again (such as "Added to queue" for a
+    /// second song) stays its full time rather than going when the first one's time is up.
+    private var confirmationCount = 0
+    private var errorCount = 0
     private let logger = Logger(subsystem: "lyrics.app", category: "PlayService")
 
     /// Spotify plays at most this many URIs passed as a list, so longer lists are cut to a window
@@ -46,11 +53,15 @@ final class PlayService: ObservableObject {
     init(
         api: SpotifyAPI = .shared,
         deviceResolver: ActiveDeviceResolver? = nil,
-        onPlaybackChanged: @escaping @MainActor () -> Void = { SpotifyPlayerService.shared.refreshSoon() }
+        onPlaybackChanged: @escaping @MainActor () -> Void = { SpotifyPlayerService.shared.refreshSoon() },
+        confirmationDuration: Duration = .seconds(2),
+        errorDuration: Duration = .seconds(4)
     ) {
         self.api = api
         self.deviceResolver = deviceResolver ?? NoActiveDeviceResolver()
         self.onPlaybackChanged = onPlaybackChanged
+        self.confirmationDuration = confirmationDuration
+        self.errorDuration = errorDuration
     }
 
     // MARK: Commands
@@ -189,17 +200,21 @@ final class PlayService: ObservableObject {
 
     private func show(error message: String) {
         errorMessage = message
-        Task {
-            try? await Task.sleep(for: .seconds(4))
-            if errorMessage == message { errorMessage = nil }
+        errorCount += 1
+        let count = errorCount
+        Task { [errorDuration] in
+            try? await Task.sleep(for: errorDuration)
+            if errorCount == count { errorMessage = nil }
         }
     }
 
     private func show(confirmation message: String) {
         confirmation = message
-        Task {
-            try? await Task.sleep(for: .seconds(2))
-            if confirmation == message { confirmation = nil }
+        confirmationCount += 1
+        let count = confirmationCount
+        Task { [confirmationDuration] in
+            try? await Task.sleep(for: confirmationDuration)
+            if confirmationCount == count { confirmation = nil }
         }
     }
 }
