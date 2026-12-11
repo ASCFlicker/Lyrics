@@ -57,6 +57,15 @@ final class SpotifyPlayerService: ObservableObject {
     var keepsPollingInBackground = false {
         didSet { updateLiveness() }
     }
+    /// Set while the app holds songs in its Up Next list (`UpNext`), to hand each to Spotify
+    /// before the song playing ends. A Mac app keeps running with its window out of sight, so
+    /// it keeps polling then; iOS suspends an app off screen anyway, and `UpNext` hands the next
+    /// song over as the app leaves instead.
+    var keepsPollingForUpNext = false {
+        didSet { updateLiveness() }
+    }
+    /// Whether the app is keeping up with Spotify: on screen, or kept running off screen.
+    @Published private(set) var isLive = true
     /// Never removed, as this service lasts as long as the app.
     private var lifecycleObservers: [any NSObjectProtocol] = []
 
@@ -176,12 +185,38 @@ final class SpotifyPlayerService: ObservableObject {
 
     /// Polls while the app is on screen, or off screen while something keeps it running.
     private func updateLiveness() {
-        let isLive = !isInBackground || keepsPollingInBackground
+        let isLive = Self.isLive(
+            inBackground: isInBackground,
+            keepsPollingInBackground: keepsPollingInBackground,
+            holdsUpNext: keepsPollingForUpNext
+        )
+        if self.isLive != isLive {
+            self.isLive = isLive
+        }
         if isLive, onScreenSince == nil {
             becameLive()
         } else if !isLive, onScreenSince != nil {
             wentAway()
         }
+    }
+
+    /// Whether to poll: on screen, while something shows the lyrics off screen, and on the Mac
+    /// while Up Next holds songs to hand over.
+    nonisolated static func isLive(
+        inBackground: Bool,
+        keepsPollingInBackground: Bool,
+        holdsUpNext: Bool,
+        isMac: Bool = isMacApp
+    ) -> Bool {
+        !inBackground || keepsPollingInBackground || (isMac && holdsUpNext)
+    }
+
+    nonisolated static var isMacApp: Bool {
+        #if os(macOS)
+        true
+        #else
+        false
+        #endif
     }
 
     private func wentAway() {
@@ -219,7 +254,22 @@ final class SpotifyPlayerService: ObservableObject {
     func skipToNext() {
         // A skip replaces any seek Spotify hasn't applied yet.
         seekedAt = nil
-        send { try await SpotifyAPI.shared.next() }
+        let upNext = UpNext.shared
+        #if DEBUG
+        if DemoSong.isActive {
+            // The demo can't skip, but the song the skip would play leaves Up Next.
+            Task { await upNext.handOffBeforeSkipping() }
+        }
+        #endif
+        send {
+            // A song queued in the app hasn't gone to Spotify yet; give it over first, so the
+            // skip lands on it, and give Spotify a moment, as it doesn't promise to apply a
+            // queue request before a skip sent after it.
+            if await upNext.handOffBeforeSkipping() {
+                try? await Task.sleep(for: .milliseconds(300))
+            }
+            try await SpotifyAPI.shared.next()
+        }
     }
 
     /// Restarts the song unless it just started, like most players.

@@ -83,6 +83,46 @@ struct PlayServiceTests {
         #expect(nudges.count == 0)
     }
 
+    // MARK: Up Next
+
+    static func song(_ id: String) -> Track {
+        Track(id: id, name: id, durationMs: 200_000, artists: [Artist(name: "A")], album: Album(name: "Album", images: []))
+    }
+
+    @Test func aSongQueuedWhileOneIsLoadedWaitsInUpNext() async {
+        let upNext = UpNext(api: spotify.api, defaults: nil, isDemo: false, report: { _ in })
+        upNext.update(UpNextPlayerState(track: Self.song("now"), isPlaying: true, progressMs: 0))
+        let service = PlayService(api: spotify.api, onPlaybackChanged: {}, upNext: upNext)
+
+        let queued = await service.addToQueue(Self.song("a"))
+
+        #expect(queued)
+        #expect(spotify.requests.isEmpty)
+        #expect(upNext.songs.map(\.trackID) == ["a"])
+        #expect(service.confirmation == "Added to queue")
+    }
+
+    @Test func aSongQueuedWithNothingLoadedGoesStraightToSpotify() async {
+        spotify.stub("POST", "me/player/queue", .noContent)
+        let upNext = UpNext(api: spotify.api, defaults: nil, isDemo: false, report: { _ in })
+        let service = PlayService(api: spotify.api, onPlaybackChanged: {}, upNext: upNext)
+
+        let queued = await service.addToQueue(Self.song("a"))
+
+        #expect(queued)
+        #expect(spotify.requests.first?.query["uri"] == "spotify:track:a")
+        #expect(upNext.songs.isEmpty)
+    }
+
+    @Test func withoutUpNextASongGoesStraightToSpotify() async {
+        spotify.stub("POST", "me/player/queue", .noContent)
+        let service = makeService()
+
+        await service.addToQueue(Self.song("a"))
+
+        #expect(spotify.requests.first?.query["uri"] == "spotify:track:a")
+    }
+
     @Test func shuffleTurnsShuffleOnThenPlays() async throws {
         spotify.stub("PUT", "me/player/shuffle", .noContent)
         spotify.stub("PUT", "me/player/play", .noContent)

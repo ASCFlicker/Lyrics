@@ -71,6 +71,9 @@ final class PlaybackCoordinator: ObservableObject {
     private var upNextTask: Task<Void, Never>?
 
     private init() {
+        // Songs queued in the app go to Spotify one at a time as songs end.
+        UpNext.shared.follow(player, queue: .shared)
+
         player.$track
             .removeDuplicates { $0?.id == $1?.id }
             .sink { [weak self] track in
@@ -155,6 +158,7 @@ final class PlaybackCoordinator: ObservableObject {
 
     private static func resetAccountState() {
         PlayerQueue.shared.reset()
+        UpNext.shared.reset()
         LikedTracks.shared.reset()
         LibraryStore.shared.clear()
         DeviceStore.shared.reset()
@@ -305,8 +309,10 @@ final class PlaybackCoordinator: ObservableObject {
         try? await Task.sleep(for: .seconds(20))
         guard
             !Task.isCancelled,
-            // Shared with the queue sheet, so an answer it just fetched is reused.
-            let next = try? await PlayerQueue.shared.upcoming(after: track.id, maxAge: 30).first,
+            // Shared with the queue sheet, so an answer it just fetched is reused. A song held in
+            // the app's Up Next list may come first.
+            let spotify = try? await PlayerQueue.shared.upcoming(after: track.id, maxAge: 30),
+            let next = QueueOrder.next(spotify: spotify, upNext: .shared),
             next.id != track.id,
             let lines = try? await LyricsService.shared.lyrics(for: next),
             !lines.isEmpty,
