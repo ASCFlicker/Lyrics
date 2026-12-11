@@ -205,6 +205,53 @@ struct PlaylistSwipeTests {
         #expect(store.savedState(for: "spotify:track:s2") == true)
     }
 
+    @Test func aRowAsksAboutTheSongsAfterItToo() async throws {
+        stubEvenSongsLiked()
+        let (batcher, store) = makeBatcher()
+        store.remember(["spotify:track:s2"], saved: true)
+
+        batcher.rowAppeared(song("s0"), followedBy: (1...5).map { song("s\($0)") })
+
+        // Not the one already known.
+        #expect(batcher.waiting == ["spotify:track:s0", "spotify:track:s1", "spotify:track:s3", "spotify:track:s4", "spotify:track:s5"])
+        // A row whose song is on its way doesn't ask about the songs after it again.
+        batcher.rowAppeared(song("s1"), followedBy: [song("s6")])
+        #expect(batcher.waiting.count == 5)
+    }
+
+    @Test func scrollingSlowlySendsAboutOneRequestPerFortySongs() async throws {
+        // The rows show one at a time, each long enough for its batch to go out alone.
+        stubEvenSongsLiked()
+        let (batcher, _) = makeBatcher()
+        let songs = (0..<100).map { song("s\($0)") }
+
+        for index in songs.indices {
+            batcher.rowAppeared(songs[index], followedBy: Array(songs[(index + 1)...].prefix(LikeCheckBatcher.lookahead)))
+            await batcher.send()
+        }
+
+        let sizes = spotify.requests("GET", "me/library/contains").map { $0.query["uris"]?.split(separator: ",").count }
+        #expect(sizes == [40, 40, 20])
+    }
+
+    @Test func aRowDoesntAskAgainWhileItsQuestionIsOut() async throws {
+        stubEvenSongsLiked()
+        let (batcher, store) = makeBatcher()
+        await spotify.tokens.hold()
+
+        batcher.rowAppeared(song("s1"), followedBy: [song("s2")])
+        let first = Task { await batcher.send() }
+        while await spotify.tokens.waiting < 1 { await Task.yield() }
+        // Scrolled away and back before the answer came.
+        batcher.rowAppeared(song("s2"), followedBy: [song("s3")])
+        #expect(batcher.waiting.isEmpty)
+        await spotify.tokens.releaseAll()
+        await first.value
+
+        #expect(spotify.requests("GET", "me/library/contains").count == 1)
+        #expect(store.savedState(for: "spotify:track:s2") == true)
+    }
+
     @Test func aSwipeSeesTheBatchsAnswer() async throws {
         // The row asked as it showed; a like then says "Already in Liked Songs" without
         // asking again.
@@ -266,6 +313,19 @@ struct PlaylistSwipeTests {
         #expect(model.entries.count == 10)
         #expect(model.entries[1].id == second)
         #expect(model.total == 10)
+    }
+
+    @Test func demoPlaylistDetailsStayOnTheDevice() async throws {
+        let model = demoPage("demo-pl1")
+        await model.reload()
+        #expect(model.canEditDetails)
+
+        let saved = await model.updateDetails(name: "Long Drive", description: "", isPublic: true)
+
+        #expect(saved)
+        #expect(spotify.requests.isEmpty)
+        #expect(model.playlist?.name == "Long Drive")
+        #expect(model.playlist?.isPublic == true)
     }
 
     @Test func aFriendsDemoPlaylistComesWithoutSongs() async throws {

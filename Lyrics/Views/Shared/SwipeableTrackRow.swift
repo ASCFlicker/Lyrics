@@ -1,7 +1,8 @@
 import SwiftUI
 
-/// Which swipes a row offers, each edge's actions listed from the edge in. A long swipe runs
-/// the first one.
+/// Which swipes a row offers, each edge's actions listed from the edge in. A long swipe from
+/// the left runs the first one; from the right, only when it's Like
+/// (`allowsFullTrailingSwipe`).
 struct RowSwipes: Equatable {
     enum Action: Equatable {
         /// Add to the end of Spotify's queue.

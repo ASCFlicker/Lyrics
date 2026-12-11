@@ -101,7 +101,9 @@ struct PlaylistView: View {
                         row(entry, at: index)
                             .onAppear {
                                 Task { await model.loadMore(after: index) }
-                                if let track = entry.item.track { likeChecks.rowAppeared(track) }
+                                if let track = entry.item.track {
+                                    likeChecks.rowAppeared(track, followedBy: songs(after: index))
+                                }
                             }
                             .moveDisabled(!model.canEditSongs)
                             .deleteDisabled(!model.canEditSongs || entry.item.removableURI == nil)
@@ -206,6 +208,12 @@ struct PlaylistView: View {
                 .frame(minHeight: 44)
                 .accessibilityLabel("Unavailable song")
         }
+    }
+
+    /// The loaded songs after `index`, as many as one like check takes.
+    private func songs(after index: Int) -> [Track] {
+        guard index + 1 < model.entries.count else { return [] }
+        return model.entries[(index + 1)...].prefix(LikeCheckBatcher.lookahead).compactMap(\.item.track)
     }
 
     private func removeButton(at index: Int) -> some View {

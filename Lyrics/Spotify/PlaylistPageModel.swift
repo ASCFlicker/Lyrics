@@ -203,7 +203,10 @@ final class PlaylistPageModel: ObservableObject {
         if !playlist.collaborative, isPublic != (playlist.isPublic ?? false) { change.isPublic = isPublic }
         guard change != PlaylistDetailsChange() else { return true }
         do {
-            try await api.updatePlaylistDetails(id: id, change)
+            // The demo's details change on the device only.
+            if !isDemo {
+                try await api.updatePlaylistDetails(id: id, change)
+            }
             var updated = playlist
             if let name = change.name { updated.name = name }
             if let description = change.description { updated.description = description.isEmpty ? nil : description }

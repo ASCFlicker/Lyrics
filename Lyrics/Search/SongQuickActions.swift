@@ -91,21 +91,29 @@ struct SongQuickActions {
     }
 }
 
-/// Asks Spotify which songs are in Liked Songs as their rows show, a batch at a time, so a
-/// long list's Like buttons can say Like or Liked. A playlist can hold thousands of songs:
-/// asking about every one it has loaded would spend requests on songs nobody scrolls to (and
-/// ask again for the ones `LibraryStore`'s 500-answer cache let go), and asking row by row
-/// would send a request per song.
+/// Asks Spotify which songs are in Liked Songs as their rows show, so a long list's Like
+/// buttons can say Like or Liked. A playlist can hold thousands of songs: asking about every
+/// one it has loaded would spend requests on songs nobody scrolls to (and ask again for the
+/// ones `LibraryStore`'s 500-answer cache let go), and asking row by row would send a request
+/// per song.
 ///
-/// Rows that show within `delay` of the first go out together, 40 per request
-/// (`LibraryStore.refresh`). Songs already known, or already being asked about, aren't asked
-/// again; a failure leaves them unknown, and a like then asks first.
+/// So a row whose song isn't known yet asks about itself and the songs after it
+/// (`followedBy`, up to `lookahead` in all): scrolling then sends one request per 40 songs or
+/// so, however slowly it goes, since the rows that follow are already known or on their way.
+/// Questions from rows that show within `delay` of each other go out together, 40 per request
+/// (`LibraryStore.refresh`). A failure leaves the songs unknown, so their rows ask again when
+/// they next show, and a like asks first.
 @MainActor
 final class LikeCheckBatcher {
+    /// How many songs a row asks about: itself and the ones after it. One request's worth.
+    nonisolated static let lookahead = SpotifyAPI.libraryURIsPerRequest
+
     private let library: LibraryStore
     private let delay: Duration
     /// Songs waiting to be asked about, in the order their rows showed.
     private(set) var waiting: [String] = []
+    /// Songs whose question has gone out and not come back.
+    private var asking: Set<String> = []
     private var timer: Task<Void, Never>?
 
     init(library: LibraryStore = .shared, delay: Duration = .milliseconds(250)) {
@@ -113,13 +121,14 @@ final class LikeCheckBatcher {
         self.delay = delay
     }
 
-    /// Notes that `track`'s row is showing. Its question goes out with the others that show
-    /// within `delay`.
-    func rowAppeared(_ track: Track) {
-        guard SongQuickActions.canLike(track) else { return }
-        let uri = track.playURI
-        guard library.savedState(for: uri) == nil, !waiting.contains(uri) else { return }
-        waiting.append(uri)
+    /// Notes that `track`'s row is showing. If its song isn't known or being asked about, it's
+    /// asked about along with `upcoming` (the songs after it in the list), with the others
+    /// that show within `delay`.
+    func rowAppeared(_ track: Track, followedBy upcoming: [Track] = []) {
+        guard needsAsking(track) else { return }
+        for song in [track] + upcoming.prefix(Self.lookahead - 1) where needsAsking(song) {
+            waiting.append(song.playURI)
+        }
         guard timer == nil else { return }
         timer = Task { [weak self, delay] in
             try? await Task.sleep(for: delay)
@@ -134,11 +143,19 @@ final class LikeCheckBatcher {
         await flush()
     }
 
+    private func needsAsking(_ track: Track) -> Bool {
+        guard SongQuickActions.canLike(track) else { return false }
+        let uri = track.playURI
+        return library.savedState(for: uri) == nil && !waiting.contains(uri) && !asking.contains(uri)
+    }
+
     private func flush() async {
         timer = nil
         let uris = waiting
         waiting = []
         guard !uris.isEmpty else { return }
+        asking.formUnion(uris)
+        defer { asking.subtract(uris) }
         try? await library.refresh(uris)
     }
 }
