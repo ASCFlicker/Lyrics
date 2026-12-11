@@ -71,6 +71,14 @@ struct DeviceButtonTintTests {
         #expect(DeviceButton.Tint(style: .glass, remote: nil) == .white)
     }
 
+    @Test func toolbarItemIsGreenOnlyWhileAnotherDevicePlays() {
+        #expect(DeviceButton.Tint(style: .toolbar, remote: remote) == .green)
+        #expect(DeviceButton.Tint(style: .toolbar, remote: remote).color == .green)
+        // Otherwise the toolbar's own colour, like the items beside it in iPhone Duo's side bar.
+        #expect(DeviceButton.Tint(style: .toolbar, remote: nil) == .white)
+        #expect(DeviceButton.Tint(style: .toolbar, remote: nil).color == nil)
+    }
+
     @Test func greyInTheMiniPlayer() {
         #expect(DeviceButton.Tint(style: .plain, remote: nil) == .secondary)
     }

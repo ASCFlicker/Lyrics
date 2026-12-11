@@ -219,3 +219,20 @@ struct TrackRowFormattingTests {
         #expect(TrackRow.formatDuration(ms: ms) == expected)
     }
 }
+
+@Suite("The iPhone player's pull")
+struct NowPlayingPullTests {
+    @Test func playerFollowsThePullWhileUp() {
+        #expect(NowPlayingPull.position(isUp: true, offset: 0, below: 900) == 0)
+        #expect(NowPlayingPull.position(isUp: true, offset: 140, below: 900) == 140)
+    }
+
+    @Test func playerStaysOutOfSightWhileDown() {
+        // A pull left over from a drag doesn't bring it back into view.
+        #expect(NowPlayingPull.position(isUp: false, offset: 140, below: 900) == 900)
+    }
+
+    @Test func pullStartsAtRest() {
+        #expect(NowPlayingPull().offset == 0)
+    }
+}
