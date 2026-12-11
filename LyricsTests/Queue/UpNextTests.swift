@@ -84,6 +84,22 @@ struct UpNextTests {
         #expect(upNext.hold(Self.song("a")))
     }
 
+    @Test func aLocalFileGoesStraightToSpotify() {
+        let upNext = makeUpNext()
+        upNext.update(Self.playing(Self.song("now"), left: 120))
+        let local = Track(
+            id: "",
+            name: "Home Recording",
+            durationMs: 120_000,
+            artists: [Artist(name: "Me")],
+            album: Album(name: "Demos", images: []),
+            uri: "spotify:local:Me:Demos:Home+Recording:120"
+        )
+
+        #expect(upNext.hold(local) == false)
+        #expect(upNext.songs.isEmpty)
+    }
+
     @Test func theSameSongCanBeHeldTwice() {
         let upNext = makeUpNext()
         upNext.update(Self.playing(Self.song("now"), left: 120))

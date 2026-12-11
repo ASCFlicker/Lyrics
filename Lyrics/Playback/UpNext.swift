@@ -218,9 +218,11 @@ final class UpNext {
 
     /// Takes `track` into the list, when a song is loaded in Spotify or songs are already held
     /// (it goes behind them). Returns `false` otherwise, as there's no song ending to hand it
-    /// over before, and when Spotify wants Premium for queueing: the caller sends it to Spotify.
+    /// over before, when Spotify wants Premium for queueing, and for a local file, which
+    /// Spotify's queue won't take: the caller sends it to Spotify, which says so at once.
     func hold(_ track: Track) -> Bool {
-        guard !premiumRequired, player.track != nil || !songs.isEmpty else { return false }
+        guard !premiumRequired, LikedTracks.canSave(track.playURI) else { return false }
+        guard player.track != nil || !songs.isEmpty else { return false }
         songs.append(QueuedSong(track))
         songsChanged()
         evaluate()
