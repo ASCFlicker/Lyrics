@@ -541,6 +541,36 @@ enum PortraitHeaderMetrics {
     }
 }
 
+/// The iPhone's portrait Now Playing, across the screen. iPhone Duo's closed screen keeps its
+/// status bar, and its camera, in a column down one side, so its safe area loses that side
+/// for the whole height, though the column only fills the top. The header beside it goes up
+/// to the safe area's edge, rather than a margin short of it, since the column's own space
+/// already sets it apart; the player at the bottom, well below the column, takes the screen's
+/// full width. On a screen without side insets, as on other iPhones, nothing moves.
+enum PhonePortraitMetrics {
+    /// Space between the screen's edges and the header's art and buttons.
+    static let headerMargin: CGFloat = 20
+    /// Space between the screen's edges and the controls, and the enlarged art's title row.
+    static let playerMargin: CGFloat = 24
+
+    /// The left and right ends of the header: a margin in from the screen's edges, or the
+    /// safe area's edges where a side inset reaches further in than that.
+    static func headerEdges(in bounds: CGRect, safeArea: EdgeInsets) -> (minX: CGFloat, maxX: CGFloat) {
+        (
+            max(bounds.minX, bounds.minX - safeArea.leading + headerMargin),
+            min(bounds.maxX, bounds.maxX + safeArea.trailing - headerMargin)
+        )
+    }
+
+    /// The player's column at the bottom: the whole screen's width, side insets included,
+    /// inside even margins.
+    static func playerColumn(in bounds: CGRect, safeArea: EdgeInsets) -> (x: CGFloat, width: CGFloat) {
+        let screenMinX = bounds.minX - safeArea.leading
+        let screenWidth = bounds.width + safeArea.leading + safeArea.trailing
+        return (screenMinX + playerMargin, max(0, screenWidth - playerMargin * 2))
+    }
+}
+
 /// The iPhone's landscape Now Playing player column: art, title, and controls stacked as one
 /// block, kept inside even margins. The bounds are the safe area, which in landscape has no
 /// top inset, so without a margin the art would sit on the screen's top edge.
@@ -782,8 +812,10 @@ private struct NowPlayingLayout: Layout {
     // MARK: iPhone
 
     private func phonePortrait(in bounds: CGRect, _ pieces: Pieces) -> [Piece: CGRect] {
-        let column = max(0, bounds.width - 48)
-        let columnX = bounds.minX + 24
+        typealias Metrics = PhonePortraitMetrics
+        // Across the whole screen at the bottom, past a status bar down the side; see the metrics.
+        let (columnX, column) = Metrics.playerColumn(in: bounds, safeArea: safeArea)
+        let header = Metrics.headerEdges(in: bounds, safeArea: safeArea)
         let buttonsSize = size(of: pieces[.buttons])
         let controlsHeight = height(of: pieces[.controls], width: column)
         let controls = CGRect(x: columnX, y: bounds.maxY - 8 - controlsHeight, width: column, height: controlsHeight)
@@ -803,8 +835,9 @@ private struct NowPlayingLayout: Layout {
                 width: buttonsSize.width,
                 height: buttonsSize.height
             )
+            // The art stays centered in the safe area, beside a status bar down the side.
             let artworkTop = PortraitHeaderMetrics.top(in: bounds, handleBottom: handleBottom)
-            let side = max(0, min(column, bounds.height * 0.42, rowY - 12 - 160 - artworkTop))
+            let side = max(0, min(bounds.width - 48, bounds.height * 0.42, rowY - 12 - 160 - artworkTop))
             let artwork = CGRect(x: bounds.midX - side / 2, y: artworkTop, width: side, height: side)
             let lyricsTop = artwork.maxY + 12
             let lyrics = CGRect(x: bounds.minX, y: lyricsTop, width: bounds.width, height: max(0, rowY - lyricsTop))
@@ -816,12 +849,12 @@ private struct NowPlayingLayout: Layout {
         // with everything centered on it.
         let headerY = PortraitHeaderMetrics.top(in: bounds, handleBottom: handleBottom)
         let side: CGFloat = 56
-        let buttonsX = bounds.maxX - 20 - buttonsSize.width
-        let titleX = bounds.minX + 20 + side + 14
+        let buttonsX = header.maxX - buttonsSize.width
+        let titleX = header.minX + side + 14
         let titleWidth = max(0, buttonsX - 8 - titleX)
         let titleHeight = height(of: pieces[.title], width: titleWidth)
         let headerHeight = max(side, titleHeight)
-        let artwork = CGRect(x: bounds.minX + 20, y: headerY + (headerHeight - side) / 2, width: side, height: side)
+        let artwork = CGRect(x: header.minX, y: headerY + (headerHeight - side) / 2, width: side, height: side)
         let buttons = CGRect(
             x: buttonsX,
             y: headerY + (headerHeight - buttonsSize.height) / 2,
