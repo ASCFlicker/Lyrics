@@ -58,7 +58,7 @@ The **Library** section has chips for **Playlists**, **Albums**, **Artists** and
 - With `-DemoSong`, the library shows made-up playlists, albums, artists, podcasts and songs.
 ### Search
 
-Type in **Search** and results come in about 300 ms after you stop typing, a section each for songs, artists, albums, playlists, podcasts and episodes. **See All** under a section loads more of that type, 10 at a time as you scroll. Tapping a song plays it in its album from that song; artists, albums and playlists open their page; podcasts and episodes play straight away. Your last 20 searches stay on this device (swipe one to remove it, or **Clear**).
+Type in **Search** and results come in about 300 ms after you stop typing, a section each for songs, artists, albums, playlists, podcasts and episodes. **See All** under a section loads more of that type, 10 at a time as you scroll. Tapping a song plays it in its album from that song; artists, albums and playlists open their page; podcasts and episodes play straight away. Your last 20 searches stay on this device (swipe one to remove it, or **Clear**). Swipe a song from the left to add it to the queue, or from the right to add it to Liked Songs; both are in the song's menu too.
 
 ### Queue and player controls
 
@@ -73,7 +73,9 @@ Under Now Playing's transport controls is a row with a heart (save to or remove 
 
 A playlist page shows its cover, owner, visibility and song count, with **Play** and **Shuffle**. Tapping a song plays the playlist from that song. Songs load 50 at a time as you scroll; songs Spotify no longer has keep their place as "Unavailable song".
 
-- **Your own and collaborative playlists** can be edited: swipe a song to remove it (Spotify removes every copy of that song), or drag to reorder (tap **Edit** on iPhone and iPad; drag directly on the Mac). Changes show straight away and are sent in order with the playlist's `snapshot_id`; if Spotify refuses one, the list is put back and reloaded. Local files can't be removed through the Web API.
+- **Swipes**, as in Search: swipe a song from the left to add it to the queue, or from the right for **Like** (a long swipe likes it) and, in playlists you can edit, **Remove**. A long swipe never removes. Episodes swipe to queue and remove; local files only queue. Like and Liked show which songs are in Liked Songs, asked about 40 at a time as their rows come into view rather than for the whole playlist. In **Liked Songs**, songs swipe from the left to queue.
+- With `-DemoSong`, your own demo playlists hold made-up songs, an episode, a local file and an unavailable song, and edits stay on the device.
+- **Your own and collaborative playlists** can be edited: swipe a song and tap **Remove** (Spotify removes every copy of that song), or drag to reorder (tap **Edit** on iPhone and iPad; drag directly on the Mac). Changes show straight away and are sent in order with the playlist's `snapshot_id`; if Spotify refuses one, the list is put back and reloaded. Local files can't be removed through the Web API.
 - **Your own playlists** can also be renamed, given a new description, and made public or private from **⋯ → Edit Details**. Collaborative playlists stay private, as Spotify requires.
 - **Other people's playlists** show their details, **Play**, and **Open in Spotify** (the Spotify app, or the web page when the app isn't installed), since Spotify doesn't share their songs.
 - **Add to Playlist…** in any song's menu opens a sheet with your own and collaborative playlists (in Spotify's order, newest first) and **New Playlist…**, which creates one and adds the song to it.

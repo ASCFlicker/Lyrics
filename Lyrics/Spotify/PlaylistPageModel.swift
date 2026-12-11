@@ -34,6 +34,9 @@ final class PlaylistPageModel: ObservableObject {
 
     private let service: PlaylistService
     private let playService: PlayService
+    /// `-DemoSong` launches show made-up playlists (`LibraryDemo.playlist(id:)`), whose edits
+    /// stay on the device, so the page and its swipes can be tried without Spotify.
+    private let isDemo: Bool
     private var api: SpotifyAPI { service.api }
     /// Bumped by `reload`, so a page still loading for the old list is dropped.
     private var generation = 0
@@ -46,10 +49,15 @@ final class PlaylistPageModel: ObservableObject {
     /// Starts loading more this many rows before the end.
     static let prefetchDistance = 5
 
-    init(id: String, service: PlaylistService? = nil, playService: PlayService? = nil) {
+    init(id: String, service: PlaylistService? = nil, playService: PlayService? = nil, isDemo: Bool? = nil) {
         self.id = id
         self.service = service ?? .shared
         self.playService = playService ?? .shared
+        #if DEBUG
+        self.isDemo = isDemo ?? DemoSong.isActive
+        #else
+        self.isDemo = isDemo ?? false
+        #endif
     }
 
     // MARK: What the user may do
@@ -96,8 +104,7 @@ final class PlaylistPageModel: ObservableObject {
         isLoadingMore = false
         if playlist == nil { state = .loading }
         do {
-            let user = await service.currentUserID()
-            let loaded = try await api.playlist(id: id)
+            let (user, loaded) = try await fetchPlaylist()
             guard generation == self.generation else { return }
             guard let loaded else { throw SpotifyAPIError.badResponse }
 
@@ -129,6 +136,15 @@ final class PlaylistPageModel: ObservableObject {
             }
             state = .failed(error.localizedDescription)
         }
+    }
+
+    /// The user's ID and the playlist with its first page, from Spotify or the demo.
+    private func fetchPlaylist() async throws -> (user: String?, playlist: Playlist?) {
+        #if DEBUG
+        if isDemo { return (LibraryDemo.userID, LibraryDemo.playlist(id: id)) }
+        #endif
+        let user = await service.currentUserID()
+        return (user, try await api.playlist(id: id))
     }
 
     /// Loads the next page once `index` is within a few rows of the end.
@@ -241,6 +257,8 @@ final class PlaylistPageModel: ObservableObject {
         restoring before: ([PlaylistEntry], Int?),
         _ edit: @escaping @Sendable (_ snapshotID: String?) async throws -> String?
     ) {
+        // The demo's list has already changed, and there's no Spotify to tell.
+        guard !isDemo else { return }
         let previous = editQueue
         let expectedEditGeneration = editGeneration
         editQueue = Task { [weak self] in

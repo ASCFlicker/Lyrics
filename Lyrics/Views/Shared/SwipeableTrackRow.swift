@@ -23,7 +23,7 @@ struct RowSwipes: Equatable {
 
     /// A song: from the left, queue it; from the right, like it (where it can be liked and the
     /// list offers it), then remove it (where the list allows).
-    static func song(_ track: Track, offersLike: Bool = true, canRemove: Bool = false) -> RowSwipes {
+    @MainActor static func song(_ track: Track, offersLike: Bool = true, canRemove: Bool = false) -> RowSwipes {
         var trailing: [Action] = []
         if offersLike, SongQuickActions.canLike(track) { trailing.append(.like) }
         if canRemove { trailing.append(.remove) }
@@ -32,13 +32,13 @@ struct RowSwipes: Equatable {
 
     /// A podcast episode: queue it, or remove it where the list allows. Episodes aren't songs,
     /// so they don't go in Liked Songs.
-    static func episode(canRemove: Bool = false) -> RowSwipes {
+    @MainActor static func episode(canRemove: Bool = false) -> RowSwipes {
         RowSwipes(leading: [.queue], trailing: canRemove ? [.remove] : [])
     }
 
     /// An entry of a playlist page. Songs Spotify no longer has offer nothing; local files can
     /// be queued but neither liked nor removed through the Web API.
-    static func playlistEntry(_ item: PlaylistItem, canEditSongs: Bool) -> RowSwipes {
+    @MainActor static func playlistEntry(_ item: PlaylistItem, canEditSongs: Bool) -> RowSwipes {
         let canRemove = canEditSongs && item.removableURI != nil
         switch item.item {
         case .track(let track): return song(track, canRemove: canRemove)
