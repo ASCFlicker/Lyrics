@@ -35,7 +35,8 @@ final class PlaylistPageModel: ObservableObject {
     private let service: PlaylistService
     private let playService: PlayService
     /// `-DemoSong` launches show made-up playlists (`LibraryDemo.playlist(id:)`), whose edits
-    /// stay on the device, so the page and its swipes can be tried without Spotify.
+    /// aren't sent to Spotify (they last until the page reloads), so the page and its swipes
+    /// can be tried without Spotify.
     private let isDemo: Bool
     private var api: SpotifyAPI { service.api }
     /// Bumped by `reload`, so a page still loading for the old list is dropped.

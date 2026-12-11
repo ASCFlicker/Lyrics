@@ -97,16 +97,31 @@ struct SongQuickActions {
 /// ones `LibraryStore`'s 500-answer cache let go), and asking row by row would send a request
 /// per song.
 ///
-/// So a row whose song isn't known yet asks about itself and the songs after it
-/// (`followedBy`, up to `lookahead` in all): scrolling then sends one request per 40 songs or
-/// so, however slowly it goes, since the rows that follow are already known or on their way.
-/// Questions from rows that show within `delay` of each other go out together, 40 per request
-/// (`LibraryStore.refresh`). A failure leaves the songs unknown, so their rows ask again when
-/// they next show, and a like asks first.
+/// So a row whose song isn't known yet asks about itself and the unknown songs near it
+/// (`nearby`, the ones after it first, then the ones before: `songs(around:count:song:)`), up
+/// to `lookahead` in all. Scrolling either way then sends about one request per 40 songs,
+/// however slowly it goes, since the rows coming into view are already known or on their way.
+/// Only loaded songs can be asked about, so where a page of the list ends the last few go in a
+/// shorter request of their own. Questions from rows that show within `delay` of each other go
+/// out together, 40 per request (`LibraryStore.refresh`). A failure leaves the songs unknown,
+/// so the next row that shows asks about them again, and a like asks first.
 @MainActor
 final class LikeCheckBatcher {
-    /// How many songs a row asks about: itself and the ones after it. One request's worth.
+    /// How many songs a row asks about: itself and the ones near it. One request's worth.
     nonisolated static let lookahead = SpotifyAPI.libraryURIsPerRequest
+
+    /// The songs near row `index` of a list of `count` rows that a like check can take along,
+    /// in the order to take them: the `lookahead - 1` after it, then the `lookahead - 1` before
+    /// it, nearest first. Scrolling down finds the ones after it unknown; scrolling back up,
+    /// once the cache has let go of songs further up, finds the ones before it unknown.
+    /// `song(i)` gives row `i`'s song, or nil for a row without one (an episode, say).
+    static func songs(around index: Int, count: Int, song: (Int) -> Track?) -> [Track] {
+        guard index >= 0, index < count else { return [] }
+        let reach = lookahead - 1
+        let after = (index + 1)..<min(count, index + 1 + reach)
+        let before = stride(from: index - 1, through: max(0, index - reach), by: -1)
+        return (Array(after) + Array(before)).compactMap(song)
+    }
 
     private let library: LibraryStore
     private let delay: Duration
@@ -122,12 +137,15 @@ final class LikeCheckBatcher {
     }
 
     /// Notes that `track`'s row is showing. If its song isn't known or being asked about, it's
-    /// asked about along with `upcoming` (the songs after it in the list), with the others
-    /// that show within `delay`.
-    func rowAppeared(_ track: Track, followedBy upcoming: [Track] = []) {
+    /// asked about along with the unknown songs among `nearby` (in that order, up to
+    /// `lookahead` in all), with the others that show within `delay`.
+    func rowAppeared(_ track: Track, nearby: [Track] = []) {
         guard needsAsking(track) else { return }
-        for song in [track] + upcoming.prefix(Self.lookahead - 1) where needsAsking(song) {
+        waiting.append(track.playURI)
+        var taken = 1
+        for song in nearby where taken < Self.lookahead && needsAsking(song) {
             waiting.append(song.playURI)
+            taken += 1
         }
         guard timer == nil else { return }
         timer = Task { [weak self, delay] in

@@ -5,7 +5,8 @@ import SwiftUI
 /// (`allowsFullTrailingSwipe`).
 struct RowSwipes: Equatable {
     enum Action: Equatable {
-        /// Add to the end of Spotify's queue.
+        /// Add to the end of Spotify's queue, which takes songs and episodes but not local
+        /// files.
         case queue
         /// Add to Liked Songs.
         case like
@@ -23,12 +24,14 @@ struct RowSwipes: Equatable {
     }
 
     /// A song: from the left, queue it; from the right, like it (where it can be liked and the
-    /// list offers it), then remove it (where the list allows).
+    /// list offers it), then remove it (where the list allows). A local file offers neither
+    /// Queue nor Like: Spotify's queue and Liked Songs take only songs it has.
     @MainActor static func song(_ track: Track, offersLike: Bool = true, canRemove: Bool = false) -> RowSwipes {
+        let spotifyHasIt = SongQuickActions.canLike(track)
         var trailing: [Action] = []
-        if offersLike, SongQuickActions.canLike(track) { trailing.append(.like) }
+        if offersLike, spotifyHasIt { trailing.append(.like) }
         if canRemove { trailing.append(.remove) }
-        return RowSwipes(leading: [.queue], trailing: trailing)
+        return RowSwipes(leading: spotifyHasIt ? [.queue] : [], trailing: trailing)
     }
 
     /// A podcast episode: queue it, or remove it where the list allows. Episodes aren't songs,
@@ -37,8 +40,8 @@ struct RowSwipes: Equatable {
         RowSwipes(leading: [.queue], trailing: canRemove ? [.remove] : [])
     }
 
-    /// An entry of a playlist page. Songs Spotify no longer has offer nothing; local files can
-    /// be queued but neither liked nor removed through the Web API.
+    /// An entry of a playlist page. Songs Spotify no longer has offer nothing, and neither do
+    /// local files: the Web API can't queue, like or remove them.
     @MainActor static func playlistEntry(_ item: PlaylistItem, canEditSongs: Bool) -> RowSwipes {
         let canRemove = canEditSongs && item.removableURI != nil
         switch item.item {
@@ -87,10 +90,12 @@ struct SwipeableTrackRow<MoreTrailing: View>: View {
             onLike: swipes.trailing.contains(.like) ? like : nil
         )
         .swipeActions(edge: .leading) {
-            Button(action: queue) {
-                Label("Queue", systemImage: "text.line.last.and.arrowtriangle.forward")
+            if swipes.leading.contains(.queue) {
+                Button(action: queue) {
+                    Label("Queue", systemImage: "text.line.last.and.arrowtriangle.forward")
+                }
+                .tint(.indigo)
             }
-            .tint(.indigo)
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: swipes.allowsFullTrailingSwipe) {
             if swipes.trailing.contains(.like) {

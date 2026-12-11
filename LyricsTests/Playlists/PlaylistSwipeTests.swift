@@ -41,14 +41,13 @@ struct PlaylistSwipeTests {
         #expect(swipes.allowsFullTrailingSwipe)
     }
 
-    @Test func aLocalFileQueuesButCantBeLikedOrRemoved() throws {
+    @Test func aLocalFileOffersNoSwipes() throws {
+        // Spotify's queue takes only song and episode URIs, and the Web API can't like or
+        // remove a local file.
         let item = try entry(#"{"is_local": true, "item": {"id": null, "name": "Demo", "duration_ms": 1000, "uri": "spotify:local:Me:Memos:Demo:1", "artists": [], "album": {"name": "", "images": []}}}"#)
 
-        let swipes = RowSwipes.playlistEntry(item, canEditSongs: true)
-
-        #expect(swipes.leading == [.queue])
-        #expect(swipes.trailing.isEmpty)
-        #expect(!swipes.allowsFullTrailingSwipe)
+        #expect(RowSwipes.playlistEntry(item, canEditSongs: true) == RowSwipes())
+        #expect(RowSwipes.song(song("local", uri: "spotify:local:Me:Memos:Demo:1")) == RowSwipes())
     }
 
     @Test func anEpisodeQueuesAndRemovesButNeverByALongSwipe() throws {
@@ -205,33 +204,105 @@ struct PlaylistSwipeTests {
         #expect(store.savedState(for: "spotify:track:s2") == true)
     }
 
-    @Test func aRowAsksAboutTheSongsAfterItToo() async throws {
+    @Test func aRowAsksAboutTheSongsNearItToo() async throws {
         stubEvenSongsLiked()
         let (batcher, store) = makeBatcher()
         store.remember(["spotify:track:s2"], saved: true)
 
-        batcher.rowAppeared(song("s0"), followedBy: (1...5).map { song("s\($0)") })
+        batcher.rowAppeared(song("s0"), nearby: (1...5).map { song("s\($0)") })
 
         // Not the one already known.
         #expect(batcher.waiting == ["spotify:track:s0", "spotify:track:s1", "spotify:track:s3", "spotify:track:s4", "spotify:track:s5"])
-        // A row whose song is on its way doesn't ask about the songs after it again.
-        batcher.rowAppeared(song("s1"), followedBy: [song("s6")])
+        // A row whose song is on its way doesn't ask about the songs near it again.
+        batcher.rowAppeared(song("s1"), nearby: [song("s6")])
         #expect(batcher.waiting.count == 5)
     }
 
+    @Test func aRowTakesUpToFortyUnknownSongsAlong() async throws {
+        let (batcher, store) = makeBatcher()
+        let nearby = (1...60).map { song("s\($0)") }
+        // Known songs don't use up the request: the next unknown ones take their place.
+        store.remember((1...10).map { "spotify:track:s\($0)" }, saved: false)
+
+        batcher.rowAppeared(song("s0"), nearby: nearby)
+
+        #expect(batcher.waiting.count == LikeCheckBatcher.lookahead)
+        #expect(batcher.waiting.first == "spotify:track:s0")
+        #expect(batcher.waiting.last == "spotify:track:s49")
+    }
+
+    @Test func songsAroundARowComeAfterItFirstThenBeforeIt() {
+        let songs: [Track?] = (0..<100).map { $0 == 52 ? nil : song("s\($0)") }
+
+        let around = LikeCheckBatcher.songs(around: 50, count: songs.count) { songs[$0] }
+
+        // 51...89 after it (less the row without a song), then 49 down to 11 before it.
+        let expected = ([51] + Array(53...89) + Array((11...49).reversed())).map { "s\($0)" }
+        #expect(around.map(\.id) == expected)
+        #expect(LikeCheckBatcher.songs(around: 0, count: 3) { songs[$0] }.map(\.id) == ["s1", "s2"])
+        #expect(LikeCheckBatcher.songs(around: 2, count: 3) { songs[$0] }.map(\.id) == ["s1", "s0"])
+        #expect(LikeCheckBatcher.songs(around: 0, count: 1) { songs[$0] }.isEmpty)
+        // A row the list no longer has (removed as it showed) asks about nothing more.
+        #expect(LikeCheckBatcher.songs(around: 5, count: 3) { songs[$0] }.isEmpty)
+    }
+
+    /// Shows rows `order` one at a time, as a slow scroll does, each row's check going out on
+    /// its own, and returns how many songs each request asked about.
+    func scroll(_ batcher: LikeCheckBatcher, over songs: [Track], rows order: some Sequence<Int>, loaded: (Int) -> Int = { _ in .max }) async -> [Int] {
+        for index in order {
+            let count = min(songs.count, loaded(index))
+            batcher.rowAppeared(songs[index], nearby: LikeCheckBatcher.songs(around: index, count: count) { songs[$0] })
+            await batcher.send()
+        }
+        return spotify.requests("GET", "me/library/contains").compactMap { $0.query["uris"]?.split(separator: ",").count }
+    }
+
     @Test func scrollingSlowlySendsAboutOneRequestPerFortySongs() async throws {
-        // The rows show one at a time, each long enough for its batch to go out alone.
         stubEvenSongsLiked()
         let (batcher, _) = makeBatcher()
         let songs = (0..<100).map { song("s\($0)") }
 
-        for index in songs.indices {
-            batcher.rowAppeared(songs[index], followedBy: Array(songs[(index + 1)...].prefix(LikeCheckBatcher.lookahead)))
-            await batcher.send()
-        }
+        #expect(await scroll(batcher, over: songs, rows: songs.indices) == [40, 40, 20])
+    }
 
-        let sizes = spotify.requests("GET", "me/library/contains").map { $0.query["uris"]?.split(separator: ",").count }
-        #expect(sizes == [40, 40, 20])
+    @Test func scrollingBackUpAsksFortyAtATimeToo() async throws {
+        // Scrolled down a long playlist: the cache has let go of the songs at the top, and
+        // still knows the ones just below where scrolling back up starts.
+        stubEvenSongsLiked()
+        let (batcher, store) = makeBatcher()
+        let songs = (0..<100).map { song("s\($0)") }
+        store.remember((60..<100).map { "spotify:track:s\($0)" }, saved: false)
+
+        #expect(await scroll(batcher, over: songs, rows: songs.indices.reversed()) == [40, 20])
+        #expect(store.savedState(for: "spotify:track:s0") == true)
+    }
+
+    @Test func aFailedCheckIsAskedAgainInOneRequestWhenScrolledBackOver() async throws {
+        spotify.stub("GET", "me/library/contains", .error(500, message: "Server error"), .json("[" + Array(repeating: "true", count: 40).joined(separator: ",") + "]"))
+        let (batcher, store) = makeBatcher()
+        let songs = (0..<40).map { song("s\($0)") }
+
+        _ = await scroll(batcher, over: songs, rows: [0])
+        #expect(store.savedState(for: "spotify:track:s0") == nil)
+        // Let the store let go of the failed check.
+        for _ in 0..<10 { await Task.yield() }
+
+        let sizes = await scroll(batcher, over: songs, rows: songs.indices.reversed())
+
+        #expect(sizes == [40, 40])
+        #expect(store.savedState(for: "spotify:track:s0") == true)
+    }
+
+    @Test func scrollingThroughPagesSendsAShortRequestWherePagesEnd() async throws {
+        // Only loaded songs can be asked about. Pages of 50 load when the row 5 from the end
+        // shows (`PlaylistPageModel.loadMore`), so the last 10 of each page go on their own.
+        stubEvenSongsLiked()
+        let (batcher, _) = makeBatcher()
+        let songs = (0..<100).map { song("s\($0)") }
+
+        let sizes = await scroll(batcher, over: songs, rows: songs.indices) { index in index < 45 ? 50 : 100 }
+
+        #expect(sizes == [40, 10, 40, 10])
     }
 
     @Test func aRowDoesntAskAgainWhileItsQuestionIsOut() async throws {
@@ -239,11 +310,11 @@ struct PlaylistSwipeTests {
         let (batcher, store) = makeBatcher()
         await spotify.tokens.hold()
 
-        batcher.rowAppeared(song("s1"), followedBy: [song("s2")])
+        batcher.rowAppeared(song("s1"), nearby: [song("s2")])
         let first = Task { await batcher.send() }
-        while await spotify.tokens.waiting < 1 { await Task.yield() }
+        #expect(await waitUntil { await spotify.tokens.waiting >= 1 })
         // Scrolled away and back before the answer came.
-        batcher.rowAppeared(song("s2"), followedBy: [song("s3")])
+        batcher.rowAppeared(song("s2"), nearby: [song("s3")])
         #expect(batcher.waiting.isEmpty)
         await spotify.tokens.releaseAll()
         await first.value
@@ -294,12 +365,12 @@ struct PlaylistSwipeTests {
         // Songs, then an episode, a local file and a song Spotify no longer has.
         #expect(swipes[0] == RowSwipes(leading: [.queue], trailing: [.like, .remove]))
         #expect(swipes[6] == RowSwipes(leading: [.queue], trailing: [.remove]))
-        #expect(swipes[7] == RowSwipes(leading: [.queue], trailing: []))
+        #expect(swipes[7] == RowSwipes())
         #expect(swipes[8] == RowSwipes())
         #expect(swipes[10] == RowSwipes(leading: [.queue], trailing: [.like, .remove]))
     }
 
-    @Test func demoPlaylistEditsStayOnTheDevice() async throws {
+    @Test func demoPlaylistEditsArentSentToSpotify() async throws {
         let model = demoPage("demo-pl1")
         await model.reload()
         let second = model.entries[1].id
@@ -315,7 +386,7 @@ struct PlaylistSwipeTests {
         #expect(model.total == 10)
     }
 
-    @Test func demoPlaylistDetailsStayOnTheDevice() async throws {
+    @Test func demoPlaylistDetailsArentSentToSpotify() async throws {
         let model = demoPage("demo-pl1")
         await model.reload()
         #expect(model.canEditDetails)

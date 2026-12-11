@@ -102,7 +102,7 @@ struct PlaylistView: View {
                             .onAppear {
                                 Task { await model.loadMore(after: index) }
                                 if let track = entry.item.track {
-                                    likeChecks.rowAppeared(track, followedBy: songs(after: index))
+                                    likeChecks.rowAppeared(track, nearby: songs(around: index))
                                 }
                             }
                             .moveDisabled(!model.canEditSongs)
@@ -198,8 +198,9 @@ struct PlaylistView: View {
         case .episode(let episode):
             PlaylistEpisodeRow(
                 episode: episode,
+                swipes: swipes,
                 onPlay: { Task { await model.play(at: index) } },
-                onRemove: swipes.trailing.contains(.remove) ? { model.remove(at: [index]) } : nil
+                onRemove: { model.remove(at: [index]) }
             )
         case nil:
             Label("Unavailable song", systemImage: "nosign")
@@ -210,10 +211,10 @@ struct PlaylistView: View {
         }
     }
 
-    /// The loaded songs after `index`, as many as one like check takes.
-    private func songs(after index: Int) -> [Track] {
-        guard index + 1 < model.entries.count else { return [] }
-        return model.entries[(index + 1)...].prefix(LikeCheckBatcher.lookahead).compactMap(\.item.track)
+    /// The loaded songs near `index` that its like check can take along.
+    private func songs(around index: Int) -> [Track] {
+        let entries = model.entries
+        return LikeCheckBatcher.songs(around: index, count: entries.count) { entries[$0].item.track }
     }
 
     private func removeButton(at index: Int) -> some View {
@@ -299,11 +300,13 @@ struct OpenInSpotifyButton: View {
 }
 
 /// A podcast episode in a playlist. Swipe it from the left to add it to the queue, as songs
-/// do, and from the right to remove it (`onRemove`, for playlists that can be edited).
+/// do, and from the right to remove it (`onRemove`, where `swipes` offers it: playlists that
+/// can be edited).
 struct PlaylistEpisodeRow: View {
     let episode: Episode
+    var swipes = RowSwipes(leading: [.queue])
     let onPlay: () -> Void
-    var onRemove: (() -> Void)? = nil
+    var onRemove: () -> Void = {}
 
     /// Bumped when queueing works or fails, for the haptic.
     @State private var successes = 0
@@ -336,14 +339,16 @@ struct PlaylistEpisodeRow: View {
             AddToPlaylistMenuItem(uri: episode.uri)
         }
         .swipeActions(edge: .leading) {
-            Button(action: queue) {
-                Label("Queue", systemImage: "text.line.last.and.arrowtriangle.forward")
+            if swipes.leading.contains(.queue) {
+                Button(action: queue) {
+                    Label("Queue", systemImage: "text.line.last.and.arrowtriangle.forward")
+                }
+                .tint(.indigo)
             }
-            .tint(.indigo)
         }
         // A long swipe never removes (`RowSwipes.allowsFullTrailingSwipe`).
-        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-            if let onRemove {
+        .swipeActions(edge: .trailing, allowsFullSwipe: swipes.allowsFullTrailingSwipe) {
+            if swipes.trailing.contains(.remove) {
                 Button("Remove", systemImage: "trash", role: .destructive, action: onRemove)
             }
         }
