@@ -13,6 +13,10 @@ struct AppShell: View {
     @State private var navigation = AppNavigation()
     /// How far the iPhone's player has been pulled down.
     @State private var dragOffset: CGFloat = 0
+    /// Whether iPhone Duo is open, part way or flat, and the whole screen (global), for where
+    /// its crease runs.
+    @State private var isUnfolded = false
+    @State private var screen: CGRect = .zero
 
     var body: some View {
         sections
@@ -24,6 +28,11 @@ struct AppShell: View {
                 }
             }
             .environment(navigation)
+            .environment(\.verticalCreaseX, ScreenCrease.verticalCreaseX(isUnfolded: isUnfolded, screen: screen))
+            .onGeometryChange(for: CGRect.self, of: {
+                ScreenCrease.screen(safeAreaFrame: $0.frame(in: .global), insets: $0.safeAreaInsets)
+            }) { screen = $0 }
+            .modifier(UnfoldedHingeReader(isUnfolded: $isUnfolded))
             .addToPlaylistSheetHost()
             .onAppear {
                 // Now Playing starts it too, but the app may open on another section one day.
@@ -129,12 +138,24 @@ struct BrowseStack<Root: View>: View {
     @ViewBuilder var root: Root
 
     @ObservedObject private var playService = PlayService.shared
+    /// What the screen asks the toast to stay below (Search's open field), and where the
+    /// section's safe area starts, both global.
+    @State private var toastClearance: CGFloat?
+    @State private var safeTop: CGFloat = 0
+    /// Where iPhone Duo's crease runs down the screen, and this section's left and right
+    /// edges, all global.
+    @Environment(\.verticalCreaseX) private var creaseX
+    @State private var span: ClosedRange<CGFloat> = 0...0
+    /// Whether the keyboard is up, and how tall the section is above it.
+    @State private var isKeyboardUp = false
+    @State private var height: CGFloat = 0
 
     var body: some View {
         NavigationStack(path: $path) {
             root
                 .appRouteDestinations()
         }
+        .onPreferenceChange(ToastClearanceKey.self) { toastClearance = $0 }
         .safeAreaInset(edge: .top, spacing: 0) {
             if auth.needsReauthorization {
                 SignInAgainPrompt(auth: auth, style: .banner)
@@ -143,16 +164,91 @@ struct BrowseStack<Root: View>: View {
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            MiniPlayer(coordinator: coordinator, auth: auth)
+            if MiniPlayerRoom.shows(isKeyboardUp: isKeyboardUp, height: height) {
+                MiniPlayer(coordinator: coordinator, auth: auth)
+            }
         }
         .overlay(alignment: .top) {
             if let message = playService.errorMessage ?? playService.confirmation {
+                let page = ToastPlacement.leftPageWidth(creaseX: creaseX, span: span)
                 Toast(text: message, isError: playService.errorMessage != nil)
-                    .padding(.top, 8)
+                    .frame(maxWidth: page ?? .infinity)
+                    .frame(maxWidth: .infinity, alignment: page == nil ? .center : .leading)
+                    .padding(.top, 8 + ToastClearanceKey.inset(clearBelow: toastClearance, top: safeTop))
                     .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }
+        .overlay(alignment: .top) {
+            // Where the toast starts without an inset: the top of this view's safe area.
+            Color.clear
+                .frame(height: 0)
+                .onGeometryChange(for: CGFloat.self, of: { $0.frame(in: .global).minY }) { safeTop = $0 }
+        }
+        .onGeometryChange(for: ClosedRange<CGFloat>.self, of: {
+            let frame = $0.frame(in: .global)
+            return frame.minX...max(frame.minX, frame.maxX)
+        }) { span = $0 }
+        // The section's height shrinks to sit above the keyboard; hiding the mini player
+        // doesn't change it, as the player is inside.
+        .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height = $0 }
+        #if os(iOS)
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+            isKeyboardUp = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+            isKeyboardUp = false
+        }
+        #endif
         .animation(.easeInOut(duration: 0.25), value: playService.errorMessage ?? playService.confirmation)
+    }
+}
+
+/// Where, in global coordinates, a browse section's toast should start below, so it doesn't
+/// cover what the screen has at the top. Search sets it to the bottom of its open field, which
+/// on iPhone and iPad moves up to where the toast would be (how far depends on the device: the
+/// closed iPhone Duo has no status bar on top, and its field starts lower). Nil leaves the
+/// toast at the top.
+struct ToastClearanceKey: PreferenceKey {
+    static let defaultValue: CGFloat? = nil
+    static func reduce(value: inout CGFloat?, nextValue: () -> CGFloat?) {
+        if let next = nextValue() { value = max(value ?? next, next) }
+    }
+
+    /// How far below the top of the section's safe area (`top`, global) the toast moves to
+    /// start below `clearBelow` (global).
+    static func inset(clearBelow: CGFloat?, top: CGFloat) -> CGFloat {
+        guard let clearBelow else { return 0 }
+        return max(0, clearBelow - top)
+    }
+}
+
+/// Whether a browse section has room for the mini player along its bottom. With the keyboard
+/// up on a short screen (a phone in landscape, or iPhone Duo closed and stood on its side)
+/// the player would cover most of what's left, such as Search's first results, so it steps
+/// aside until the keyboard goes.
+enum MiniPlayerRoom {
+    /// The least height above the keyboard that keeps the player: room for an open search
+    /// field and a couple of rows besides it.
+    static let minimumHeight: CGFloat = 320
+
+    static func shows(isKeyboardUp: Bool, height: CGFloat) -> Bool {
+        !isKeyboardUp || height >= minimumHeight
+    }
+}
+
+/// Where a browse section's toast sits across the screen: centered, or on iPhone Duo's left
+/// page when the crease runs down the screen through the section, so it isn't read across
+/// the fold.
+enum ToastPlacement {
+    /// Space kept between the left page's toast area and the crease.
+    static let creaseGap: CGFloat = 12
+
+    /// The width, from the section's left edge, the toast is centered in; nil to center it in
+    /// the whole section. `span` is the section's left and right edges, global like `creaseX`.
+    static func leftPageWidth(creaseX: CGFloat?, span: ClosedRange<CGFloat>) -> CGFloat? {
+        guard let creaseX, span.contains(creaseX) else { return nil }
+        let width = creaseX - creaseGap - span.lowerBound
+        return width > 0 ? width : nil
     }
 }
 

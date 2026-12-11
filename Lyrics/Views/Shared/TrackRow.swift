@@ -2,7 +2,8 @@ import SwiftUI
 
 /// A song in a list: artwork (or its number on an album), title, artists and length. Tapping it
 /// runs `onPlay`, which the screen sets to play it in the right context through `PlayService`.
-/// Its context menu adds Add to Queue and links to the album and artists.
+/// Its context menu adds Add to Queue and links to the album and artists, and Add to Liked Songs
+/// where the screen offers it (Search).
 struct TrackRow: View {
     let track: Track
     /// Shown in place of the artwork, as on an album page.
@@ -10,44 +11,55 @@ struct TrackRow: View {
     /// Marks the row of the song that's playing.
     var isPlaying = false
     let onPlay: () -> Void
+    /// Replaces the plain Add to Queue, for a screen that does more around it (Search's haptic).
+    var onQueue: (() -> Void)? = nil
+    /// Adds Add to Liked Songs to the menu and to VoiceOver's actions when set.
+    var onLike: (() -> Void)? = nil
 
     @Environment(AppNavigation.self) private var navigation: AppNavigation?
 
     var body: some View {
-        Button(action: onPlay) {
-            HStack(spacing: 12) {
-                leading
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 4) {
-                        Text(track.name)
-                            .font(.body)
-                            .foregroundStyle(isPlaying ? Color.accentColor : .primary)
-                            .lineLimit(1)
-                        if track.explicit {
-                            Image(systemName: "e.square.fill")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .accessibilityLabel("Explicit")
-                        }
-                    }
-                    Text(track.artistNames)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+        HStack(spacing: 12) {
+            leading
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 4) {
+                    Text(track.name)
+                        .font(.body)
+                        .foregroundStyle(isPlaying ? Color.accentColor : .primary)
                         .lineLimit(1)
+                    if track.explicit {
+                        Image(systemName: "e.square.fill")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .accessibilityLabel("Explicit")
+                    }
                 }
-                Spacer(minLength: 8)
-                Text(Self.formatDuration(ms: track.durationMs))
-                    .font(.subheadline.monospacedDigit())
+                Text(track.artistNames)
+                    .font(.subheadline)
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
-            .contentShape(.rect)
+            Spacer(minLength: 8)
+            Text(Self.formatDuration(ms: track.durationMs))
+                .font(.subheadline.monospacedDigit())
+                .foregroundStyle(.secondary)
         }
-        .buttonStyle(.plain)
+        .contentShape(.rect)
+        // A tap rather than a Button: a Button also fires when a sideways swipe lets go inside
+        // the row, so swiping a song in Liked Songs or on an album (as one does in Search to
+        // queue it) would play it instead.
+        .onTapGesture(perform: onPlay)
         .contextMenu { menu }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityLabel)
         .accessibilityAddTraits(.isButton)
+        .accessibilityAction(.default, onPlay)
         .accessibilityAction(named: "Add to Queue", addToQueue)
+        .accessibilityActions {
+            if let onLike {
+                Button("Add to Liked Songs", action: onLike)
+            }
+        }
     }
 
     @ViewBuilder
@@ -67,6 +79,9 @@ struct TrackRow: View {
     private var menu: some View {
         Button("Play", systemImage: "play.fill", action: onPlay)
         Button("Add to Queue", systemImage: "text.line.last.and.arrowtriangle.forward", action: addToQueue)
+        if let onLike {
+            Button("Add to Liked Songs", systemImage: "heart", action: onLike)
+        }
         // Feature 4 (Playlists) fills this in; it shows nothing until then.
         AddToPlaylistMenuItem(uri: track.playURI)
         Divider()
@@ -90,6 +105,10 @@ struct TrackRow: View {
     }
 
     private func addToQueue() {
+        if let onQueue {
+            onQueue()
+            return
+        }
         Task { await PlayService.shared.addToQueue(uri: track.playURI) }
     }
 

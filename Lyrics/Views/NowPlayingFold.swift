@@ -257,3 +257,54 @@ struct HalfOpenHingeReader: ViewModifier {
         hinge?.status == .partiallyOpen
     }
 }
+
+/// Reads whether the device's hinge is open at all, part way or flat, as when iPhone Duo's
+/// inner screen is in use. Never on devices without a hinge, on Mac, or before iOS 27.1.
+struct UnfoldedHingeReader: ViewModifier {
+    @Binding var isUnfolded: Bool
+
+    func body(content: Content) -> some View {
+        if #available(iOS 27.1, macOS 27.1, *) {
+            content.onHingeChange { _, context in
+                let unfolded = Self.isUnfolded(context.hinge)
+                if unfolded != isUnfolded { isUnfolded = unfolded }
+            }
+        } else {
+            content
+        }
+    }
+
+    /// Open part way or flat. A device without a hinge, or one closed, isn't.
+    @available(iOS 27.1, macOS 27.1, *)
+    static func isUnfolded(_ hinge: DeviceHinge?) -> Bool {
+        guard let hinge else { return false }
+        return hinge.status != .closed
+    }
+}
+
+/// Where iPhone Duo's crease runs down the screen, so short messages can keep off it.
+enum ScreenCrease {
+    /// The whole screen, in global coordinates, from a full-screen view's safe area frame and
+    /// its insets.
+    static func screen(safeAreaFrame frame: CGRect, insets: EdgeInsets) -> CGRect {
+        CGRect(
+            x: frame.minX - insets.leading,
+            y: frame.minY - insets.top,
+            width: frame.width + insets.leading + insets.trailing,
+            height: frame.height + insets.top + insets.bottom
+        )
+    }
+
+    /// The crease's global x while an unfolded screen is wider than it's tall, so the crease
+    /// runs down its middle. Nil when the device is closed or has no hinge, or when the open
+    /// screen is turned so the crease runs across it.
+    static func verticalCreaseX(isUnfolded: Bool, screen: CGRect) -> CGFloat? {
+        guard isUnfolded, screen.width > screen.height else { return nil }
+        return screen.midX
+    }
+}
+
+extension EnvironmentValues {
+    /// The global x of iPhone Duo's crease when it runs down the screen; nil otherwise.
+    @Entry var verticalCreaseX: CGFloat? = nil
+}

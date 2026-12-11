@@ -51,6 +51,28 @@ enum LibraryDemo {
         return page?.items ?? []
     }
 
+    /// Search results for `-DemoSong` launches: the demo songs, artists and albums whose name
+    /// (or a song's artist) contains `query`, so Search and its swipe actions can be tried
+    /// without Spotify.
+    static func search(_ query: String) -> SearchResults {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        func matches(_ fields: String...) -> Bool {
+            needle.isEmpty || fields.contains { $0.lowercased().contains(needle) }
+        }
+        let tracks = songs.filter { matches($0.1, $0.2) }.map { track($0.0, $0.1, artist: $0.2) }
+        let artistItems = [("demo-ar1", "The Testers"), ("demo-ar2", "Harbour Lights"), ("demo-ar3", "Neon Avenue")]
+            .filter { matches($0.1) }
+            .map { #"{"id": "\#($0.0)", "name": "\#($0.1)", "uri": "spotify:artist:\#($0.0)", "images": []}"# }
+        let albumItems = [("demo-al1", "Night Drive", "The Testers"), ("demo-al2", "Paper Planes", "Harbour Lights")]
+            .filter { matches($0.1, $0.2) }
+            .map { #"{"id": "\#($0.0)", "name": "\#($0.1)", "uri": "spotify:album:\#($0.0)", "album_type": "album", "release_date": "2025", "artists": [{"id": "demo-ar1", "name": "\#($0.2)"}], "images": []}"# }
+        func section(_ key: String, _ items: [String]) -> String {
+            #""\#(key)": {"items": [\#(items.joined(separator: ","))], "offset": 0, "limit": 10, "total": \#(items.count), "next": null}"#
+        }
+        let json = "{" + [section("tracks", tracks), section("artists", artistItems), section("albums", albumItems)].joined(separator: ",") + "}"
+        return decode(SearchResults.self, from: json) ?? SearchResults()
+    }
+
     private static let songs = [
         ("demo-tr1", "Streetlights", "The Testers"),
         ("demo-tr2", "Avenue Shadows", "Neon Avenue"),
