@@ -98,19 +98,19 @@ struct PhonePortraitWidthTests {
 
     @Test func lyricsStopShortOfASideColumnWithAButton() {
         // Reaching the safe area's edge, their scroll view would grow over the button.
-        let span = PhonePortraitMetrics.lyricsSpan(in: duoBounds, safeArea: duoSafeArea, hasSideButton: true)
+        let span = PhonePortraitMetrics.lyricsSpan(in: duoBounds, safeArea: duoSafeArea, buttonsAtSide: true)
         #expect(span.minX == 0)
         #expect(span.minX + span.width < duoBounds.maxX)
-        let flipped = PhonePortraitMetrics.lyricsSpan(in: duoBounds, safeArea: duoFlippedSafeArea, hasSideButton: true)
+        let flipped = PhonePortraitMetrics.lyricsSpan(in: duoBounds, safeArea: duoFlippedSafeArea, buttonsAtSide: true)
         #expect(flipped.minX > duoBounds.minX)
         #expect(flipped.minX + flipped.width == duoBounds.maxX)
     }
 
     @Test func lyricsKeepTheFullWidthWithoutASideButton() {
-        // No options to show, or no side column, as on other iPhones.
-        let empty = PhonePortraitMetrics.lyricsSpan(in: duoBounds, safeArea: duoSafeArea, hasSideButton: false)
+        // Buttons in the header, or no side column, as on other iPhones.
+        let empty = PhonePortraitMetrics.lyricsSpan(in: duoBounds, safeArea: duoSafeArea, buttonsAtSide: false)
         #expect(empty.minX == 0 && empty.width == duoBounds.width)
-        let phone = PhonePortraitMetrics.lyricsSpan(in: phoneBounds, safeArea: phoneSafeArea, hasSideButton: true)
+        let phone = PhonePortraitMetrics.lyricsSpan(in: phoneBounds, safeArea: phoneSafeArea, buttonsAtSide: true)
         #expect(phone.minX == 0 && phone.width == phoneBounds.width)
     }
 }
