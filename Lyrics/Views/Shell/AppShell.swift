@@ -12,7 +12,7 @@ struct AppShell: View {
     @ObservedObject var auth: SpotifyAuthService
     @State private var navigation = AppNavigation()
     /// How far the iPhone's player has been pulled down.
-    @State private var dragOffset: CGFloat = 0
+    @State private var pull = NowPlayingPull()
     /// Whether iPhone Duo is open, part way or flat, and the whole screen (global), for where
     /// its crease runs.
     @State private var isUnfolded = false
@@ -89,7 +89,7 @@ struct AppShell: View {
             NavigationStack {
                 NowPlayingView(coordinator: coordinator, auth: auth, dismissal: dismissal)
             }
-                .offset(y: isUp ? dragOffset : below)
+                .modifier(PulledOffset(pull: pull, isUp: isUp, below: below))
                 #if os(iOS)
                 .defersSystemGestures(on: NowPlayingHandlePlacement.defersTopSystemGestures(
                     isPlayerUp: isUp,
@@ -105,16 +105,29 @@ struct AppShell: View {
     private var dismissal: NowPlayingDismissal {
         NowPlayingDismissal(
             dismiss: { navigation.hideNowPlaying() },
-            dragChanged: { dragOffset = NowPlayingDismissDrag.offset(translation: $0) },
-            dragEnded: { translation, predicted in
-                if NowPlayingDismissDrag.dismisses(translation: translation, predictedTranslation: predicted) {
-                    withAnimation(.playerSlide) {
+            dragChanged: { [pull] in pull.offset = NowPlayingDismissDrag.offset(translation: $0) },
+            dragEnded: { [pull] translation, predicted in
+                withAnimation(.playerSlide) {
+                    if NowPlayingDismissDrag.dismisses(translation: translation, predictedTranslation: predicted) {
                         navigation.hideNowPlaying()
-                        dragOffset = 0
                     }
+                    // Down out of sight, or back up.
+                    pull.offset = 0
                 }
             }
         )
+    }
+}
+
+/// Moves the iPhone's player with the pull. Only this reads the pull, so a drag moves the
+/// player without laying out what's in it again.
+private struct PulledOffset: ViewModifier {
+    let pull: NowPlayingPull
+    let isUp: Bool
+    let below: CGFloat
+
+    func body(content: Content) -> some View {
+        content.offset(y: NowPlayingPull.position(isUp: isUp, offset: pull.offset, below: below))
     }
 }
 
@@ -123,7 +136,8 @@ struct NowPlayingDismissal {
     var dismiss: () -> Void
     /// The drag's distance down so far; zero once it's over.
     var dragChanged: (CGFloat) -> Void
-    /// The drag's distance down when it was let go, and where it was headed.
+    /// The drag's distance down when it was let go, and where it was headed. The player goes
+    /// away or back up from there.
     var dragEnded: (_ translation: CGFloat, _ predictedTranslation: CGFloat) -> Void
 }
 

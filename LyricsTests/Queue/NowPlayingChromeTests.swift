@@ -10,8 +10,8 @@ struct NowPlayingChromeTests {
         let chrome = NowPlayingChrome(hasDismissal: true, barsAreVertical: true)
         #expect(chrome.usesToolbar)
         #expect(chrome.closesFromToolbar)
-        // Close takes the handle's place, and the toolbar has the header's buttons.
-        #expect(!chrome.showsHandle)
+        // The toolbar has the header's buttons, and the handle stays to pull the player down.
+        #expect(chrome.showsHandle)
         #expect(!chrome.showsHeaderButtons)
     }
 

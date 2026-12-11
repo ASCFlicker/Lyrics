@@ -119,6 +119,20 @@ final class AppNavigation {
     }
 }
 
+/// How far the iPhone's player has been pulled down. Its own object, read only where the
+/// player is moved, so following the finger moves the player without laying out the app's
+/// sections or Now Playing again on every frame, which left the player trailing the finger.
+@Observable
+final class NowPlayingPull {
+    var offset: CGFloat = 0
+
+    /// Where the player sits: following the pull while it's up, and out of sight below the
+    /// screen, `below` it, while it's down.
+    static func position(isUp: Bool, offset: CGFloat, below: CGFloat) -> CGFloat {
+        isUp ? offset : below
+    }
+}
+
 /// The drag that pulls the iPhone's player down to the mini player.
 enum NowPlayingDismissDrag {
     /// How far the player follows a drag: down with the finger, and not up at all.

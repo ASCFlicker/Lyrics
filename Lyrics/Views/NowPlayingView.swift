@@ -22,9 +22,11 @@ struct NowPlayingView: View {
     @State private var playerHidden = false
     /// The queue slid up from the controls and shows where the lyrics were.
     @State private var showsQueue = false
-    /// How far down a drag to put the player away has gone; `nil` between drags. Gesture
-    /// state, so it also clears when the system takes the touch away mid-drag.
-    @GestureState private var pullDown: CGFloat?
+    /// A drag to put the player away is under way. Gesture state, so it also clears when the
+    /// system takes the touch away mid-drag, and the player goes back up. Only whether, not
+    /// how far: the distance goes straight to the player, so Now Playing isn't laid out
+    /// again on every frame of the drag.
+    @GestureState private var isPullingDown = false
     #if os(macOS)
     /// The window is big enough for the iPad's arrangements; smaller windows get the iPhone's.
     @State private var isLarge = true
@@ -80,10 +82,8 @@ struct NowPlayingView: View {
             if chrome.usesToolbar { LyricsPiPLayerHost() }
         }
         #endif
-        .onChange(of: pullDown) { _, pull in
-            if let pull {
-                dismissal?.dragChanged(pull)
-            } else {
+        .onChange(of: isPullingDown) { _, pulling in
+            if !pulling {
                 // Let go, or interrupted: back up, unless letting go just put it away.
                 withAnimation(.playerSlide) { dismissal?.dragChanged(0) }
             }
@@ -252,7 +252,8 @@ struct NowPlayingView: View {
     /// itself moves under the drag.
     private var dismissDrag: some Gesture {
         DragGesture(minimumDistance: 12, coordinateSpace: .global)
-            .updating($pullDown) { value, pull, _ in pull = value.translation.height }
+            .updating($isPullingDown) { _, pulling, _ in pulling = true }
+            .onChanged { dismissal?.dragChanged($0.translation.height) }
             .onEnded { dismissal?.dragEnded($0.translation.height, $0.predictedEndTranslation.height) }
     }
 
@@ -585,7 +586,8 @@ extension Animation {
 /// lays bars down the side of the screen, as on iPhone Duo's closed screen and its open one
 /// held sideways, they go in the toolbar there, as Apple's guidelines for iPhone Duo ask:
 /// Close at the top, lined up with the camera, then the song's actions. Elsewhere, the
-/// header holds the buttons and a handle at the top puts the player away.
+/// header holds the buttons. The iPhone's player keeps its handle at the top everywhere, to
+/// tap or pull down, as Apple's guidelines for sheets ask.
 struct NowPlayingChrome: Equatable {
     /// Now Playing is the iPhone's player over the other sections, which can be put away.
     var hasDismissal: Bool
@@ -594,9 +596,11 @@ struct NowPlayingChrome: Equatable {
 
     var usesToolbar: Bool { barsAreVertical }
     var showsHeaderButtons: Bool { !usesToolbar }
-    /// Close leads the side toolbar, where the handle would otherwise be.
+    /// Close leads the side toolbar.
     var closesFromToolbar: Bool { usesToolbar && hasDismissal }
-    var showsHandle: Bool { hasDismissal && !closesFromToolbar }
+    /// The handle stays with Close: people expect to swipe a player like this down, as they
+    /// do a sheet, as well as tap a button.
+    var showsHandle: Bool { hasDismissal }
 }
 
 /// Reads whether the system puts bars down the side of the screen, as on iPhone Duo. Before
