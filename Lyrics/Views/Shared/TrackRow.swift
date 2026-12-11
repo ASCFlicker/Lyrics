@@ -2,8 +2,8 @@ import SwiftUI
 
 /// A song in a list: artwork (or its number on an album), title, artists and length. Tapping it
 /// runs `onPlay`, which the screen sets to play it in the right context through `PlayService`.
-/// Its context menu adds Add to Queue and links to the album and artists, and Add to Liked Songs
-/// where the screen offers it (Search).
+/// Its context menu adds Add to Queue and links to the album and artists, Add to Liked Songs
+/// where the screen offers it (Search), and moving and removing a song the queue holds.
 struct TrackRow: View {
     let track: Track
     /// Shown in place of the artwork, as on an album page.
@@ -15,6 +15,17 @@ struct TrackRow: View {
     var onQueue: (() -> Void)? = nil
     /// Adds Add to Liked Songs to the menu and to VoiceOver's actions when set.
     var onLike: (() -> Void)? = nil
+    /// For a song the app holds in its Up Next list: moving and removing it from the menu and
+    /// VoiceOver's actions, beside dragging and swiping it.
+    var queueEditing: QueueEditing? = nil
+
+    /// What can be done to a song held in the Up Next list. A move is `nil` where the song
+    /// can't go that way (it's first or last).
+    struct QueueEditing {
+        var moveUp: (() -> Void)?
+        var moveDown: (() -> Void)?
+        let remove: () -> Void
+    }
 
     @Environment(AppNavigation.self) private var navigation: AppNavigation?
 
@@ -59,6 +70,15 @@ struct TrackRow: View {
             if let onLike {
                 Button("Add to Liked Songs", action: onLike)
             }
+            if let queueEditing {
+                if let moveUp = queueEditing.moveUp {
+                    Button("Move Up", action: moveUp)
+                }
+                if let moveDown = queueEditing.moveDown {
+                    Button("Move Down", action: moveDown)
+                }
+                Button("Remove from Queue", action: queueEditing.remove)
+            }
         }
     }
 
@@ -78,6 +98,12 @@ struct TrackRow: View {
     @ViewBuilder
     private var menu: some View {
         Button("Play", systemImage: "play.fill", action: onPlay)
+        if let moveUp = queueEditing?.moveUp {
+            Button("Move Up", systemImage: "arrow.up", action: moveUp)
+        }
+        if let moveDown = queueEditing?.moveDown {
+            Button("Move Down", systemImage: "arrow.down", action: moveDown)
+        }
         Button("Add to Queue", systemImage: "text.line.last.and.arrowtriangle.forward", action: addToQueue)
         if let onLike {
             Button("Add to Liked Songs", systemImage: "heart", action: onLike)
@@ -98,6 +124,11 @@ struct TrackRow: View {
                 }
             }
         }
+        if let remove = queueEditing?.remove {
+            // Destructive items go last.
+            Divider()
+            Button("Remove from Queue", systemImage: "minus.circle", role: .destructive, action: remove)
+        }
     }
 
     private func openRoute(_ route: AppRoute) {
@@ -109,7 +140,7 @@ struct TrackRow: View {
             onQueue()
             return
         }
-        Task { await PlayService.shared.addToQueue(uri: track.playURI) }
+        Task { await PlayService.shared.addToQueue(track) }
     }
 
     private var accessibilityLabel: String {

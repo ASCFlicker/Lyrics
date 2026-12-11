@@ -24,7 +24,7 @@ final class NoActiveDeviceResolver: ActiveDeviceResolver {
 @MainActor
 final class PlayService: ObservableObject {
     /// Asks Spotify Connect for a device when none is active (feature 6, Devices).
-    static let shared = PlayService(deviceResolver: ConnectDeviceResolver.shared)
+    static let shared = PlayService(deviceResolver: ConnectDeviceResolver.shared, upNext: .shared)
 
     /// The last failure, for a short message on screen; cleared after a few seconds.
     @Published private(set) var errorMessage: String?
@@ -35,6 +35,9 @@ final class PlayService: ObservableObject {
     var deviceResolver: ActiveDeviceResolver
 
     private let api: SpotifyAPI
+    /// The app's own Up Next list, which holds songs queued here while a song plays (Spotify
+    /// can't reorder its queue). Without one, as in most tests, songs go straight to Spotify.
+    private let upNext: UpNext?
     /// Run after each command that changed playback; the app's makes Now Playing poll soon.
     private let onPlaybackChanged: @MainActor () -> Void
     /// How long a confirmation and an error stay up.
@@ -55,9 +58,11 @@ final class PlayService: ObservableObject {
         deviceResolver: ActiveDeviceResolver? = nil,
         onPlaybackChanged: @escaping @MainActor () -> Void = { SpotifyPlayerService.shared.refreshSoon() },
         confirmationDuration: Duration = .seconds(2),
-        errorDuration: Duration = .seconds(4)
+        errorDuration: Duration = .seconds(4),
+        upNext: UpNext? = nil
     ) {
         self.api = api
+        self.upNext = upNext
         self.deviceResolver = deviceResolver ?? NoActiveDeviceResolver()
         self.onPlaybackChanged = onPlaybackChanged
         self.confirmationDuration = confirmationDuration
@@ -84,15 +89,30 @@ final class PlayService: ObservableObject {
         }
     }
 
-    /// Adds `uri` to the end of the queue, confirming with "Added to queue". Returns whether it
-    /// worked.
+    /// Queues a song, confirming with "Added to queue". While a song is loaded (or others are
+    /// held) it goes in the app's Up Next list, where it can be moved until it's handed to
+    /// Spotify; otherwise straight to Spotify. Returns whether it worked.
+    @discardableResult
+    func addToQueue(_ track: Track) async -> Bool {
+        if let upNext, upNext.hold(track) {
+            announce(confirmation: Self.addedToQueue)
+            return true
+        }
+        return await addToQueue(uri: track.playURI)
+    }
+
+    nonisolated static let addedToQueue = "Added to queue"
+
+    /// Adds `uri` to the end of Spotify's queue, confirming with "Added to queue". For what the
+    /// Up Next list can't hold (podcast episodes); songs go through `addToQueue(_:)`. Returns
+    /// whether it worked.
     @discardableResult
     func addToQueue(uri: String) async -> Bool {
         let added = await run("Add to queue", changesPlayback: false) { [api] device in
             try await api.addToQueue(uri: uri, deviceID: device)
         }
         if added {
-            show(confirmation: "Added to queue")
+            show(confirmation: Self.addedToQueue)
         }
         return added
     }

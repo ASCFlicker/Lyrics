@@ -24,13 +24,16 @@ struct SongQuickActions {
     nonisolated static let addedToLikedSongs = "Added to Liked Songs"
     nonisolated static let alreadyInLikedSongs = "Already in Liked Songs"
 
-    /// Adds `track` to the end of Spotify's queue. Returns whether it worked.
+    /// Queues `track`: into the app's Up Next list while a song plays, where it can still be
+    /// moved, otherwise straight to Spotify (`PlayService.addToQueue(_:)`). Returns whether it
+    /// worked.
     @discardableResult
     func queue(_ track: Track) async -> Bool {
-        await queue(uri: track.playURI)
+        await playService.addToQueue(track)
     }
 
-    /// Adds a song or episode to the end of Spotify's queue. Returns whether it worked.
+    /// Adds a song or episode to the end of Spotify's queue by its URI, for entries the Up Next
+    /// list can't hold (podcast episodes). Returns whether it worked.
     @discardableResult
     func queue(uri: String) async -> Bool {
         await playService.addToQueue(uri: uri)

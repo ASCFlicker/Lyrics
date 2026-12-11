@@ -19,6 +19,10 @@ final class PlayerQueue {
     /// Goes up on each `reset`, so an open queue knows to load again.
     private(set) var resetCount = 0
 
+    /// Runs after each fetch with what it found and when it was asked for, so `UpNext` can tell
+    /// whether a song it handed to Spotify has played.
+    @ObservationIgnored var onLoad: (@MainActor ([Track], Date) -> Void)?
+
     private let api: SpotifyAPI
     private let now: () -> Date
     private var fetchedAt = Date.distantPast
@@ -50,6 +54,7 @@ final class PlayerQueue {
         #endif
         generation += 1
         let generation = self.generation
+        let askedAt = now()
         let task = Task { [api] in demo ? Self.demoQueue : try await api.queue() }
         inFlight = (trackID, task)
         isLoading = true
@@ -65,6 +70,7 @@ final class PlayerQueue {
         loadedFor = trackID
         fetchedAt = now()
         hasLoaded = true
+        onLoad?(tracks, askedAt)
         return tracks
     }
 

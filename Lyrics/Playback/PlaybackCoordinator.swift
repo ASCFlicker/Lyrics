@@ -71,6 +71,9 @@ final class PlaybackCoordinator: ObservableObject {
     private var upNextTask: Task<Void, Never>?
 
     private init() {
+        // Songs queued in the app go to Spotify one at a time as songs end.
+        UpNext.shared.follow(player, queue: .shared)
+
         player.$track
             .removeDuplicates { $0?.id == $1?.id }
             .sink { [weak self] track in
@@ -124,7 +127,10 @@ final class PlaybackCoordinator: ObservableObject {
             .removeDuplicates()
             .dropFirst()
             .sink { _ in
-                Self.resetAccountState()
+                Self.resetAccountState(keepingUpNext: true)
+                // Signing in again to the same account keeps the songs queued in the app.
+                UpNext.shared.accountMayHaveChanged()
+                Self.checkUpNextAccount()
             }
             .store(in: &cancellables)
     }
@@ -132,6 +138,9 @@ final class PlaybackCoordinator: ObservableObject {
     func start() {
         player.start()
         guard tickTask == nil else { return }
+        if SpotifyAuthService.shared.isAuthenticated {
+            Self.checkUpNextAccount()
+        }
         tickTask = Task { [weak self] in
             while !Task.isCancelled {
                 self?.tick()
@@ -153,11 +162,20 @@ final class PlaybackCoordinator: ObservableObject {
         Self.resetAccountState()
     }
 
-    private static func resetAccountState() {
+    private static func resetAccountState(keepingUpNext: Bool = false) {
         PlayerQueue.shared.reset()
+        if !keepingUpNext {
+            UpNext.shared.reset()
+        }
         LikedTracks.shared.reset()
         LibraryStore.shared.clear()
         DeviceStore.shared.reset()
+    }
+
+    /// Up Next keeps its songs for the account they were queued with; this tells it whose
+    /// account is signed in.
+    private static func checkUpNextAccount() {
+        Task { UpNext.shared.signedIn(as: await PlaylistService.shared.currentUserID()) }
     }
 
     // MARK: Playback control
@@ -305,8 +323,10 @@ final class PlaybackCoordinator: ObservableObject {
         try? await Task.sleep(for: .seconds(20))
         guard
             !Task.isCancelled,
-            // Shared with the queue sheet, so an answer it just fetched is reused.
-            let next = try? await PlayerQueue.shared.upcoming(after: track.id, maxAge: 30).first,
+            // Shared with the queue sheet, so an answer it just fetched is reused. A song held in
+            // the app's Up Next list may come first.
+            let spotify = try? await PlayerQueue.shared.upcoming(after: track.id, maxAge: 30),
+            let next = QueueOrder.next(spotify: spotify, upNext: .shared),
             next.id != track.id,
             let lines = try? await LyricsService.shared.lyrics(for: next),
             !lines.isEmpty,

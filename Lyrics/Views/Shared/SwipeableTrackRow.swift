@@ -69,6 +69,8 @@ struct SwipeableTrackRow<MoreTrailing: View>: View {
     /// Runs before playing, queueing or liking (Search remembers the search).
     var onUse: () -> Void = {}
     let onPlay: () -> Void
+    /// Moving and removing a song held in the queue's Up Next list, from the menu and VoiceOver.
+    var queueEditing: TrackRow.QueueEditing? = nil
     @ViewBuilder var moreTrailing: () -> MoreTrailing
 
     @ObservedObject private var library = LibraryStore.shared
@@ -87,7 +89,8 @@ struct SwipeableTrackRow<MoreTrailing: View>: View {
                 onPlay()
             },
             onQueue: queue,
-            onLike: swipes.trailing.contains(.like) ? like : nil
+            onLike: swipes.trailing.contains(.like) ? like : nil,
+            queueEditing: queueEditing
         )
         .swipeActions(edge: .leading) {
             if swipes.leading.contains(.queue) {
