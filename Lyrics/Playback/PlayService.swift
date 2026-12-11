@@ -89,9 +89,9 @@ final class PlayService: ObservableObject {
         }
     }
 
-    /// Queues a song, confirming with "Added to queue". While a song plays it goes in the app's
-    /// Up Next list, where it can be moved until it's handed to Spotify; otherwise straight to
-    /// Spotify. Returns whether it worked.
+    /// Queues a song, confirming with "Added to queue". While a song is loaded (or others are
+    /// held) it goes in the app's Up Next list, where it can be moved until it's handed to
+    /// Spotify; otherwise straight to Spotify. Returns whether it worked.
     @discardableResult
     func addToQueue(_ track: Track) async -> Bool {
         if let upNext, upNext.hold(track) {

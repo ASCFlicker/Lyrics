@@ -127,7 +127,10 @@ final class PlaybackCoordinator: ObservableObject {
             .removeDuplicates()
             .dropFirst()
             .sink { _ in
-                Self.resetAccountState()
+                Self.resetAccountState(keepingUpNext: true)
+                // Signing in again to the same account keeps the songs queued in the app.
+                UpNext.shared.accountMayHaveChanged()
+                Self.checkUpNextAccount()
             }
             .store(in: &cancellables)
     }
@@ -135,6 +138,9 @@ final class PlaybackCoordinator: ObservableObject {
     func start() {
         player.start()
         guard tickTask == nil else { return }
+        if SpotifyAuthService.shared.isAuthenticated {
+            Self.checkUpNextAccount()
+        }
         tickTask = Task { [weak self] in
             while !Task.isCancelled {
                 self?.tick()
@@ -156,12 +162,20 @@ final class PlaybackCoordinator: ObservableObject {
         Self.resetAccountState()
     }
 
-    private static func resetAccountState() {
+    private static func resetAccountState(keepingUpNext: Bool = false) {
         PlayerQueue.shared.reset()
-        UpNext.shared.reset()
+        if !keepingUpNext {
+            UpNext.shared.reset()
+        }
         LikedTracks.shared.reset()
         LibraryStore.shared.clear()
         DeviceStore.shared.reset()
+    }
+
+    /// Up Next keeps its songs for the account they were queued with; this tells it whose
+    /// account is signed in.
+    private static func checkUpNextAccount() {
+        Task { UpNext.shared.signedIn(as: await PlaylistService.shared.currentUserID()) }
     }
 
     // MARK: Playback control

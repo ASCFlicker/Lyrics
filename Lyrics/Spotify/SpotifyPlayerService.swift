@@ -57,10 +57,10 @@ final class SpotifyPlayerService: ObservableObject {
     var keepsPollingInBackground = false {
         didSet { updateLiveness() }
     }
-    /// Set while the app holds songs in its Up Next list (`UpNext`), to hand each to Spotify
-    /// before the song playing ends. A Mac app keeps running with its window out of sight, so
-    /// it keeps polling then; iOS suspends an app off screen anyway, and `UpNext` hands the next
-    /// song over as the app leaves instead.
+    /// Set while the app holds songs in its Up Next list (`UpNext`) and a song is loaded, to
+    /// hand the next to Spotify before that song ends. A Mac app keeps running with its window
+    /// out of sight, so it keeps polling then; iOS suspends an app off screen anyway, and
+    /// `UpNext` hands the next song over as the app leaves instead.
     var keepsPollingForUpNext = false {
         didSet { updateLiveness() }
     }
@@ -87,10 +87,11 @@ final class SpotifyPlayerService: ObservableObject {
             center.addObserver(forName: NSApplication.didChangeOcclusionStateNotification, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
                     guard let self else { return }
+                    // By whether it was seen, not whether it polls: it may poll out of sight.
                     let isVisible = NSApp.occlusionState.contains(.visible)
-                    if isVisible, self.onScreenSince == nil {
+                    if isVisible, self.isInBackground {
                         self.appWillEnterForeground()
-                    } else if !isVisible, self.onScreenSince != nil {
+                    } else if !isVisible, !self.isInBackground {
                         self.appDidEnterBackground()
                     }
                 }

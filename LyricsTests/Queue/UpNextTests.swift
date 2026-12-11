@@ -368,6 +368,201 @@ struct UpNextTests {
         #expect(queued.isEmpty)
     }
 
+    @Test func twoQuickSkipsSendTwoSongsInOrder() async {
+        spotify.stub("POST", "me/player/queue", .noContent)
+        let upNext = makeUpNext()
+        upNext.update(Self.playing(Self.song("now"), left: 120))
+        for id in ["a", "b", "c"] { _ = upNext.hold(Self.song(id)) }
+
+        // The second comes before a poll shows a playing: it skips past a, onto b.
+        async let first = upNext.handOffBeforeSkipping()
+        async let second = upNext.handOffBeforeSkipping()
+        let sent = await [first, second]
+
+        #expect(sent == [true, true])
+        #expect(queued == ["spotify:track:a", "spotify:track:b"])
+        #expect(upNext.handedOff?.song.trackID == "b")
+        #expect(upNext.songs.map(\.trackID) == ["c"])
+    }
+
+    @Test func aSecondSkipAfterOneLandingOnTheSongSentSendsTheNext() async {
+        spotify.stub("POST", "me/player/queue", .noContent)
+        let upNext = makeUpNext()
+        let current = Self.song("now")
+        upNext.update(Self.playing(current, left: 120))
+        _ = upNext.hold(Self.song("a"))
+        _ = upNext.hold(Self.song("b"))
+        _ = await upNext.update(Self.playing(current, left: 20))?.value
+
+        #expect(await upNext.handOffBeforeSkipping() == false)
+        #expect(await upNext.handOffBeforeSkipping())
+
+        #expect(queued == ["spotify:track:a", "spotify:track:b"])
+    }
+
+    @Test func anotherSongStartingFirstAsksForSpotifysQueue() async {
+        spotify.stub("POST", "me/player/queue", .noContent)
+        let upNext = makeUpNext()
+        var checks = 0
+        upNext.onNeedsQueueCheck = { checks += 1 }
+        let current = Self.song("now")
+        upNext.update(Self.playing(current, left: 120))
+        _ = upNext.hold(Self.song("a"))
+        _ = await upNext.update(Self.playing(current, left: 20))?.value
+
+        // Queued in Spotify itself before a, say.
+        upNext.update(Self.playing(Self.song("x"), left: 180))
+        upNext.update(Self.playing(Self.song("x"), left: 179))
+
+        #expect(checks == 1)
+        #expect(upNext.handedOff?.song.trackID == "a")
+    }
+
+    @Test func theSongPlayingQueuedAgainIsCheckedWhenItStartsOver() async {
+        spotify.stub("POST", "me/player/queue", .noContent)
+        let upNext = makeUpNext()
+        var checks = 0
+        upNext.onNeedsQueueCheck = { checks += 1 }
+        let current = Self.song("now")
+        upNext.update(Self.playing(current, left: 120))
+        _ = upNext.hold(current)
+        _ = await upNext.update(Self.playing(current, left: 20))?.value
+
+        upNext.update(Self.playing(current, left: 199))
+
+        #expect(checks == 1)
+    }
+
+    @Test func spotifysQueueIsntTrustedWhileASongIsOnItsWay() async {
+        spotify.stub("POST", "me/player/queue", .noContent)
+        let upNext = makeUpNext()
+        let current = Self.song("now")
+        upNext.update(Self.playing(current, left: 120))
+        _ = upNext.hold(Self.song("a"))
+
+        let task = upNext.update(Self.playing(current, left: 20))
+        upNext.spotifyQueueLoaded([], at: clock.now.addingTimeInterval(60))
+        _ = await task?.value
+
+        #expect(upNext.handedOff?.song.trackID == "a")
+    }
+
+    @Test func aHandOffOnItsWayAtSignOutIsForgotten() async {
+        spotify.stub("POST", "me/player/queue", .noContent)
+        let upNext = makeUpNext()
+        let current = Self.song("now")
+        upNext.update(Self.playing(current, left: 120))
+        _ = upNext.hold(Self.song("a"))
+
+        let task = upNext.update(Self.playing(current, left: 20))
+        upNext.reset()
+        _ = await task?.value
+
+        #expect(upNext.handOffCount == 0)
+        #expect(upNext.handedOff == nil)
+        #expect(upNext.songs.isEmpty)
+    }
+
+    @Test func songsQueuedWithNothingLoadedWaitBehindTheHeldOnes() {
+        let upNext = heldList(["a"])
+        upNext.update(UpNextPlayerState())
+
+        #expect(upNext.hold(Self.song("b")))
+        #expect(upNext.songs.map(\.trackID) == ["a", "b"])
+    }
+
+    @Test func withoutPremiumNewSongsGoStraightToSpotify() async {
+        spotify.stub("POST", "me/player/queue", .error(403, reason: "PREMIUM_REQUIRED"))
+        let upNext = makeUpNext()
+        let current = Self.song("now")
+        upNext.update(Self.playing(current, left: 120))
+        _ = upNext.hold(Self.song("a"))
+
+        _ = await upNext.update(Self.playing(current, left: 20))?.value
+
+        // Spotify then says it needs Premium, rather than "Added to queue" and nothing more.
+        #expect(upNext.hold(Self.song("b")) == false)
+        #expect(upNext.songs.map(\.trackID) == ["a"])
+    }
+
+    // MARK: Accounts
+
+    @Test func signingInAgainToTheSameAccountKeepsTheList() throws {
+        let defaults = try #require(UserDefaults(suiteName: "UpNextTests-\(UUID().uuidString)"))
+        let upNext = makeUpNext(defaults: defaults)
+        upNext.signedIn(as: "me")
+        upNext.update(Self.playing(Self.song("now"), left: 120))
+        _ = upNext.hold(Self.song("a"))
+
+        let relaunched = makeUpNext(defaults: defaults)
+        relaunched.accountMayHaveChanged()
+        relaunched.signedIn(as: "me")
+
+        #expect(relaunched.songs.map(\.trackID) == ["a"])
+        #expect(relaunched.accountID == "me")
+    }
+
+    @Test func anotherAccountStartsWithAnEmptyList() {
+        let upNext = heldList(["a"])
+        upNext.signedIn(as: "me")
+
+        upNext.accountMayHaveChanged()
+        upNext.signedIn(as: "someone else")
+
+        #expect(upNext.songs.isEmpty)
+        #expect(upNext.accountID == "someone else")
+    }
+
+    @Test func nothingGoesUntilItsKnownWhoSignedIn() async {
+        spotify.stub("POST", "me/player/queue", .noContent)
+        let upNext = heldList(["a"])
+        upNext.signedIn(as: "me")
+        upNext.accountMayHaveChanged()
+        let current = Self.song("now")
+
+        #expect(upNext.update(Self.playing(current, left: 20)) == nil)
+        #expect(await upNext.handOffBeforeSkipping() == false)
+
+        upNext.signedIn(as: nil)
+        _ = await upNext.handOffBeforeSkipping()
+
+        #expect(queued == ["spotify:track:a"])
+    }
+
+    // MARK: Following the player
+
+    @MainActor
+    final class FakePlayer: UpNextPlayer {
+        @Published var track: Track?
+        @Published var isPlaying = false
+        @Published var interpolatedProgressMs = 0
+        @Published var isLive = true
+        var keepsPollingForUpNext = false
+    }
+
+    @Test func followingThePlayerHandsOverAsItsSongNearsItsEnd() async throws {
+        spotify.stub("POST", "me/player/queue", .noContent)
+        let upNext = makeUpNext()
+        let player = FakePlayer()
+        upNext.follow(player, queue: PlayerQueue(api: spotify.api))
+        let current = Self.song("now")
+        player.track = current
+        player.isPlaying = true
+        player.interpolatedProgressMs = 10_000
+        try await Task.sleep(for: .milliseconds(150))
+        _ = upNext.hold(Self.song("a"))
+        #expect(player.keepsPollingForUpNext)
+
+        // Polls that find the song where expected leave its position alone; it's counted on.
+        player.interpolatedProgressMs = current.durationMs - 15_000
+        player.objectWillChange.send()
+        for _ in 0..<40 where queued.isEmpty {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+
+        #expect(queued == ["spotify:track:a"])
+    }
+
     // MARK: Editing
 
     func heldList(_ ids: [String]) -> UpNext {
@@ -422,9 +617,20 @@ struct UpNextTests {
         upNext.remove(ids[1])
         let taken = upNext.take(ids[2])
 
-        #expect(taken?.trackID == "c")
+        #expect(taken?.song.trackID == "c")
+        #expect(taken?.index == 1)
         #expect(upNext.songs.map(\.trackID) == ["a"])
         #expect(upNext.take(ids[2]) == nil)
+    }
+
+    @Test func aSongThatDidntPlayGoesBackWhereItWas() throws {
+        let upNext = heldList(["a", "b", "c"])
+        let taken = try #require(upNext.take(upNext.songs[1].id))
+
+        upNext.putBack(taken.song, at: taken.index)
+        upNext.putBack(taken.song, at: 0)
+
+        #expect(upNext.songs.map(\.trackID) == ["a", "b", "c"])
     }
 
     @Test func editsAreSaved() throws {
@@ -439,16 +645,20 @@ struct UpNextTests {
         #expect(makeUpNext(defaults: defaults).songs.map(\.trackID) == ["b", "a"])
     }
 
-    @Test func holdingTellsTheMacToKeepPolling() {
+    @Test func holdingTellsTheMacToKeepPollingWhileASongIsLoaded() {
         let upNext = makeUpNext()
-        var holding: [Bool] = []
-        upNext.onHoldingChanged = { holding.append($0) }
-        upNext.update(Self.playing(Self.song("now"), left: 120))
-
+        var needs: [Bool] = []
+        upNext.onNeedsPlayerChanged = { needs.append($0) }
+        let current = Self.song("now")
+        upNext.update(Self.playing(current, left: 120))
         _ = upNext.hold(Self.song("a"))
+
+        // Spotify stops: no song ending to wait for, so no need to keep asking.
+        upNext.update(UpNextPlayerState())
+        upNext.update(Self.playing(current, left: 120))
         upNext.remove(upNext.songs[0].id)
 
-        #expect(holding == [true, false])
+        #expect(needs == [false, true, false, true, false])
     }
 
     @Test func signingOutForgetsTheList() throws {
@@ -466,18 +676,25 @@ struct UpNextTests {
 
     // MARK: Demo
 
-    @Test func theDemoCountsAHandOffAsPlayed() async {
+    @Test func theDemoCountsItsSongStartingOverAsTheNextPlaying() async {
         let upNext = makeUpNext(isDemo: true)
         let current = Self.song("now")
         upNext.update(Self.playing(current, left: 120))
         _ = upNext.hold(Self.song("a"))
+        _ = upNext.hold(Self.song("b"))
 
         let sent = await upNext.update(Self.playing(current, left: 20))?.value
+        // One at a time, as with Spotify, not the whole list at once.
+        #expect(upNext.update(Self.playing(current, left: 19)) == nil)
 
         #expect(sent == true)
         #expect(queued.isEmpty)
+        #expect(upNext.handedOff?.song.trackID == "a")
+        #expect(upNext.songs.map(\.trackID) == ["b"])
+
+        upNext.update(Self.playing(current, left: 200))
+
         #expect(upNext.handedOff == nil)
-        #expect(upNext.songs.isEmpty)
     }
 
     // MARK: Polling

@@ -58,6 +58,13 @@ struct QueueView: View {
         // And after a held song goes to Spotify, to show it in Spotify's queue.
         .task(id: LoadKey(trackID: player.track?.id, resetCount: queue.resetCount, handOffCount: upNext.handOffCount)) {
             await load(maxAge: 3)
+            // Spotify may list a song it just took only a moment later; until then it shows
+            // first, as on its way.
+            if let sent = upNext.handedOff?.song, !queue.upNext.contains(where: { $0.playURI == sent.uri }) {
+                try? await Task.sleep(for: .seconds(UpNext.settleTime))
+                guard !Task.isCancelled else { return }
+                await load(maxAge: 0)
+            }
         }
         // "Go to Album" from a row switches sections; the lyrics should be back on return.
         .onChange(of: navigation?.selection) { onClose() }
@@ -260,13 +267,15 @@ struct QueueView: View {
         }
     }
 
-    /// Plays a held song now: it leaves the list once Spotify has taken it.
+    /// Plays a held song now. It leaves the list at once, so it can't be handed to Spotify
+    /// meanwhile, and goes back if it doesn't play.
     private func playHeld(_ song: QueuedSong) {
-        let playback = QueuePlayback.forQueued(song.track, context: player.options?.context)
+        guard let taken = upNext.take(song.id) else { return }
+        let playback = QueuePlayback.forQueued(taken.song.track, context: player.options?.context)
         Task {
             await playback.play(with: playService)
-            if playService.errorMessage == nil {
-                upNext.remove(song.id)
+            if playService.errorMessage != nil {
+                upNext.putBack(taken.song, at: taken.index)
             }
             queue.invalidate()
         }

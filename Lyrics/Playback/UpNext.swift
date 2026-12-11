@@ -90,6 +90,21 @@ struct UpNextPlayerState: Equatable {
     }
 }
 
+/// What `UpNext` follows: the app's player (`SpotifyPlayerService`), or a stand-in in tests.
+@MainActor
+protocol UpNextPlayer: ObservableObject where ObjectWillChangePublisher == ObservableObjectPublisher {
+    var track: Track? { get }
+    var isPlaying: Bool { get }
+    /// Where the song is now, counted on from the last poll.
+    var interpolatedProgressMs: Int { get }
+    /// Whether the app is keeping up with Spotify (polling).
+    var isLive: Bool { get }
+    /// Set while Up Next needs the Mac app to keep polling with its window out of sight.
+    var keepsPollingForUpNext: Bool { get set }
+}
+
+extension SpotifyPlayerService: UpNextPlayer {}
+
 /// The app's own Up Next list. Spotify's Web API can add a song to the end of its queue but can't
 /// move or remove one, so songs queued from this app wait here, where they can be reordered and
 /// removed, and go to Spotify one at a time: the top one is handed over shortly before the
@@ -121,19 +136,25 @@ final class UpNext {
     private(set) var handOffCount = 0
     /// The player as last reported.
     private(set) var player = UpNextPlayerState()
+    /// The Spotify account the list was made with; another account signing in starts afresh.
+    private(set) var accountID: String?
 
     struct HandOff: Equatable {
         let song: QueuedSong
-        let at: Date
+        /// When Spotify took it (when it was sent, while it's on its way).
+        var at: Date
         /// The song that was playing when it was handed over: that one ending means this one
         /// is due, while that one playing again means nothing.
         let during: String?
+        /// A skip from the app's Next button already lands on it, so another skip moves past it.
+        var isSkippedTo: Bool
     }
 
-    /// Runs with whether any songs are held, so the Mac can keep polling while they are.
-    @ObservationIgnored var onHoldingChanged: (@MainActor (Bool) -> Void)?
+    /// Runs with whether the player should keep polling for the list, so the Mac can keep
+    /// polling with its window out of sight while a song is loaded and songs are held.
+    @ObservationIgnored var onNeedsPlayerChanged: (@MainActor (Bool) -> Void)?
     /// Runs when Spotify's queue should be checked for a handed-off song that may have played
-    /// unseen (the app coming back to the screen).
+    /// unseen (the app coming back to the screen, or another song starting first).
     @ObservationIgnored var onNeedsQueueCheck: (@MainActor () -> Void)?
 
     private let api: SpotifyAPI
@@ -142,14 +163,22 @@ final class UpNext {
     private let demoOverride: Bool?
     private let report: @MainActor (String) -> Void
     @ObservationIgnored private var handOffTask: Task<Bool, Never>?
+    /// Goes up on `reset`, so a hand-off that was on its way then is ignored when it ends.
+    @ObservationIgnored private var generation = 0
     /// After a failed hand-off, when to try again.
     @ObservationIgnored private var retryAt: Date?
     /// The song whose failed hand-off was last reported, so a retry that fails too says nothing.
     @ObservationIgnored private var reportedFailure: UUID?
+    /// Spotify said queueing needs Premium: new songs go to Spotify directly, which says so.
+    @ObservationIgnored private var premiumRequired = false
+    /// Set from a new sign-in until it's known whose account it is; nothing goes to Spotify
+    /// meanwhile, in case it's someone else's.
+    @ObservationIgnored private var awaitingAccount = false
     @ObservationIgnored private var cancellables = Set<AnyCancellable>()
     private let logger = Logger(subsystem: "lyrics.app", category: "UpNext")
 
     nonisolated static let defaultsKey = "upNext.songs"
+    nonisolated static let accountKey = "upNext.account"
 
     init(
         api: SpotifyAPI = .shared,
@@ -167,6 +196,7 @@ final class UpNext {
            let saved = try? JSONDecoder().decode([QueuedSong].self, from: data) {
             songs = saved
         }
+        accountID = defaults?.string(forKey: Self.accountKey)
     }
 
     private var isDemo: Bool {
@@ -178,12 +208,19 @@ final class UpNext {
         #endif
     }
 
+    /// Whether the player should keep polling for the list: songs are held and a song is
+    /// loaded, whose end they wait for.
+    var needsPlayer: Bool {
+        !songs.isEmpty && player.track != nil
+    }
+
     // MARK: Editing the list
 
-    /// Takes `track` into the list, when a song is loaded in Spotify. Returns `false` when none
-    /// is: there's no song ending to hand it over before, so the caller sends it to Spotify.
+    /// Takes `track` into the list, when a song is loaded in Spotify or songs are already held
+    /// (it goes behind them). Returns `false` otherwise, as there's no song ending to hand it
+    /// over before, and when Spotify wants Premium for queueing: the caller sends it to Spotify.
     func hold(_ track: Track) -> Bool {
-        guard player.track != nil else { return false }
+        guard !premiumRequired, player.track != nil || !songs.isEmpty else { return false }
         songs.append(QueuedSong(track))
         songsChanged()
         evaluate()
@@ -222,31 +259,68 @@ final class UpNext {
         songsChanged()
     }
 
-    /// Takes a song out of the list to play it now.
-    func take(_ id: UUID) -> QueuedSong? {
+    /// Takes a song out of the list to play it now. Returns it with where it was, so it can be
+    /// put back if playing it fails.
+    func take(_ id: UUID) -> (song: QueuedSong, index: Int)? {
         guard let index = songs.firstIndex(where: { $0.id == id }) else { return nil }
         let song = songs.remove(at: index)
         songsChanged()
-        return song
+        return (song, index)
+    }
+
+    /// Puts a song `take` took back where it was, or as near as the list now allows.
+    func putBack(_ song: QueuedSong, at index: Int) {
+        guard !songs.contains(where: { $0.id == song.id }) else { return }
+        songs.insert(song, at: min(max(0, index), songs.count))
+        songsChanged()
     }
 
     /// Forgets everything, as after logging out: the next account starts with an empty list.
     func reset() {
         handOffTask?.cancel()
         handOffTask = nil
+        generation += 1
         songs = []
         handedOff = nil
         retryAt = nil
         reportedFailure = nil
+        premiumRequired = false
+        awaitingAccount = false
         player = UpNextPlayerState()
+        setAccount(nil)
         songsChanged()
+    }
+
+    /// Someone signed in (again): holds hand-offs until `signedIn(as:)` says whose account it is.
+    func accountMayHaveChanged() {
+        awaitingAccount = true
+        premiumRequired = false
+    }
+
+    /// The signed-in account, or `nil` when Spotify won't say. The list is kept for the account
+    /// it was made with, and cleared for another.
+    func signedIn(as id: String?) {
+        awaitingAccount = false
+        if let id {
+            if let accountID, accountID != id {
+                reset()
+            }
+            setAccount(id)
+        }
+        evaluate()
+    }
+
+    private func setAccount(_ id: String?) {
+        guard accountID != id else { return }
+        accountID = id
+        defaults?.set(id, forKey: Self.accountKey)
     }
 
     private func songsChanged() {
         if let data = try? JSONEncoder().encode(songs) {
             defaults?.set(data, forKey: Self.defaultsKey)
         }
-        onHoldingChanged?(!songs.isEmpty)
+        onNeedsPlayerChanged?(needsPlayer)
     }
 
     // MARK: Following the player
@@ -255,38 +329,78 @@ final class UpNext {
     /// hand-off when one started.
     @discardableResult
     func update(_ state: UpNextPlayerState) -> Task<Bool, Never>? {
-        let cameBack = !player.isFollowing && state.isFollowing
+        let previous = player
         player = state
-        if let handedOff, let track = state.track, track.id != handedOff.during,
-           track.playURI == handedOff.song.uri || track.id == handedOff.song.trackID {
-            // It's playing: the next may go when this one nears its end.
-            self.handedOff = nil
+        var needsQueueCheck = false
+        if let handedOff, let track = state.track {
+            let isHandedOff = track.playURI == handedOff.song.uri || track.id == handedOff.song.trackID
+            if isHandedOff, track.id != handedOff.during {
+                // It's playing: the next may go when this one nears its end.
+                self.handedOff = nil
+            } else if track.id != previous.track?.id {
+                // Another song started first: one queued in Spotify itself, or it was skipped
+                // there. Still in Spotify's queue, it stays the one to wait for.
+                needsQueueCheck = true
+            } else if Self.startedOver(from: previous, to: state) {
+                // The same song from the top: the one handed over, if it was this song again,
+                // or a repeat or a seek.
+                if isDemo {
+                    // The demo's song starting over stands in for the next one playing.
+                    self.handedOff = nil
+                } else {
+                    needsQueueCheck = true
+                }
+            }
         }
-        if cameBack, handedOff != nil {
+        if !previous.isFollowing, state.isFollowing {
             // It may have played while the app was suspended.
+            needsQueueCheck = true
+        }
+        if needsQueueCheck, handedOff != nil {
             onNeedsQueueCheck?()
+        }
+        if (previous.track == nil) != (state.track == nil) {
+            onNeedsPlayerChanged?(needsPlayer)
         }
         return evaluate()
     }
 
-    /// Spotify's queue as just fetched. A handed-off song missing from it was played while the
-    /// app wasn't looking, or taken out in Spotify, so waiting for it would hold the rest back.
+    /// Whether the song went back to its start (it ended and played again, or was sought).
+    nonisolated static func startedOver(from previous: UpNextPlayerState, to state: UpNextPlayerState) -> Bool {
+        guard previous.track?.id == state.track?.id else { return false }
+        return state.progressMs < 15_000 && previous.progressMs - state.progressMs > 5_000
+    }
+
+    /// Spotify's queue as fetched, asked for at `date`. A handed-off song missing from it was
+    /// played while the app wasn't looking, or taken out in Spotify, so waiting for it would
+    /// hold the rest back.
     func spotifyQueueLoaded(_ tracks: [Track], at date: Date) {
-        guard let handedOff, date.timeIntervalSince(handedOff.at) >= Self.settleTime else { return }
+        // While it's on its way, Spotify may not have it yet.
+        guard handOffTask == nil, let handedOff, date.timeIntervalSince(handedOff.at) >= Self.settleTime else { return }
         guard !tracks.contains(where: { $0.playURI == handedOff.song.uri }) else { return }
         self.handedOff = nil
         evaluate()
     }
 
-    /// Before the app's Next button skips: hands the top song over now, so the skip lands on
-    /// it. Returns whether one went, so the caller can give Spotify a moment before skipping.
+    /// Before the app's Next button skips: makes sure the skip lands on the top song, handing
+    /// it over now unless one handed over already waits for this skip. Returns whether Spotify
+    /// just took a song, so the caller can give it a moment before skipping.
     func handOffBeforeSkipping() async -> Bool {
-        if let handOffTask {
-            return await handOffTask.value
+        // One request at a time, so Spotify gets the songs in order.
+        var justSent = false
+        while let handOffTask {
+            justSent = await handOffTask.value || justSent
         }
-        guard handedOff == nil, !songs.isEmpty, player.track != nil else { return false }
+        if var handedOff, !handedOff.isSkippedTo {
+            // Handed over as the song nears its end; this skip plays it.
+            handedOff.isSkippedTo = true
+            self.handedOff = handedOff
+            return justSent
+        }
+        // Nothing handed over, or a skip already lands on it and this one moves past it.
+        guard !songs.isEmpty, player.track != nil, !awaitingAccount else { return justSent }
         retryAt = nil
-        return await handOff().value
+        return await handOff(isSkippedTo: true).value || justSent
     }
 
     /// Whether the top song should go to Spotify now.
@@ -301,16 +415,17 @@ final class UpNext {
 
     @discardableResult
     private func evaluate() -> Task<Bool, Never>? {
-        guard handedOff == nil, handOffTask == nil, !songs.isEmpty else { return nil }
+        guard handedOff == nil, handOffTask == nil, !awaitingAccount, !songs.isEmpty else { return nil }
         guard Self.isTimeToHandOff(player, now: now(), retryAt: retryAt) else { return nil }
-        return handOff()
+        return handOff(isSkippedTo: false)
     }
 
     /// Gives Spotify the top song.
-    private func handOff() -> Task<Bool, Never> {
+    private func handOff(isSkippedTo: Bool) -> Task<Bool, Never> {
         let song = songs.removeFirst()
         songsChanged()
-        handedOff = HandOff(song: song, at: now(), during: player.track?.id)
+        handedOff = HandOff(song: song, at: now(), during: player.track?.id, isSkippedTo: isSkippedTo)
+        let generation = generation
         let task = Task { [weak self, api, isDemo] () -> Bool in
             let failure: Error?
             if isDemo {
@@ -327,29 +442,34 @@ final class UpNext {
                 work.end()
             }
             guard let self else { return failure == nil }
-            return self.finishHandOff(of: song, failure: failure, isDemo: isDemo)
+            return self.finishHandOff(of: song, generation: generation, failure: failure)
         }
         handOffTask = task
         return task
     }
 
-    private func finishHandOff(of song: QueuedSong, failure: Error?, isDemo: Bool) -> Bool {
+    private func finishHandOff(of song: QueuedSong, generation: Int, failure: Error?) -> Bool {
+        // Reset while it was on its way: that cleared the list, and maybe started another.
+        guard generation == self.generation else { return failure == nil }
         handOffTask = nil
-        // Reset while it was on its way.
-        guard handedOff?.song.id == song.id else { return failure == nil }
         guard let failure else {
             handOffCount += 1
             retryAt = nil
             reportedFailure = nil
-            if isDemo {
-                // The demo only ever plays its one song, so this one counts as played.
-                handedOff = nil
-                evaluate()
+            premiumRequired = false
+            // Spotify's queue lists it from about now.
+            if handedOff?.song.id == song.id {
+                handedOff?.at = now()
             }
             return true
         }
-        handedOff = nil
+        if handedOff?.song.id == song.id {
+            handedOff = nil
+        }
         logger.error("Hand-off failed: \(failure.localizedDescription, privacy: .public)")
+        if case SpotifyAPIError.premiumRequired = failure {
+            premiumRequired = true
+        }
         switch Self.retryDelay(after: failure) {
         case .some(let delay):
             // Back on top, to go again later.
@@ -390,17 +510,19 @@ final class UpNext {
     // MARK: Wiring
 
     /// Follows `player`, and `queue`'s fetches, from app launch.
-    func follow(_ player: SpotifyPlayerService, queue: PlayerQueue) {
+    func follow(_ player: some UpNextPlayer, queue: PlayerQueue) {
         // A poll sets the song, its position and whether it plays one after another; waiting
-        // for the run loop to settle sees them together, not a new song with the old position.
+        // a moment sees them together, not a new song with the old position. On the main
+        // queue, which keeps running while a drag or scroll holds the run loop.
         player.objectWillChange
-            .debounce(for: .milliseconds(50), scheduler: RunLoop.main)
+            .debounce(for: .milliseconds(50), scheduler: DispatchQueue.main)
             .sink { [weak self, weak player] _ in
                 guard let self, let player else { return }
                 self.update(UpNextPlayerState(
                     track: player.track,
                     isPlaying: player.isPlaying,
-                    progressMs: player.progressMs,
+                    // Polls only reset the position when it drifts, so it's counted on here.
+                    progressMs: player.interpolatedProgressMs,
                     isFollowing: player.isLive
                 ))
             }
@@ -412,10 +534,10 @@ final class UpNext {
             guard let player, let queue else { return }
             Task { _ = try? await queue.upcoming(after: player.track?.id, maxAge: 0) }
         }
-        onHoldingChanged = { [weak player] holding in
-            player?.keepsPollingForUpNext = holding
+        onNeedsPlayerChanged = { [weak player] needed in
+            player?.keepsPollingForUpNext = needed
         }
-        player.keepsPollingForUpNext = !songs.isEmpty
+        player.keepsPollingForUpNext = needsPlayer
     }
 }
 
@@ -482,18 +604,24 @@ enum QueueOrder {
 }
 
 /// Asks iOS for a little time to finish a request as the app leaves the screen; nothing on the Mac.
+/// When the time runs out first, iOS suspends the app and the request ends when it's back.
 @MainActor
-struct BackgroundWork {
+final class BackgroundWork {
     #if canImport(UIKit)
-    private let id: UIBackgroundTaskIdentifier
+    private var id: UIBackgroundTaskIdentifier = .invalid
 
     static func begin(_ name: String) -> BackgroundWork {
-        BackgroundWork(id: UIApplication.shared.beginBackgroundTask(withName: name))
+        let work = BackgroundWork()
+        work.id = UIApplication.shared.beginBackgroundTask(withName: name) { [weak work] in
+            work?.end()
+        }
+        return work
     }
 
     func end() {
         guard id != .invalid else { return }
         UIApplication.shared.endBackgroundTask(id)
+        id = .invalid
     }
     #else
     static func begin(_ name: String) -> BackgroundWork { BackgroundWork() }
