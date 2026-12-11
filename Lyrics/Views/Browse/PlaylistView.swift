@@ -5,12 +5,17 @@ import SwiftUI
 /// removed and reordered; the owner can also rename it and change its description and
 /// visibility). Other people's playlists show their details and an Open in Spotify button,
 /// since Spotify doesn't share their songs with apps in Development Mode.
+///
+/// Songs swipe as in Search: from the left to add them to the queue, from the right to add
+/// them to Liked Songs, with Remove beside Like (`RowSwipes.playlistEntry`).
 struct PlaylistView: View {
     let id: String
 
     @StateObject private var model: PlaylistPageModel
     @ObservedObject private var service = PlaylistService.shared
     @State private var isEditingDetails = false
+    /// Asks which songs are in Liked Songs as their rows show, so Like says Like or Liked.
+    @State private var likeChecks = LikeCheckBatcher()
 
     init(id: String) {
         self.id = id
@@ -94,16 +99,14 @@ struct PlaylistView: View {
                 Section {
                     ForEach(Array(model.entries.enumerated()), id: \.element.id) { index, entry in
                         row(entry, at: index)
-                            .onAppear { Task { await model.loadMore(after: index) } }
-                            .moveDisabled(!model.canEditSongs)
-                            .deleteDisabled(!model.canEditSongs || entry.item.removableURI == nil)
-                            .swipeActions(edge: .trailing) {
-                                if model.canEditSongs, entry.item.removableURI != nil {
-                                    Button("Remove", systemImage: "trash", role: .destructive) {
-                                        model.remove(at: [index])
-                                    }
+                            .onAppear {
+                                Task { await model.loadMore(after: index) }
+                                if let track = entry.item.track {
+                                    likeChecks.rowAppeared(track, nearby: songs(around: index))
                                 }
                             }
+                            .moveDisabled(!model.canEditSongs)
+                            .deleteDisabled(!model.canEditSongs || entry.item.removableURI == nil)
                     }
                     .onDelete(perform: deleteAction)
                     .onMove(perform: moveAction)
@@ -178,19 +181,45 @@ struct PlaylistView: View {
         AlbumPageModel.formatTotal(ms: ms)
     }
 
+    /// One entry, with its swipes. A row takes one set of actions per edge, so Remove goes in
+    /// with Like rather than in a swipe of its own.
     @ViewBuilder
     private func row(_ entry: PlaylistEntry, at index: Int) -> some View {
+        let swipes = RowSwipes.playlistEntry(entry.item, canEditSongs: model.canEditSongs)
         switch entry.item.item {
         case .track(let track):
-            TrackRow(track: track) { Task { await model.play(at: index) } }
+            SwipeableTrackRow(track: track) {
+                Task { await model.play(at: index) }
+            } moreTrailing: {
+                if swipes.trailing.contains(.remove) {
+                    removeButton(at: index)
+                }
+            }
         case .episode(let episode):
-            PlaylistEpisodeRow(episode: episode) { Task { await model.play(at: index) } }
+            PlaylistEpisodeRow(
+                episode: episode,
+                swipes: swipes,
+                onPlay: { Task { await model.play(at: index) } },
+                onRemove: { model.remove(at: [index]) }
+            )
         case nil:
             Label("Unavailable song", systemImage: "nosign")
                 .font(.body)
                 .foregroundStyle(.secondary)
                 .frame(minHeight: 44)
                 .accessibilityLabel("Unavailable song")
+        }
+    }
+
+    /// The loaded songs near `index` that its like check can take along.
+    private func songs(around index: Int) -> [Track] {
+        let entries = model.entries
+        return LikeCheckBatcher.songs(around: index, count: entries.count) { entries[$0].item.track }
+    }
+
+    private func removeButton(at index: Int) -> some View {
+        Button("Remove", systemImage: "trash", role: .destructive) {
+            model.remove(at: [index])
         }
     }
 
@@ -270,42 +299,73 @@ struct OpenInSpotifyButton: View {
     }
 }
 
-/// A podcast episode in a playlist.
+/// A podcast episode in a playlist. Swipe it from the left to add it to the queue, as songs
+/// do, and from the right to remove it (`onRemove`, where `swipes` offers it: playlists that
+/// can be edited).
 struct PlaylistEpisodeRow: View {
     let episode: Episode
+    var swipes = RowSwipes(leading: [.queue])
     let onPlay: () -> Void
+    var onRemove: () -> Void = {}
+
+    /// Bumped when queueing works or fails, for the haptic.
+    @State private var successes = 0
+    @State private var failures = 0
 
     var body: some View {
-        Button(action: onPlay) {
-            HStack(spacing: 12) {
-                ArtworkView(url: (episode.images.isEmpty ? episode.show?.images ?? [] : episode.images).url(fitting: 44), cornerRadius: 4, placeholderSymbol: "mic")
-                    .frame(width: 44, height: 44)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(episode.name)
-                        .lineLimit(1)
-                    Text(episode.show?.name ?? "Podcast episode")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 8)
-                Text(TrackRow.formatDuration(ms: episode.durationMs))
-                    .font(.subheadline.monospacedDigit())
+        HStack(spacing: 12) {
+            ArtworkView(url: (episode.images.isEmpty ? episode.show?.images ?? [] : episode.images).url(fitting: 44), cornerRadius: 4, placeholderSymbol: "mic")
+                .frame(width: 44, height: 44)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(episode.name)
+                    .lineLimit(1)
+                Text(episode.show?.name ?? "Podcast episode")
+                    .font(.subheadline)
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
-            .contentShape(.rect)
+            Spacer(minLength: 8)
+            Text(TrackRow.formatDuration(ms: episode.durationMs))
+                .font(.subheadline.monospacedDigit())
+                .foregroundStyle(.secondary)
         }
-        .buttonStyle(.plain)
+        .contentShape(.rect)
+        // A tap rather than a Button, as in `TrackRow`: a Button also fires when a sideways
+        // swipe lets go inside the row, so swiping to queue or remove would play it.
+        .onTapGesture(perform: onPlay)
         .contextMenu {
             Button("Play", systemImage: "play.fill", action: onPlay)
-            Button("Add to Queue", systemImage: "text.line.last.and.arrowtriangle.forward") {
-                Task { await PlayService.shared.addToQueue(uri: episode.uri) }
-            }
+            Button("Add to Queue", systemImage: "text.line.last.and.arrowtriangle.forward", action: queue)
             AddToPlaylistMenuItem(uri: episode.uri)
         }
+        .swipeActions(edge: .leading) {
+            if swipes.leading.contains(.queue) {
+                Button(action: queue) {
+                    Label("Queue", systemImage: "text.line.last.and.arrowtriangle.forward")
+                }
+                .tint(.indigo)
+            }
+        }
+        // A long swipe never removes (`RowSwipes.allowsFullTrailingSwipe`).
+        .swipeActions(edge: .trailing, allowsFullSwipe: swipes.allowsFullTrailingSwipe) {
+            if swipes.trailing.contains(.remove) {
+                Button("Remove", systemImage: "trash", role: .destructive, action: onRemove)
+            }
+        }
+        .sensoryFeedback(.success, trigger: successes)
+        .sensoryFeedback(.error, trigger: failures)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel([episode.name, episode.show?.name ?? "Podcast episode", TrackRow.spokenDuration(ms: episode.durationMs)].joined(separator: ", "))
         .accessibilityAddTraits(.isButton)
+        .accessibilityAction(.default, onPlay)
+        .accessibilityAction(named: "Add to Queue", queue)
+    }
+
+    private func queue() {
+        Task {
+            let queued = await SongQuickActions().queue(uri: episode.uri)
+            if queued { successes += 1 } else { failures += 1 }
+        }
     }
 }
 

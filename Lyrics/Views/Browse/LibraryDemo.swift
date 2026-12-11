@@ -5,13 +5,7 @@ import Foundation
 /// screenshotted) without Spotify. Shaped like Spotify's responses, without artwork.
 enum LibraryDemo {
     static var playlists: Page<SimplifiedPlaylist>? {
-        page(items: [
-            playlist("demo-pl1", "Road Trip", owner: "You", count: 42),
-            playlist("demo-pl2", "Late Night Coding", owner: "You", count: 88),
-            playlist("demo-pl3", "Sunday Morning", owner: "A Friend", count: 23),
-            playlist("demo-pl4", "Workout Mix", owner: "You", count: 31),
-            playlist("demo-pl5", "Acoustic Covers", owner: "You", count: 57),
-        ])
+        page(items: playlistEntries.map { playlist($0.0, $0.1, owner: $0.2, count: $0.3) })
     }
 
     static var albums: Page<SavedAlbum>? {
@@ -50,6 +44,38 @@ enum LibraryDemo {
         let page: Page<PlayHistoryItem>? = page(items: Array(items))
         return page?.items ?? []
     }
+
+    /// The demo user's ID: the playlists "You" own can be edited.
+    static let userID = "You"
+
+    /// A playlist page for `-DemoSong` launches. Your own playlists hold the demo songs plus a
+    /// podcast episode, a local file and a song Spotify no longer has, so every kind of row's
+    /// swipes can be tried; "A Friend"'s comes without songs, as Spotify sends it.
+    static func playlist(id: String) -> Playlist? {
+        guard let entry = playlistEntries.first(where: { $0.0 == id }) else { return nil }
+        let (_, name, owner, count) = entry
+        let items: String
+        if owner == userID {
+            var rows = songs.prefix(6).map { #"{"added_at": "2026-11-01T10:00:00Z", "is_local": false, "item": \#(track($0.0, $0.1, artist: $0.2))}"# }
+            rows.append(#"{"added_at": "2026-11-02T10:00:00Z", "is_local": false, "item": {"type": "episode", "id": "demo-ep1", "uri": "spotify:episode:demo-ep1", "name": "Writing the Bridge", "duration_ms": 1860000, "images": [], "show": {"id": "demo-sh1", "uri": "spotify:show:demo-sh1", "name": "Songwriters on Songwriting", "images": []}}}"#)
+            rows.append(#"{"added_at": "2026-11-03T10:00:00Z", "is_local": true, "item": {"id": null, "name": "Kitchen Demo", "duration_ms": 95000, "uri": "spotify:local:Me:Voice+Memos:Kitchen+Demo:95", "artists": [{"name": "Me"}], "album": {"name": "Voice Memos", "images": []}}}"#)
+            rows.append(#"{"added_at": "2026-11-04T10:00:00Z", "is_local": false, "item": null}"#)
+            rows += songs.dropFirst(6).map { #"{"added_at": "2026-11-05T10:00:00Z", "is_local": false, "item": \#(track($0.0, $0.1, artist: $0.2))}"# }
+            items = #"{"items": [\#(rows.joined(separator: ","))], "offset": 0, "limit": 50, "total": \#(rows.count), "next": null}"#
+        } else {
+            items = #"{"total": \#(count)}"#
+        }
+        let json = #"{"id": "\#(id)", "uri": "spotify:playlist:\#(id)", "name": "\#(name)", "owner": {"id": "\#(owner)", "display_name": "\#(owner)"}, "collaborative": false, "public": false, "snapshot_id": "demo", "images": [], "items": \#(items)}"#
+        return decode(Playlist.self, from: json)
+    }
+
+    private static let playlistEntries = [
+        ("demo-pl1", "Road Trip", "You", 42),
+        ("demo-pl2", "Late Night Coding", "You", 88),
+        ("demo-pl3", "Sunday Morning", "A Friend", 23),
+        ("demo-pl4", "Workout Mix", "You", 31),
+        ("demo-pl5", "Acoustic Covers", "You", 57),
+    ]
 
     /// Search results for `-DemoSong` launches: the demo songs, artists and albums whose name
     /// (or a song's artist) contains `query`, so Search and its swipe actions can be tried
