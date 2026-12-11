@@ -74,9 +74,11 @@ struct NowPlayingView: View {
         .modifier(VerticalBarsReader(isVertical: $barsAreVertical))
         #if os(iOS)
         .toolbar { sideToolbar }
-        // Only bars the system puts down the side: elsewhere the header has the buttons, and
-        // the handle puts the player away.
-        .toolbar(chrome.usesToolbar ? .automatic : .hidden, for: .navigationBar)
+        // Only bars the system puts down the side: elsewhere the header has the buttons. The
+        // system holds that bar in place outside the player, so it can't slide down with a
+        // pull: it steps aside while the player is pulled, and comes back if it springs up.
+        .toolbar(chrome.showsToolbar(whilePulling: isPullingDown) ? .automatic : .hidden, for: .navigationBar)
+        .animation(.easeOut(duration: 0.15), value: isPullingDown)
         .background {
             // The PiP button in the toolbar can't carry the view PiP floats the lyrics from.
             if chrome.usesToolbar { LyricsPiPLayerHost() }
@@ -598,6 +600,11 @@ struct NowPlayingChrome: Equatable {
     var showsHeaderButtons: Bool { !usesToolbar }
     /// Close leads the side toolbar.
     var closesFromToolbar: Bool { usesToolbar && hasDismissal }
+    /// The side toolbar steps aside while the player is pulled down, as the system keeps it
+    /// in place and it would otherwise stay behind on the screen.
+    func showsToolbar(whilePulling isPulling: Bool) -> Bool {
+        usesToolbar && !isPulling
+    }
     /// The handle stays with Close: people expect to swipe a player like this down, as they
     /// do a sheet, as well as tap a button.
     var showsHandle: Bool { hasDismissal }

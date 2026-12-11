@@ -39,4 +39,13 @@ struct NowPlayingChromeTests {
         #expect(!chrome.showsHeaderButtons)
     }
 
+
+    @Test func sideToolbarStepsAsideWhileThePlayerIsPulled() {
+        let duo = NowPlayingChrome(hasDismissal: true, barsAreVertical: true)
+        #expect(duo.showsToolbar(whilePulling: false))
+        #expect(!duo.showsToolbar(whilePulling: true))
+        // Elsewhere there's no side toolbar to show, pulled or not.
+        let phone = NowPlayingChrome(hasDismissal: true, barsAreVertical: false)
+        #expect(!phone.showsToolbar(whilePulling: false))
+    }
 }
