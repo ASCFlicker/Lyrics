@@ -46,7 +46,11 @@ struct NowPlayingView: View {
             let bounds = CGRect(origin: .zero, size: geo.size)
             let fold = isLarge ? NowPlayingFold.resolve(isHalfOpen: isHalfOpen, bounds: bounds, safeArea: safeArea) : nil
             let lyricsOnly = NowPlayingFold.offersLyricsOnly(isLandscape: isLandscape, fold: fold)
-            layout(isLandscape: isLandscape, lyricsOnly: lyricsOnly, fold: fold, safeArea: safeArea)
+            // iPhone Duo's closed screen upright has a column down its side for the status bar,
+            // with room below it for the lyrics options button.
+            let optionsAtSide = !isLarge && !isLandscape
+                && PhonePortraitMetrics.sideColumn(in: bounds, safeArea: safeArea) != nil
+            layout(isLandscape: isLandscape, lyricsOnly: lyricsOnly, fold: fold, safeArea: safeArea, optionsAtSide: optionsAtSide)
                 .overlay(alignment: .leading) {
                     if lyricsOnly && playerHidden {
                         showPlayerEdge
@@ -130,7 +134,16 @@ struct NowPlayingView: View {
     ///
     /// `lyricsOnly` says the player can be swiped away for the lyrics alone, as in landscape,
     /// except when iPhone Duo is folded like a book. `fold` is where it's folded, if it is.
-    private func layout(isLandscape: Bool, lyricsOnly: Bool, fold: NowPlayingFold?, safeArea: EdgeInsets) -> some View {
+    ///
+    /// `optionsAtSide` moves the lyrics options button out of the header into the status bar's
+    /// side column, on iPhone Duo's closed screen upright.
+    private func layout(
+        isLandscape: Bool,
+        lyricsOnly: Bool,
+        fold: NowPlayingFold?,
+        safeArea: EdgeInsets,
+        optionsAtSide: Bool
+    ) -> some View {
         let style = trackInfoStyle(isLandscape: isLandscape)
         let hidesPlayer = lyricsOnly && playerHidden
         let handleBottom = dismissal == nil ? 0 : NowPlayingHandlePlacement.bottom(safeAreaTop: safeArea.top)
@@ -162,8 +175,12 @@ struct NowPlayingView: View {
                 .gesture(dismissDrag, including: pullsDown ? .all : .subviews)
                 .playerPiece(hidden: hidesPlayer)
                 .layoutValue(key: NowPlayingLayout.PieceKey.self, value: .title)
-            headerButtons
+            headerButtons(includesOptions: !optionsAtSide)
                 .layoutValue(key: NowPlayingLayout.PieceKey.self, value: .buttons)
+            if optionsAtSide {
+                lyricsOptions
+                    .layoutValue(key: NowPlayingLayout.PieceKey.self, value: .sideButton)
+            }
             lyricsOrQueue
                 .layoutValue(key: NowPlayingLayout.PieceKey.self, value: .lyrics)
             PlaybackPanel(coordinator: coordinator, auth: auth, showsQueue: $showsQueue)
@@ -461,16 +478,25 @@ struct NowPlayingView: View {
         return models.contains(translationModel) ? translationModel : models[0]
     }
 
-    private var headerButtons: some View {
+    /// The **Aa** menu of romanization and translation, which is empty when neither applies.
+    private var lyricsOptions: some View {
+        LyricsOptionsMenu(
+            coordinator: coordinator,
+            translationModels: translationModels,
+            showRomanization: $showRomanization,
+            showTranslation: $showTranslation,
+            translationModel: $translationModel
+        )
+    }
+
+    /// The buttons in the header, with the lyrics options first unless they have a place of
+    /// their own in a side column.
+    private func headerButtons(includesOptions: Bool) -> some View {
         GlassEffectContainer(spacing: 10) {
             HStack(spacing: 10) {
-                LyricsOptionsMenu(
-                    coordinator: coordinator,
-                    translationModels: translationModels,
-                    showRomanization: $showRomanization,
-                    showTranslation: $showTranslation,
-                    translationModel: $translationModel
-                )
+                if includesOptions {
+                    lyricsOptions
+                }
                 #if os(iOS)
                 // Floats the lyrics over other apps in Picture in Picture.
                 LyricsPiPButton()
@@ -560,6 +586,40 @@ enum PhonePortraitMetrics {
             max(bounds.minX, bounds.minX - safeArea.leading + headerMargin),
             min(bounds.maxX, bounds.maxX + safeArea.trailing - headerMargin)
         )
+    }
+
+    /// The narrowest side inset that holds a button, with room on both sides of it.
+    static let sideColumnMinimum: CGFloat = 56
+    /// The top of a button in the side column, from the screen's top: below the camera, the
+    /// clock, and Wi-Fi, and a Live Activity's pill above them, which reach about 235 points.
+    static let sideButtonTop: CGFloat = 256
+
+    /// Where a button goes in a status bar's side column, if there is one wide enough: its
+    /// middle across, and its top. The lyrics options button moves there, giving the title
+    /// more room in the header.
+    static func sideColumn(in bounds: CGRect, safeArea: EdgeInsets) -> (midX: CGFloat, top: CGFloat)? {
+        let top = bounds.minY - safeArea.top + sideButtonTop
+        if safeArea.trailing >= sideColumnMinimum {
+            return (bounds.maxX + safeArea.trailing / 2, top)
+        }
+        if safeArea.leading >= sideColumnMinimum {
+            return (bounds.minX - safeArea.leading / 2, top)
+        }
+        return nil
+    }
+
+    /// How far the lyrics stop short of the safe area's edge beside a side column with a button
+    /// in it. A scroll view that reaches the safe area's edge grows past it to the screen's,
+    /// and there it takes touches from the button above it before its menu can open.
+    static let sideColumnGap: CGFloat = 1
+
+    /// The lyrics' left and right across the safe area, short of a side column with a button.
+    static func lyricsSpan(in bounds: CGRect, safeArea: EdgeInsets, hasSideButton: Bool) -> (minX: CGFloat, width: CGFloat) {
+        guard hasSideButton, let column = sideColumn(in: bounds, safeArea: safeArea) else {
+            return (bounds.minX, bounds.width)
+        }
+        let width = max(0, bounds.width - sideColumnGap)
+        return column.midX > bounds.midX ? (bounds.minX, width) : (bounds.minX + sideColumnGap, width)
     }
 
     /// The player's column at the bottom: the whole screen's width, side insets included,
@@ -761,6 +821,8 @@ private struct NowPlayingLayout: Layout {
 
     enum Piece {
         case artwork, title, buttons, lyrics, controls
+        /// Portrait iPhone only: the lyrics options button, in a status bar's side column.
+        case sideButton
         /// Landscape only: an empty area behind the art, title, and controls that takes swipes.
         case playerArea
     }
@@ -794,7 +856,7 @@ private struct NowPlayingLayout: Layout {
         case (nil, true, true): padLandscape(in: bounds, pieces)
         case (nil, true, false): padPortrait(in: bounds, pieces)
         case (nil, false, true): phoneLandscape(in: bounds, pieces)
-        case (nil, false, false): phonePortrait(in: bounds, pieces)
+        case (nil, false, false): withSideButton(phonePortrait(in: bounds, pieces), in: bounds, pieces)
         }
         if isLandscape {
             frames = withPlayerArea(frames)
@@ -816,6 +878,7 @@ private struct NowPlayingLayout: Layout {
         // Across the whole screen at the bottom, past a status bar down the side; see the metrics.
         let (columnX, column) = Metrics.playerColumn(in: bounds, safeArea: safeArea)
         let header = Metrics.headerEdges(in: bounds, safeArea: safeArea)
+        let lyricsSpan = Metrics.lyricsSpan(in: bounds, safeArea: safeArea, hasSideButton: pieces[.sideButton] != nil)
         let buttonsSize = size(of: pieces[.buttons])
         let controlsHeight = height(of: pieces[.controls], width: column)
         let controls = CGRect(x: columnX, y: bounds.maxY - 8 - controlsHeight, width: column, height: controlsHeight)
@@ -840,7 +903,7 @@ private struct NowPlayingLayout: Layout {
             let side = max(0, min(bounds.width - 48, bounds.height * 0.42, rowY - 12 - 160 - artworkTop))
             let artwork = CGRect(x: bounds.midX - side / 2, y: artworkTop, width: side, height: side)
             let lyricsTop = artwork.maxY + 12
-            let lyrics = CGRect(x: bounds.minX, y: lyricsTop, width: bounds.width, height: max(0, rowY - lyricsTop))
+            let lyrics = CGRect(x: lyricsSpan.minX, y: lyricsTop, width: lyricsSpan.width, height: max(0, rowY - lyricsTop))
             return [.artwork: artwork, .title: title, .buttons: buttons, .lyrics: lyrics, .controls: controls]
         }
 
@@ -863,8 +926,19 @@ private struct NowPlayingLayout: Layout {
         )
         let title = CGRect(x: titleX, y: headerY + (headerHeight - titleHeight) / 2, width: titleWidth, height: titleHeight)
         let lyricsTop = headerY + headerHeight
-        let lyrics = CGRect(x: bounds.minX, y: lyricsTop, width: bounds.width, height: max(0, controls.minY - lyricsTop))
+        let lyrics = CGRect(x: lyricsSpan.minX, y: lyricsTop, width: lyricsSpan.width, height: max(0, controls.minY - lyricsTop))
         return [.artwork: artwork, .title: title, .buttons: buttons, .lyrics: lyrics, .controls: controls]
+    }
+
+    /// Adds the side column's button, if there's one, below the status bar there.
+    private func withSideButton(_ frames: [Piece: CGRect], in bounds: CGRect, _ pieces: Pieces) -> [Piece: CGRect] {
+        guard pieces[.sideButton] != nil,
+              let column = PhonePortraitMetrics.sideColumn(in: bounds, safeArea: safeArea)
+        else { return frames }
+        var frames = frames
+        let size = size(of: pieces[.sideButton])
+        frames[.sideButton] = CGRect(x: column.midX - size.width / 2, y: column.top, width: size.width, height: size.height)
+        return frames
     }
 
     private func phoneLandscape(in bounds: CGRect, _ pieces: Pieces) -> [Piece: CGRect] {
