@@ -1,8 +1,9 @@
 import SwiftUI
 
-/// Liked Songs: your saved songs, newest first, loaded a page at a time. Spotify won't play
-/// Liked Songs as a context for this app, so Play, Shuffle and a tap on a song play a list of
-/// the loaded songs' URIs (see `LibraryModel.playWindow`).
+/// Liked Songs: your saved songs, newest first, loaded a page at a time. Swipe a song from the
+/// left to add it to the queue. Spotify won't play Liked Songs as a context for this app, so
+/// Play, Shuffle and a tap on a song play a list of the loaded songs' URIs (see
+/// `LibraryModel.playWindow`).
 struct LibraryLikedSongsView: View {
     @ObservedObject var model: LibraryModel
     @ObservedObject var pager: LibraryPager<SavedTrack>
@@ -39,7 +40,9 @@ struct LibraryLikedSongsView: View {
                         .listRowSeparator(.hidden)
                 } else {
                     ForEach(Array(pager.items.enumerated()), id: \.offset) { index, saved in
-                        TrackRow(track: saved.track) {
+                        // Swipe from the left to queue, as in Search and playlists. Every song
+                        // here is liked already, so there's no Like from the right.
+                        SwipeableTrackRow(track: saved.track, offersLike: false) {
                             Task { await model.playLikedSong(at: index) }
                         }
                         .onAppear {

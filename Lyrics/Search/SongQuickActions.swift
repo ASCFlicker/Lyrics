@@ -1,7 +1,8 @@
 import Foundation
 
-/// The two quick actions on a song in Search: swipe from the left to add it to the queue, from
-/// the right to add it to Liked Songs (also in the row's context menu, for the Mac).
+/// The two quick actions on a song in Search, a playlist or Liked Songs: swipe from the left to
+/// add it to the queue, from the right to add it to Liked Songs (also in the row's context menu,
+/// for the Mac). `SwipeableTrackRow` puts them on a row.
 ///
 /// Both report through `PlayService`'s message, the toast along the top of the screen: "Added to
 /// queue" and "Added to Liked Songs", or what went wrong. Saving goes through `LibraryStore`, so
@@ -26,7 +27,13 @@ struct SongQuickActions {
     /// Adds `track` to the end of Spotify's queue. Returns whether it worked.
     @discardableResult
     func queue(_ track: Track) async -> Bool {
-        await playService.addToQueue(uri: track.playURI)
+        await queue(uri: track.playURI)
+    }
+
+    /// Adds a song or episode to the end of Spotify's queue. Returns whether it worked.
+    @discardableResult
+    func queue(uri: String) async -> Bool {
+        await playService.addToQueue(uri: uri)
     }
 
     /// Adds `track` to Liked Songs. The save is sent even when the app thinks the song is
@@ -81,5 +88,57 @@ struct SongQuickActions {
 
     nonisolated static func likeFailureMessage(_ error: Error) -> String {
         "Couldn't add to Liked Songs. \(error.localizedDescription)"
+    }
+}
+
+/// Asks Spotify which songs are in Liked Songs as their rows show, a batch at a time, so a
+/// long list's Like buttons can say Like or Liked. A playlist can hold thousands of songs:
+/// asking about every one it has loaded would spend requests on songs nobody scrolls to (and
+/// ask again for the ones `LibraryStore`'s 500-answer cache let go), and asking row by row
+/// would send a request per song.
+///
+/// Rows that show within `delay` of the first go out together, 40 per request
+/// (`LibraryStore.refresh`). Songs already known, or already being asked about, aren't asked
+/// again; a failure leaves them unknown, and a like then asks first.
+@MainActor
+final class LikeCheckBatcher {
+    private let library: LibraryStore
+    private let delay: Duration
+    /// Songs waiting to be asked about, in the order their rows showed.
+    private(set) var waiting: [String] = []
+    private var timer: Task<Void, Never>?
+
+    init(library: LibraryStore = .shared, delay: Duration = .milliseconds(250)) {
+        self.library = library
+        self.delay = delay
+    }
+
+    /// Notes that `track`'s row is showing. Its question goes out with the others that show
+    /// within `delay`.
+    func rowAppeared(_ track: Track) {
+        guard SongQuickActions.canLike(track) else { return }
+        let uri = track.playURI
+        guard library.savedState(for: uri) == nil, !waiting.contains(uri) else { return }
+        waiting.append(uri)
+        guard timer == nil else { return }
+        timer = Task { [weak self, delay] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled else { return }
+            await self?.flush()
+        }
+    }
+
+    /// Asks about the songs waiting now rather than when the delay is up.
+    func send() async {
+        timer?.cancel()
+        await flush()
+    }
+
+    private func flush() async {
+        timer = nil
+        let uris = waiting
+        waiting = []
+        guard !uris.isEmpty else { return }
+        try? await library.refresh(uris)
     }
 }
