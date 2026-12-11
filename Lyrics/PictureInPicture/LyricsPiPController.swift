@@ -495,28 +495,56 @@ private struct LyricsPiPSourceView: UIViewRepresentable {
 
 /// Floats the lyrics over other apps, or brings them back.
 struct LyricsPiPButton: View {
+    enum Style {
+        /// A glass circle in Now Playing's header, holding Picture in Picture's source.
+        case glass
+        /// An item in a system toolbar, a symbol and a title, so the system can show it down
+        /// the side of iPhone Duo's screen. A toolbar draws its own items, so the source can't
+        /// go with it: put `LyricsPiPLayerHost` on the screen beside the toolbar instead.
+        case toolbar
+    }
+
+    var style: Style = .glass
     @ObservedObject private var controller = LyricsPiPController.shared
 
     var body: some View {
-        Button {
-            controller.toggle()
-        } label: {
-            Image(systemName: controller.isActive ? "pip.exit" : "pip.enter")
-                .font(.body.weight(.semibold))
-                .frame(width: 24, height: 24)
+        switch style {
+        case .glass:
+            Button {
+                controller.toggle()
+            } label: {
+                Image(systemName: symbol)
+                    .font(.body.weight(.semibold))
+                    .frame(width: 24, height: 24)
+            }
+            .buttonStyle(.glass)
+            .buttonBorderShape(.circle)
+            .controlSize(.large)
+            .disabled(!controller.isPossible && !controller.isActive)
+            .background { LyricsPiPLayerHost() }
+            .accessibilityLabel(title)
+        case .toolbar:
+            Button(title, systemImage: symbol) { controller.toggle() }
+                .disabled(!controller.isPossible && !controller.isActive)
         }
-        .buttonStyle(.glass)
-        .buttonBorderShape(.circle)
-        .controlSize(.large)
-        .disabled(!controller.isPossible && !controller.isActive)
-        .background {
-            LyricsPiPSourceView()
-                .frame(width: 2, height: 2)
-                .allowsHitTesting(false)
-        }
-        .onAppear { controller.sourceAppeared() }
-        .onDisappear { controller.sourceDisappeared() }
-        .accessibilityLabel(controller.isActive ? "Stop floating lyrics" : "Float lyrics over other apps")
+    }
+
+    private var symbol: String { controller.isActive ? "pip.exit" : "pip.enter" }
+    private var title: String { controller.isActive ? "Stop floating lyrics" : "Float lyrics over other apps" }
+}
+
+/// The view Picture in Picture floats the lyrics from, which has to be on screen to start it.
+/// The glass button carries it; with the button in a toolbar, it goes elsewhere on the screen.
+struct LyricsPiPLayerHost: View {
+    @ObservedObject private var controller = LyricsPiPController.shared
+
+    var body: some View {
+        LyricsPiPSourceView()
+            .frame(width: 2, height: 2)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .onAppear { controller.sourceAppeared() }
+            .onDisappear { controller.sourceDisappeared() }
     }
 }
 #endif

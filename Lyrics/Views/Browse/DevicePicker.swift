@@ -239,6 +239,9 @@ struct DeviceButton: View {
         case plain
         /// A glass circle (a capsule with a device name), matching Now Playing's header buttons.
         case glass
+        /// An item in a system toolbar: a symbol and a title, so the system can show it down
+        /// the side of iPhone Duo's screen, across a bar, or in its overflow menu.
+        case toolbar
     }
 
     var style: Style = .plain
@@ -282,7 +285,21 @@ struct DeviceButton: View {
         isLargeLayout ? remote?.name : nil
     }
 
+    @ViewBuilder
     private func button(remote: ConnectDevice?, name: String?) -> some View {
+        if style == .toolbar {
+            Button {
+                isPickerShown = true
+            } label: {
+                Label("Devices", systemImage: remote?.kind.symbolName ?? "hifispeaker.2")
+            }
+            .tint(Tint(style: style, remote: remote).color)
+        } else {
+            labelledButton(remote: remote, name: name)
+        }
+    }
+
+    private func labelledButton(remote: ConnectDevice?, name: String?) -> some View {
         Button {
             isPickerShown = true
         } label: {
@@ -313,11 +330,13 @@ struct DeviceButton: View {
                 .buttonStyle(.glass)
                 .buttonBorderShape(hasName ? .capsule : .circle)
                 .controlSize(.large)
+        case .toolbar:
+            button
         }
     }
 
     /// Green while another device plays; otherwise grey in the mini player and white on Now
-    /// Playing's glass, like the buttons beside it.
+    /// Playing's glass or toolbar, like the buttons beside it.
     enum Tint: Equatable {
         case green, white, secondary
 
@@ -325,7 +344,15 @@ struct DeviceButton: View {
             if remote != nil {
                 self = .green
             } else {
-                self = style == .glass ? .white : .secondary
+                self = style == .plain ? .secondary : .white
+            }
+        }
+
+        /// For a toolbar item, which takes a tint rather than a foreground style.
+        var color: Color? {
+            switch self {
+            case .green: .green
+            case .white, .secondary: nil
             }
         }
 

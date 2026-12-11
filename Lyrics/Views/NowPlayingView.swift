@@ -35,6 +35,9 @@ struct NowPlayingView: View {
     /// iPhone Duo's hinge is part way open, standing on a table or held like a book, so the
     /// layout keeps its pieces off the crease.
     @State private var isHalfOpen = false
+    /// The system puts bars down the side of the screen here, as on iPhone Duo's closed
+    /// screen, so the buttons, and Close, go in the toolbar there instead of the header.
+    @State private var barsAreVertical = false
 
     var body: some View {
         GeometryReader { geo in
@@ -46,11 +49,7 @@ struct NowPlayingView: View {
             let bounds = CGRect(origin: .zero, size: geo.size)
             let fold = isLarge ? NowPlayingFold.resolve(isHalfOpen: isHalfOpen, bounds: bounds, safeArea: safeArea) : nil
             let lyricsOnly = NowPlayingFold.offersLyricsOnly(isLandscape: isLandscape, fold: fold)
-            // iPhone Duo's closed screen upright has a column down its side for the status bar,
-            // with room below it for the buttons.
-            let buttonsAtSide = !isLarge && !isLandscape
-                && PhonePortraitMetrics.sideColumn(in: bounds, safeArea: safeArea) != nil
-            layout(isLandscape: isLandscape, lyricsOnly: lyricsOnly, fold: fold, safeArea: safeArea, buttonsAtSide: buttonsAtSide)
+            layout(isLandscape: isLandscape, lyricsOnly: lyricsOnly, fold: fold, safeArea: safeArea, chrome: chrome)
                 .overlay(alignment: .leading) {
                     if lyricsOnly && playerHidden {
                         showPlayerEdge
@@ -58,7 +57,7 @@ struct NowPlayingView: View {
                     }
                 }
                 .overlay(alignment: .top) {
-                    if let dismissal {
+                    if let dismissal, chrome.showsHandle {
                         dismissHandle(dismissal, safeAreaTop: safeArea.top)
                             .offset(x: NowPlayingFold.handleOffset(in: bounds, fold: fold))
                     }
@@ -70,6 +69,17 @@ struct NowPlayingView: View {
                 }
         }
         .modifier(HalfOpenHingeReader(isHalfOpen: $isHalfOpen))
+        .modifier(VerticalBarsReader(isVertical: $barsAreVertical))
+        #if os(iOS)
+        .toolbar { sideToolbar }
+        // Only bars the system puts down the side: elsewhere the header has the buttons, and
+        // the handle puts the player away.
+        .toolbar(chrome.usesToolbar ? .automatic : .hidden, for: .navigationBar)
+        .background {
+            // The PiP button in the toolbar can't carry the view PiP floats the lyrics from.
+            if chrome.usesToolbar { LyricsPiPLayerHost() }
+        }
+        #endif
         .onChange(of: pullDown) { _, pull in
             if let pull {
                 dismissal?.dragChanged(pull)
@@ -134,19 +144,16 @@ struct NowPlayingView: View {
     ///
     /// `lyricsOnly` says the player can be swiped away for the lyrics alone, as in landscape,
     /// except when iPhone Duo is folded like a book. `fold` is where it's folded, if it is.
-    ///
-    /// `buttonsAtSide` stacks the header's buttons down the status bar's side column instead,
-    /// on iPhone Duo's closed screen upright.
     private func layout(
         isLandscape: Bool,
         lyricsOnly: Bool,
         fold: NowPlayingFold?,
         safeArea: EdgeInsets,
-        buttonsAtSide: Bool
+        chrome: NowPlayingChrome
     ) -> some View {
         let style = trackInfoStyle(isLandscape: isLandscape)
         let hidesPlayer = lyricsOnly && playerHidden
-        let handleBottom = dismissal == nil ? 0 : NowPlayingHandlePlacement.bottom(safeAreaTop: safeArea.top)
+        let handleBottom = chrome.showsHandle ? NowPlayingHandlePlacement.bottom(safeAreaTop: safeArea.top) : 0
         let pullsDown = NowPlayingFold.pullsDown(hasDismissal: dismissal != nil, isLandscape: isLandscape, fold: fold)
         let swipeTakesDrags = NowPlayingFold.swipeTakesDrags(isLandscape: isLandscape, fold: fold)
         return NowPlayingLayout(
@@ -155,8 +162,7 @@ struct NowPlayingView: View {
             playerHidden: hidesPlayer,
             handleBottom: handleBottom,
             isHalfOpen: isHalfOpen,
-            safeArea: safeArea,
-            buttonsAtSide: buttonsAtSide
+            safeArea: safeArea
         ) {
             if lyricsOnly {
                 // Behind the player, so a swipe on the space around its pieces hides it too.
@@ -176,8 +182,10 @@ struct NowPlayingView: View {
                 .gesture(dismissDrag, including: pullsDown ? .all : .subviews)
                 .playerPiece(hidden: hidesPlayer)
                 .layoutValue(key: NowPlayingLayout.PieceKey.self, value: .title)
-            headerButtons(vertical: buttonsAtSide)
-                .layoutValue(key: NowPlayingLayout.PieceKey.self, value: .buttons)
+            if chrome.showsHeaderButtons {
+                headerButtons
+                    .layoutValue(key: NowPlayingLayout.PieceKey.self, value: .buttons)
+            }
             lyricsOrQueue
                 .layoutValue(key: NowPlayingLayout.PieceKey.self, value: .lyrics)
             PlaybackPanel(coordinator: coordinator, auth: auth, showsQueue: $showsQueue)
@@ -475,12 +483,44 @@ struct NowPlayingView: View {
         return models.contains(translationModel) ? translationModel : models[0]
     }
 
-    /// The header's buttons in a row, or stacked down a status bar's side column. One layout
-    /// that changes axis, so the buttons keep their identity, and an open menu, as it does.
-    private func headerButtons(vertical: Bool) -> some View {
-        let stack = vertical ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))
-        return GlassEffectContainer(spacing: 10) {
-            stack {
+    /// Where the buttons and the way back to the mini player go.
+    private var chrome: NowPlayingChrome {
+        NowPlayingChrome(hasDismissal: dismissal != nil, barsAreVertical: barsAreVertical)
+    }
+
+    #if os(iOS)
+    /// The header's buttons as toolbar items, which the system lays down the side of the
+    /// screen where it puts bars there: Close at the top, then the song's actions. Each has a
+    /// symbol and a title, as the system needs to show it there or in its overflow menu.
+    @ToolbarContentBuilder
+    private var sideToolbar: some ToolbarContent {
+        if chrome.usesToolbar {
+            if chrome.closesFromToolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close Now Playing", systemImage: "chevron.down") { dismissal?.dismiss() }
+                }
+            }
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                LyricsOptionsMenu(
+                    coordinator: coordinator,
+                    translationModels: translationModels,
+                    showRomanization: $showRomanization,
+                    showTranslation: $showTranslation,
+                    translationModel: $translationModel,
+                    inToolbar: true
+                )
+                LyricsPiPButton(style: .toolbar)
+                if auth.canControlPlayback {
+                    DeviceButton(style: .toolbar)
+                }
+            }
+        }
+    }
+    #endif
+
+    private var headerButtons: some View {
+        GlassEffectContainer(spacing: 10) {
+            HStack(spacing: 10) {
                 LyricsOptionsMenu(
                     coordinator: coordinator,
                     translationModels: translationModels,
@@ -541,6 +581,48 @@ extension Animation {
     static let artworkResize = Animation.spring(response: 0.55, dampingFraction: 0.88)
 }
 
+/// Where Now Playing's buttons, and the way back to the mini player, go. Where the system
+/// lays bars down the side of the screen, as on iPhone Duo's closed screen and its open one
+/// held sideways, they go in the toolbar there, as Apple's guidelines for iPhone Duo ask:
+/// Close at the top, lined up with the camera, then the song's actions. Elsewhere, the
+/// header holds the buttons and a handle at the top puts the player away.
+struct NowPlayingChrome: Equatable {
+    /// Now Playing is the iPhone's player over the other sections, which can be put away.
+    var hasDismissal: Bool
+    /// The system puts bars down the side of the screen here.
+    var barsAreVertical: Bool
+
+    var usesToolbar: Bool { barsAreVertical }
+    var showsHeaderButtons: Bool { !usesToolbar }
+    /// Close leads the side toolbar, where the handle would otherwise be.
+    var closesFromToolbar: Bool { usesToolbar && hasDismissal }
+    var showsHandle: Bool { hasDismissal && !closesFromToolbar }
+}
+
+/// Reads whether the system puts bars down the side of the screen, as on iPhone Duo. Before
+/// iOS 27.1, which first runs on iPhone Duo, they never are.
+struct VerticalBarsReader: ViewModifier {
+    @Binding var isVertical: Bool
+
+    func body(content: Content) -> some View {
+        if #available(iOS 27.1, macOS 27.1, *) {
+            content.modifier(Reader(isVertical: $isVertical))
+        } else {
+            content
+        }
+    }
+
+    @available(iOS 27.1, macOS 27.1, *)
+    private struct Reader: ViewModifier {
+        @Binding var isVertical: Bool
+        @Environment(\.toolbarVerticalEdge) private var edge
+
+        func body(content: Content) -> some View {
+            content.onChange(of: edge != nil, initial: true) { _, vertical in isVertical = vertical }
+        }
+    }
+}
+
 /// Where portrait Now Playing starts on iPhone and iPad: the header of small art, title, and
 /// buttons, or the enlarged art.
 enum PortraitHeaderMetrics {
@@ -577,40 +659,6 @@ enum PhonePortraitMetrics {
             max(bounds.minX, bounds.minX - safeArea.leading + headerMargin),
             min(bounds.maxX, bounds.maxX + safeArea.trailing - headerMargin)
         )
-    }
-
-    /// The narrowest side inset that holds a button, with room on both sides of it.
-    static let sideColumnMinimum: CGFloat = 56
-    /// The top of the buttons in the side column, from the screen's top: below the camera, the
-    /// clock, and Wi-Fi, and a Live Activity's pill above them, which reach about 235 points.
-    static let sideButtonTop: CGFloat = 256
-
-    /// Where the buttons go in a status bar's side column, if there is one wide enough: their
-    /// middle across, and their top. They stack down it there, as in the system's own apps,
-    /// rather than crowding the title in the header.
-    static func sideColumn(in bounds: CGRect, safeArea: EdgeInsets) -> (midX: CGFloat, top: CGFloat)? {
-        let top = bounds.minY - safeArea.top + sideButtonTop
-        if safeArea.trailing >= sideColumnMinimum {
-            return (bounds.maxX + safeArea.trailing / 2, top)
-        }
-        if safeArea.leading >= sideColumnMinimum {
-            return (bounds.minX - safeArea.leading / 2, top)
-        }
-        return nil
-    }
-
-    /// How far the lyrics stop short of the safe area's edge beside a side column with buttons
-    /// in it. A scroll view that reaches the safe area's edge grows past it to the screen's,
-    /// and there it takes touches from the buttons above it before a menu can open.
-    static let sideColumnGap: CGFloat = 1
-
-    /// The lyrics' left and right across the safe area, short of a side column with buttons.
-    static func lyricsSpan(in bounds: CGRect, safeArea: EdgeInsets, buttonsAtSide: Bool) -> (minX: CGFloat, width: CGFloat) {
-        guard buttonsAtSide, let column = sideColumn(in: bounds, safeArea: safeArea) else {
-            return (bounds.minX, bounds.width)
-        }
-        let width = max(0, bounds.width - sideColumnGap)
-        return column.midX > bounds.midX ? (bounds.minX, width) : (bounds.minX + sideColumnGap, width)
     }
 
     /// The player's column at the bottom: the whole screen's width, side insets included,
@@ -809,8 +857,6 @@ private struct NowPlayingLayout: Layout {
     var isHalfOpen: Bool
     /// The safe area's insets, which with the bounds give the whole screen, and so where it folds.
     var safeArea: EdgeInsets
-    /// Portrait iPhone only: the buttons stack down a status bar's side column, when there's one.
-    var buttonsAtSide = false
 
     enum Piece {
         case artwork, title, buttons, lyrics, controls
@@ -869,16 +915,7 @@ private struct NowPlayingLayout: Layout {
         // Across the whole screen at the bottom, past a status bar down the side; see the metrics.
         let (columnX, column) = Metrics.playerColumn(in: bounds, safeArea: safeArea)
         let header = Metrics.headerEdges(in: bounds, safeArea: safeArea)
-        // The buttons stack down a status bar's side column, if there's one, leaving the header
-        // and the enlarged art's title row to the art and title.
-        let sideColumn = buttonsAtSide ? Metrics.sideColumn(in: bounds, safeArea: safeArea) : nil
-        let lyricsSpan = Metrics.lyricsSpan(in: bounds, safeArea: safeArea, buttonsAtSide: sideColumn != nil)
-        let stackSize = size(of: pieces[.buttons])
-        let sideButtons = sideColumn.map {
-            CGRect(x: $0.midX - stackSize.width / 2, y: $0.top, width: stackSize.width, height: stackSize.height)
-        }
-        // What the header or title row makes room for: nothing, with the buttons at the side.
-        let buttonsSize = sideButtons == nil ? stackSize : .zero
+        let buttonsSize = size(of: pieces[.buttons])
         let controlsHeight = height(of: pieces[.controls], width: column)
         let controls = CGRect(x: columnX, y: bounds.maxY - 8 - controlsHeight, width: column, height: controlsHeight)
 
@@ -886,7 +923,7 @@ private struct NowPlayingLayout: Layout {
             // Large art at the top, then lyrics, a row of the title and buttons, and the
             // controls, like a music player. On short screens the art gives up some size so
             // the lyrics keep a few lines.
-            let titleWidth = max(0, column - (sideButtons == nil ? buttonsSize.width + 12 : 0))
+            let titleWidth = max(0, column - buttonsSize.width - 12)
             let titleHeight = height(of: pieces[.title], width: titleWidth)
             let rowHeight = max(titleHeight, buttonsSize.height)
             let rowY = controls.minY - 12 - rowHeight
@@ -902,8 +939,8 @@ private struct NowPlayingLayout: Layout {
             let side = max(0, min(bounds.width - 48, bounds.height * 0.42, rowY - 12 - 160 - artworkTop))
             let artwork = CGRect(x: bounds.midX - side / 2, y: artworkTop, width: side, height: side)
             let lyricsTop = artwork.maxY + 12
-            let lyrics = CGRect(x: lyricsSpan.minX, y: lyricsTop, width: lyricsSpan.width, height: max(0, rowY - lyricsTop))
-            return [.artwork: artwork, .title: title, .buttons: sideButtons ?? buttons, .lyrics: lyrics, .controls: controls]
+            let lyrics = CGRect(x: bounds.minX, y: lyricsTop, width: bounds.width, height: max(0, rowY - lyricsTop))
+            return [.artwork: artwork, .title: title, .buttons: buttons, .lyrics: lyrics, .controls: controls]
         }
 
         // Header of small art, title, and buttons; lyrics across the screen; controls at the bottom.
@@ -913,7 +950,7 @@ private struct NowPlayingLayout: Layout {
         let side: CGFloat = 56
         let buttonsX = header.maxX - buttonsSize.width
         let titleX = header.minX + side + 14
-        let titleWidth = max(0, buttonsX - (sideButtons == nil ? 8 : 0) - titleX)
+        let titleWidth = max(0, buttonsX - 8 - titleX)
         let titleHeight = height(of: pieces[.title], width: titleWidth)
         let headerHeight = max(side, titleHeight)
         let artwork = CGRect(x: header.minX, y: headerY + (headerHeight - side) / 2, width: side, height: side)
@@ -925,8 +962,8 @@ private struct NowPlayingLayout: Layout {
         )
         let title = CGRect(x: titleX, y: headerY + (headerHeight - titleHeight) / 2, width: titleWidth, height: titleHeight)
         let lyricsTop = headerY + headerHeight
-        let lyrics = CGRect(x: lyricsSpan.minX, y: lyricsTop, width: lyricsSpan.width, height: max(0, controls.minY - lyricsTop))
-        return [.artwork: artwork, .title: title, .buttons: sideButtons ?? buttons, .lyrics: lyrics, .controls: controls]
+        let lyrics = CGRect(x: bounds.minX, y: lyricsTop, width: bounds.width, height: max(0, controls.minY - lyricsTop))
+        return [.artwork: artwork, .title: title, .buttons: buttons, .lyrics: lyrics, .controls: controls]
     }
 
     private func phoneLandscape(in bounds: CGRect, _ pieces: Pieces) -> [Piece: CGRect] {

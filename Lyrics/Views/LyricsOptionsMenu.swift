@@ -10,6 +10,9 @@ struct LyricsOptionsMenu: View {
     @Binding var showRomanization: Bool
     @Binding var showTranslation: Bool
     @Binding var translationModel: LyricsTranslation.Model
+    /// In a system toolbar, which draws the button itself from a symbol and a title, so the
+    /// system can show it down the side of iPhone Duo's screen; otherwise a glass circle.
+    var inToolbar = false
 
     private var translationAvailability: LyricsTranslation.Availability {
         LyricsTranslation.availability(of: translationModels)
@@ -44,13 +47,15 @@ struct LyricsOptionsMenu: View {
                     EmptyView()
                 }
             } label: {
-                Image(systemName: "textformat")
-                    .font(.body.weight(.semibold))
-                    .frame(width: 24, height: 24)
+                if inToolbar {
+                    Label("Lyrics options", systemImage: "textformat")
+                } else {
+                    Image(systemName: "textformat")
+                        .font(.body.weight(.semibold))
+                        .frame(width: 24, height: 24)
+                }
             }
-            .buttonStyle(.glass)
-            .buttonBorderShape(.circle)
-            .controlSize(.large)
+            .modifier(GlassCircle(applies: !inToolbar))
             // The Mac otherwise adds a chevron beside the circle.
             .menuIndicator(.hidden)
             .accessibilityLabel("Lyrics options")
@@ -83,6 +88,22 @@ struct LyricsOptionsMenu: View {
         case .onDevice: "On device"
         case .netEase(allLines: true): "From NetEase"
         case .netEase(allLines: false): "From NetEase, some lines on device"
+        }
+    }
+}
+
+/// Now Playing's glass circle around a header button; nothing in a toolbar, which has its own look.
+private struct GlassCircle: ViewModifier {
+    var applies: Bool
+
+    func body(content: Content) -> some View {
+        if applies {
+            content
+                .buttonStyle(.glass)
+                .buttonBorderShape(.circle)
+                .controlSize(.large)
+        } else {
+            content
         }
     }
 }

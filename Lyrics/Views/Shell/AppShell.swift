@@ -84,7 +84,11 @@ struct AppShell: View {
         GeometryReader { geo in
             let isUp = navigation.isNowPlayingExpanded
             let below = geo.size.height + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom + 40
-            NowPlayingView(coordinator: coordinator, auth: auth, dismissal: dismissal)
+            // A navigation stack for its toolbar, which the system lays down the side of iPhone
+            // Duo's screen. Elsewhere Now Playing hides its bar and keeps its own header.
+            NavigationStack {
+                NowPlayingView(coordinator: coordinator, auth: auth, dismissal: dismissal)
+            }
                 .offset(y: isUp ? dragOffset : below)
                 #if os(iOS)
                 .defersSystemGestures(on: NowPlayingHandlePlacement.defersTopSystemGestures(
