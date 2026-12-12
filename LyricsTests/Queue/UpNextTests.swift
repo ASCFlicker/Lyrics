@@ -131,6 +131,22 @@ struct UpNextTests {
 
     // MARK: Handing over
 
+    @Test func aFailureWhileHandingThemAllOverKeepsTheOneThatWent() async {
+        // a went; b failed and is back on top. Spotify still has a to play next, so that's
+        // the one waited for, not nothing (which would show b as next and send it on Next).
+        spotify.stub("POST", "me/player/queue") { request in
+            request.query["uri"] == "spotify:track:b" ? .failure(.notConnectedToInternet) : .noContent
+        }
+        let upNext = heldList(["a", "b", "c"])
+
+        let all = await upNext.handOffAll()
+
+        #expect(!all)
+        #expect(queued == ["spotify:track:a", "spotify:track:b"])
+        #expect(upNext.handedOff?.song.trackID == "a")
+        #expect(upNext.songs.map(\.trackID) == ["b", "c"])
+    }
+
     @Test func nothingGoesWhileTheSongHasLongToGo() {
         spotify.stub("POST", "me/player/queue", .noContent)
         let upNext = makeUpNext()
@@ -334,6 +350,24 @@ struct UpNextTests {
         upNext.recentlyPlayedLoaded([PlayHistoryItem(track: Self.song("a"), playedAt: clock.now.addingTimeInterval(5))])
 
         #expect(upNext.handedOff?.song.trackID == "a")
+    }
+
+    @Test func recentlyPlayedSaysNothingForASongQueuedAgainWhileItPlayed() async {
+        // The copy playing when it was handed over ends after the hand-off, so the history
+        // can't tell it from the queued one: something queued in Spotify playing first mustn't
+        // look like the queued copy played.
+        spotify.stub("POST", "me/player/queue", .noContent)
+        let upNext = makeUpNext()
+        let current = Self.song("now")
+        upNext.update(Self.playing(current, left: 120))
+        _ = upNext.hold(current)
+        _ = await upNext.update(Self.playing(current, left: 20))?.value
+        clock.advance(25)
+
+        upNext.update(Self.playing(Self.song("q"), left: 150))
+        upNext.recentlyPlayedLoaded([PlayHistoryItem(track: current, playedAt: clock.now.addingTimeInterval(-3))])
+
+        #expect(upNext.handedOff?.song.trackID == "now")
     }
 
     @Test func aPlayCountsFromTheHandOffOn() {
@@ -712,6 +746,68 @@ struct UpNextTests {
         _ = await upNext.handOffBeforeSkipping()
 
         #expect(queued == ["spotify:track:a"])
+    }
+
+    @Test func songsQueuedSinceSigningInStayWithTheNewAccount() {
+        // Queued while it's checked whose account signed in: they're the new account's.
+        let upNext = heldList(["a"])
+        upNext.signedIn(as: "me")
+        upNext.accountMayHaveChanged()
+        _ = upNext.hold(Self.song("b"))
+
+        upNext.signedIn(as: "someone else")
+
+        #expect(upNext.songs.map(\.trackID) == ["b"])
+        #expect(upNext.accountID == "someone else")
+        #expect(!upNext.isAwaitingAccount)
+    }
+
+    @Test func signingInAgainToTheSameAccountKeepsSongsFromBeforeAndSince() {
+        let upNext = heldList(["a"])
+        upNext.signedIn(as: "me")
+        upNext.accountMayHaveChanged()
+        _ = upNext.hold(Self.song("b"))
+
+        upNext.signedIn(as: "me")
+
+        #expect(upNext.songs.map(\.trackID) == ["a", "b"])
+    }
+
+    @Test func aSongOnItsWayAtSignInIsTheEarlierAccounts() async {
+        // It fails and comes back to the list after the sign-in: still the earlier account's.
+        spotify.stub("POST", "me/player/queue", .failure(.notConnectedToInternet))
+        let upNext = heldList(["a"])
+        upNext.signedIn(as: "me")
+        let handOff = upNext.update(Self.playing(Self.song("now"), left: 20))
+
+        upNext.accountMayHaveChanged()
+        _ = await handOff?.value
+        #expect(upNext.songs.map(\.trackID) == ["a"])
+
+        upNext.signedIn(as: "someone else")
+        #expect(upNext.songs.isEmpty)
+    }
+
+    @Test func aSignInTheAppQuitBeforeCheckingStillWaitsAtLaunch() async throws {
+        spotify.stub("POST", "me/player/queue", .noContent)
+        let defaults = try #require(UserDefaults(suiteName: "UpNextTests-\(UUID().uuidString)"))
+        let upNext = makeUpNext(defaults: defaults)
+        upNext.signedIn(as: "me")
+        upNext.update(Self.playing(Self.song("now"), left: 120))
+        _ = upNext.hold(Self.song("a"))
+        upNext.accountMayHaveChanged()
+
+        // Quit before Spotify said who it was.
+        let relaunched = makeUpNext(defaults: defaults)
+        #expect(relaunched.isAwaitingAccount)
+        #expect(relaunched.update(Self.playing(Self.song("now"), left: 20)) == nil)
+        relaunched.signedIn(as: nil)
+        #expect(relaunched.isAwaitingAccount)
+        #expect(queued.isEmpty)
+
+        relaunched.signedIn(as: "someone else")
+        #expect(relaunched.songs.isEmpty)
+        #expect(!makeUpNext(defaults: defaults).isAwaitingAccount)
     }
 
     @Test func theAccountCheckIsTriedAgainLessAndLessOften() {

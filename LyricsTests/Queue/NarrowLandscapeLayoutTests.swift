@@ -123,9 +123,28 @@ struct NarrowLandscapeLayoutTests {
 
     @Test func withoutAButtonsRowTheLyricsStillClearTheHandle() {
         // The handle's touch area, along the top in the middle, without a status bar above it.
+        // A tap there puts the player away, and a drag pulls it down, so the lyrics, which
+        // take taps and drags of their own, start below it.
         let handle = NowPlayingHandlePlacement.touchHeight(safeAreaTop: 0)
-        #expect(PhoneLandscapeMetrics.lyricsTop(in: duoClosedLandscape, buttonsHeight: nil) >= handle - 1)
-        #expect(PadLandscapeMetrics.lyricsTop(in: bigPad, buttonsHeight: nil) >= handle)
+        let reach = NowPlayingHandlePlacement.touchBottom(handleBottom: NowPlayingHandlePlacement.bottom(safeAreaTop: 0))
+        #expect(reach == handle)
+        #expect(PhoneLandscapeMetrics.lyricsTop(in: duoClosedLandscape, buttonsHeight: nil, handleReach: reach) >= duoClosedLandscape.minY + handle)
+        #expect(PadLandscapeMetrics.lyricsTop(in: bigPad, buttonsHeight: nil) >= bigPad.minY + handle)
+    }
+
+    @Test func lyricsBesideTheEnlargedArtClearTheHandleWithoutAButtonsRow() {
+        // Beside the enlarged art the lyrics start right under the buttons; with no buttons
+        // row they'd start at the margin, inside the handle's touch area.
+        let reach = NowPlayingHandlePlacement.touchBottom(handleBottom: NowPlayingHandlePlacement.bottom(safeAreaTop: 0))
+        let top = PhoneLandscapeMetrics.buttonsBottom(in: duoClosedLandscape, buttonsHeight: nil, handleReach: reach)
+
+        #expect(top == duoClosedLandscape.minY + reach)
+        #expect(top > duoClosedLandscape.minY + margin)
+        // A buttons row already keeps them lower than that.
+        #expect(PhoneLandscapeMetrics.buttonsBottom(in: duoClosedLandscape, buttonsHeight: 44, handleReach: reach) == duoClosedLandscape.minY + margin + 44)
+        // Without a handle (no way to put the player away) nothing changes.
+        #expect(NowPlayingHandlePlacement.touchBottom(handleBottom: 0) == 0)
+        #expect(PhoneLandscapeMetrics.buttonsBottom(in: duoClosedLandscape, buttonsHeight: nil, handleReach: 0) == duoClosedLandscape.minY + margin)
     }
 
     @Test func buttonsKeepTheTopRightCornerInsideTheMargins() {

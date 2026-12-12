@@ -27,6 +27,8 @@ struct NowPlayingView: View {
     /// how far: the distance goes straight to the player, so Now Playing isn't laid out
     /// again on every frame of the drag.
     @GestureState private var isPullingDown = false
+    /// The player is pulled far enough down in this drag that the side toolbar steps aside.
+    @GestureState private var toolbarIsAside = false
     #if os(macOS)
     /// The window is big enough for the iPad's arrangements; smaller windows get the iPhone's.
     @State private var isLarge = true
@@ -86,11 +88,11 @@ struct NowPlayingView: View {
         // pull or with Close: it steps aside while the player is pulled, and comes back if it
         // springs up, and goes as the player slides away.
         .toolbar(
-            chrome.showsToolbar(isUp: navigation?.isNowPlayingShowing ?? true, whilePulling: isPullingDown)
+            chrome.showsToolbar(isUp: navigation?.isNowPlayingShowing ?? true, whilePulling: toolbarIsAside)
                 ? .automatic : .hidden,
             for: .navigationBar
         )
-        .animation(.easeOut(duration: 0.15), value: isPullingDown)
+        .animation(.easeOut(duration: 0.15), value: toolbarIsAside)
         .background {
             // The PiP button in the toolbar can't carry the view PiP floats the lyrics from.
             if chrome.usesToolbar { LyricsPiPLayerHost() }
@@ -231,11 +233,22 @@ struct NowPlayingView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .clipped()
         }
-        // Below the queue's header when it's open, so its close button stays in reach.
+        // Stacked, so a translation that failed and a message from playback don't cover each
+        // other; below the queue's header when it's open, so its close button stays in reach.
         .overlay(alignment: .top) {
-            if navigation?.isNowPlayingShowing ?? true {
-                PlayServiceToast(topPadding: showsQueue ? 44 : 8)
+            VStack(spacing: 8) {
+                if NowPlayingNotices.showsTranslationFailure(
+                    translating: showsTranslation,
+                    failed: showsTranslationFailure,
+                    showsQueue: showsQueue
+                ) {
+                    translationFailureNotice
+                }
+                if navigation?.isNowPlayingShowing ?? true {
+                    PlayServiceToast(topPadding: 0)
+                }
             }
+            .padding(.top, NowPlayingNotices.top(showsQueue: showsQueue))
         }
         // Nothing to queue without a song, and the controls that close it go with it.
         .onChange(of: coordinator.track == nil) { _, gone in
@@ -272,10 +285,11 @@ struct NowPlayingView: View {
     /// itself moves under the drag.
     private var dismissDrag: some Gesture {
         DragGesture(minimumDistance: 12, coordinateSpace: .global)
-            // Only while it's pulled down: a drag sideways or up doesn't move the player, so
+            .updating($isPullingDown) { _, pulling, _ in pulling = true }
+            // Only once it's pulled down: a drag sideways or up doesn't move the player, so
             // the side toolbar stays.
-            .updating($isPullingDown) { value, pulling, _ in
-                pulling = NowPlayingDismissDrag.offset(translation: value.translation.height) > 0
+            .updating($toolbarIsAside) { value, aside, _ in
+                aside = NowPlayingDismissDrag.toolbarStepsAside(translation: value.translation.height, alreadyAside: aside)
             }
             .onChanged { dismissal?.dragChanged($0.translation.height) }
             .onEnded { dismissal?.dragEnded($0.translation.height, $0.predictedEndTranslation.height) }
@@ -452,19 +466,17 @@ struct NowPlayingView: View {
                 footer: sourcesFooter,
                 isPlaying: coordinator.isPlaying
             )
-            .overlay(alignment: .top) {
-                if showsTranslation && showsTranslationFailure {
-                    Text("Couldn't translate these lyrics")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .glassEffect(.regular, in: .capsule)
-                        .padding(.top, 8)
-                        .transition(.opacity.combined(with: .move(edge: .top)))
-                }
-            }
         }
+    }
+
+    private var translationFailureNotice: some View {
+        Text("Couldn't translate these lyrics")
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .glassEffect(.regular, in: .capsule)
+            .transition(.opacity.combined(with: .move(edge: .top)))
     }
 
     /// Try Again, after lyrics failed to load for network or server reasons.
@@ -768,16 +780,19 @@ enum PhoneLandscapeMetrics {
 
     /// The bottom of the buttons' row, even before the first layout pass has sized them.
     /// `buttonsHeight` is nil when there's no row, as when the buttons are in the toolbar
-    /// down the side of iPhone Duo's screen: then nothing is kept for it.
-    static func buttonsBottom(in bounds: CGRect, buttonsHeight: CGFloat?) -> CGFloat {
-        guard let buttonsHeight else { return bounds.minY + margin }
+    /// down the side of iPhone Duo's screen: then nothing is kept for it, but what goes there
+    /// still starts below the handle's touch area, which reaches `handleReach` below the top.
+    static func buttonsBottom(in bounds: CGRect, buttonsHeight: CGFloat?, handleReach: CGFloat = 0) -> CGFloat {
+        guard let buttonsHeight else { return bounds.minY + max(margin, handleReach) }
         return bounds.minY + margin + max(buttonsHeight, minimumButtonsHeight)
     }
 
     /// Where the lyrics beside the player column start: a gap below the buttons, so their
-    /// first lines don't crowd up against them (a gap below the margin without buttons).
-    static func lyricsTop(in bounds: CGRect, buttonsHeight: CGFloat?) -> CGFloat {
-        buttonsBottom(in: bounds, buttonsHeight: buttonsHeight) + gap
+    /// first lines don't crowd up against them (a gap below the margin without buttons, and
+    /// below the handle's touch area).
+    static func lyricsTop(in bounds: CGRect, buttonsHeight: CGFloat?, handleReach: CGFloat = 0) -> CGFloat {
+        guard buttonsHeight != nil else { return bounds.minY + max(margin + gap, handleReach) }
+        return buttonsBottom(in: bounds, buttonsHeight: buttonsHeight) + gap
     }
 
     /// The lyrics beside the player column, from `top` to the bottom of the screen. The list
@@ -1013,6 +1028,7 @@ private struct NowPlayingLayout: Layout {
         // player column, in both modes.
         let buttonsSize = size(of: pieces[.buttons])
         let buttonsHeight = rowHeight(of: pieces[.buttons])
+        let handleReach = NowPlayingHandlePlacement.touchBottom(handleBottom: handleBottom)
         let buttons = Metrics.buttons(in: bounds, size: buttonsSize)
         let controlsWidth = minimumWidth(of: pieces[.controls])
 
@@ -1023,7 +1039,7 @@ private struct NowPlayingLayout: Layout {
             // screen it gives up some size, so the controls fit beside it. The lyrics get only
             // a line or two between the buttons and the title here, so they start right under
             // the buttons, where their top edge fades.
-            let top = Metrics.buttonsBottom(in: bounds, buttonsHeight: buttonsHeight)
+            let top = Metrics.buttonsBottom(in: bounds, buttonsHeight: buttonsHeight, handleReach: handleReach)
             let artwork = Metrics.enlargedArtwork(in: bounds, controlsWidth: controlsWidth)
             let columnX = artwork.maxX + Metrics.enlargedGap
             let column = max(0, bounds.maxX - margin - columnX)
@@ -1043,7 +1059,7 @@ private struct NowPlayingLayout: Layout {
         // Art, title, and controls as one block in a left column, centered between even top
         // and bottom margins; lyrics fill the right, a gap below the buttons. The column is at
         // least as wide as the controls, so they end before the lyrics start.
-        let top = Metrics.lyricsTop(in: bounds, buttonsHeight: buttonsHeight)
+        let top = Metrics.lyricsTop(in: bounds, buttonsHeight: buttonsHeight, handleReach: handleReach)
         let columnWidth = Metrics.columnWidth(boundsWidth: bounds.width, controlsWidth: controlsWidth)
         let player = Metrics.playerColumn(
             in: bounds,
@@ -1353,6 +1369,21 @@ private struct NowPlayingLayout: Layout {
 /// those, and iPad and Mac don't show them beside Now Playing, so the messages that come while
 /// Now Playing is up show here: from the queue's rows, and from Up Next handing a song to
 /// Spotify near the end of the one playing, when Spotify won't take it.
+/// The notes along the top of the lyrics' place: that translating failed, and playback's
+/// messages (`PlayServiceToast`), one under the other.
+enum NowPlayingNotices {
+    /// The space above them: below the queue's header when the queue is open, so its close
+    /// button stays in reach.
+    static func top(showsQueue: Bool) -> CGFloat {
+        showsQueue ? 44 : 8
+    }
+
+    /// The translation note goes with the lyrics, not over the queue.
+    static func showsTranslationFailure(translating: Bool, failed: Bool, showsQueue: Bool) -> Bool {
+        translating && failed && !showsQueue
+    }
+}
+
 struct PlayServiceToast: View {
     @ObservedObject var playService: PlayService = .shared
     var topPadding: CGFloat = 8

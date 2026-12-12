@@ -144,6 +144,17 @@ enum NowPlayingDismissDrag {
     static func dismisses(translation: CGFloat, predictedTranslation: CGFloat) -> Bool {
         translation > 120 || (translation > 20 && predictedTranslation > 320)
     }
+
+    /// How far the player comes down before the side toolbar steps aside, so a sideways drag
+    /// that wobbles down a point or two leaves it be.
+    static let toolbarThreshold: CGFloat = 10
+
+    /// Whether the side toolbar is aside during a drag: from when the player is pulled
+    /// `toolbarThreshold` down until the drag ends, so it doesn't blink as the finger goes up
+    /// and down.
+    static func toolbarStepsAside(translation: CGFloat, alreadyAside: Bool) -> Bool {
+        alreadyAside || offset(translation: translation) > toolbarThreshold
+    }
 }
 
 /// Where the iPhone player's handle sits. Under a status bar it sits just below it, and the
@@ -170,10 +181,19 @@ enum NowPlayingHandlePlacement {
         topPadding(safeAreaTop: safeAreaTop) + height
     }
 
+    /// How far the handle's touch area reaches below the top of the handle.
+    static let touchReach: CGFloat = 21
+
     /// How tall the handle's touch area is, from the top of the safe area, so it reaches a
     /// little below the handle wherever it sits.
     static func touchHeight(safeAreaTop: CGFloat) -> CGFloat {
-        topPadding(safeAreaTop: safeAreaTop) + 21
+        topPadding(safeAreaTop: safeAreaTop) + touchReach
+    }
+
+    /// The bottom of the handle's touch area, from the handle's `bottom`, or 0 without a
+    /// handle (`bottom` 0). Pieces that would take a tap or a drag start below it.
+    static func touchBottom(handleBottom: CGFloat) -> CGFloat {
+        handleBottom > 0 ? handleBottom - height + touchReach : 0
     }
 
     /// While the player is up with no status bar above its handle, the first swipe down from

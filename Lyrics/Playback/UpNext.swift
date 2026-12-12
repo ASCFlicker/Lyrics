@@ -188,14 +188,18 @@ final class UpNext {
     @ObservationIgnored private var reportedFailure: UUID?
     /// Spotify said queueing needs Premium: new songs go to Spotify directly, which says so.
     @ObservationIgnored private var premiumRequired = false
-    /// Set from a new sign-in until it's known whose account it is; nothing goes to Spotify
-    /// meanwhile, in case it's someone else's.
-    @ObservationIgnored private var awaitingAccount = false
+    /// From a new sign-in until it's known whose account it is: the songs held before it, the
+    /// earlier account's. Nothing goes to Spotify meanwhile, in case it's someone else's; songs
+    /// held since are the new account's, and stay if it is. Saved, so a sign-in the app quits
+    /// before checking still waits at the next launch. `nil` when no sign-in waits.
+    @ObservationIgnored private var heldBeforeSignIn: Set<UUID>?
+    private var awaitingAccount: Bool { heldBeforeSignIn != nil }
     @ObservationIgnored private var cancellables = Set<AnyCancellable>()
     private let logger = Logger(subsystem: "lyrics.app", category: "UpNext")
 
     nonisolated static let defaultsKey = "upNext.songs"
     nonisolated static let accountKey = "upNext.account"
+    nonisolated static let signInKey = "upNext.heldBeforeSignIn"
 
     init(
         api: SpotifyAPI = .shared,
@@ -214,6 +218,9 @@ final class UpNext {
             songs = saved
         }
         accountID = defaults?.string(forKey: Self.accountKey)
+        if let pending = defaults?.stringArray(forKey: Self.signInKey) {
+            heldBeforeSignIn = Set(pending.compactMap(UUID.init(uuidString:)))
+        }
     }
 
     private var isDemo: Bool {
@@ -308,7 +315,7 @@ final class UpNext {
         retryAt = nil
         reportedFailure = nil
         premiumRequired = false
-        awaitingAccount = false
+        setHeldBeforeSignIn(nil)
         player = UpNextPlayerState()
         setAccount(nil)
         songsChanged()
@@ -316,28 +323,50 @@ final class UpNext {
 
     /// Someone signed in (again): holds hand-offs until `signedIn(as:)` says whose account it is.
     func accountMayHaveChanged() {
-        awaitingAccount = true
+        // A song on its way counts too: if it fails, it comes back to the list. After two
+        // sign-ins in a row, what was held between them was neither's, so it's counted too.
+        var earlier = heldBeforeSignIn ?? []
+        earlier.formUnion(songs.map(\.id))
+        if let handedOff { earlier.insert(handedOff.song.id) }
+        setHeldBeforeSignIn(earlier)
         premiumRequired = false
     }
 
     /// The signed-in account, or `nil` when Spotify won't say. The list is kept for the account
-    /// it was made with, and cleared for another. While Spotify won't say, a list made with a
-    /// known account keeps waiting (it may be someone else signing in), and the caller asks
-    /// again; a list whose account was never known goes ahead.
+    /// it was made with; for another, its songs go, and any queued since signing in stay, as
+    /// they're the new account's. While Spotify won't say, a list made with a known account
+    /// keeps waiting (it may be someone else signing in), and the caller asks again; a list
+    /// whose account was never known goes ahead.
     func signedIn(as id: String?) {
         guard let id else {
             if accountID == nil {
-                awaitingAccount = false
+                setHeldBeforeSignIn(nil)
                 evaluate()
             }
             return
         }
-        awaitingAccount = false
         if let accountID, accountID != id {
+            let earlier = heldBeforeSignIn
+            let since = earlier.map { earlier in songs.filter { !earlier.contains($0.id) } } ?? []
             reset()
+            if !since.isEmpty {
+                songs = since
+                songsChanged()
+            }
+        } else {
+            setHeldBeforeSignIn(nil)
         }
         setAccount(id)
         evaluate()
+    }
+
+    private func setHeldBeforeSignIn(_ ids: Set<UUID>?) {
+        heldBeforeSignIn = ids
+        if let ids {
+            defaults?.set(ids.map(\.uuidString).sorted(), forKey: Self.signInKey)
+        } else {
+            defaults?.removeObject(forKey: Self.signInKey)
+        }
     }
 
     private func setAccount(_ id: String?) {
@@ -423,6 +452,9 @@ final class UpNext {
     func recentlyPlayedLoaded(_ history: [PlayHistoryItem]) {
         guard !isDemo, handOffTask == nil, let handedOff, let track = player.track else { return }
         guard track.id != handedOff.during, track.playURI != handedOff.song.uri else { return }
+        // Queued again while it played: that play ended after the hand-off, so the history
+        // can't tell the two apart. Seeing it start over, or gone from the queue, will.
+        guard handedOff.song.trackID != handedOff.during else { return }
         guard Self.played(handedOff.song.uri, since: handedOff.at, in: history) else { return }
         self.handedOff = nil
         evaluate()
@@ -502,6 +534,7 @@ final class UpNext {
     private func handOff(isSkippedTo: Bool) -> Task<Bool, Never> {
         let song = songs.removeFirst()
         songsChanged()
+        let earlier = handedOff
         handedOff = HandOff(song: song, at: now(), during: player.track?.id, isSkippedTo: isSkippedTo)
         let generation = generation
         let task = Task { [weak self, api, isDemo] () -> Bool in
@@ -520,13 +553,14 @@ final class UpNext {
                 work.end()
             }
             guard let self else { return failure == nil }
-            return self.finishHandOff(of: song, generation: generation, failure: failure)
+            return self.finishHandOff(of: song, after: earlier, generation: generation, failure: failure)
         }
         handOffTask = task
         return task
     }
 
-    private func finishHandOff(of song: QueuedSong, generation: Int, failure: Error?) -> Bool {
+    /// `earlier` is the song handed over before this one and still waited for, if any.
+    private func finishHandOff(of song: QueuedSong, after earlier: HandOff?, generation: Int, failure: Error?) -> Bool {
         // Reset while it was on its way: that cleared the list, and maybe started another.
         guard generation == self.generation else { return failure == nil }
         handOffTask = nil
@@ -542,7 +576,9 @@ final class UpNext {
             return true
         }
         if handedOff?.song.id == song.id {
-            handedOff = nil
+            // One handed over before it (as when handing them all over) still waits in
+            // Spotify's queue.
+            handedOff = earlier
         }
         logger.error("Hand-off failed: \(failure.localizedDescription, privacy: .public)")
         if case SpotifyAPIError.premiumRequired = failure {

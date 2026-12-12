@@ -74,7 +74,8 @@ struct QueueContentTests {
     }
 
     @Test func heldSongsStayWhenSpotifysQueueFails() {
-        // They can still be moved or removed before one goes to Spotify.
+        // They can still be moved or removed before one goes to Spotify. The error shows under
+        // them with Try Again, which the full-screen error had (the Mac has no pull to refresh).
         let content = QueueContent.make(track: playing, hasLoaded: false, loadedFor: nil, isLoading: false, upNext: [], error: "Offline", hasHeld: true)
 
         #expect(content == .held(current: playing, error: "Offline"))

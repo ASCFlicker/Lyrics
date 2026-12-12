@@ -132,6 +132,34 @@ struct PlayServiceTests {
         #expect(upNext.handedOff?.song.trackID == "b")
     }
 
+    @Test func anEpisodeWaitsForTheLastHeldSongOnItsWay() async {
+        // The last held song left the list as it went, so the list is empty, but the episode
+        // still goes after it, even when it fails and goes again.
+        final class Attempts: @unchecked Sendable {
+            let lock = NSLock()
+            var count = 0
+            func next() -> Int { lock.withLock { count += 1; return count } }
+        }
+        let attempts = Attempts()
+        spotify.stub("POST", "me/player/queue") { request in
+            guard request.query["uri"] == "spotify:track:a" else { return .noContent }
+            return attempts.next() == 1 ? .failure(.notConnectedToInternet) : .noContent
+        }
+        let upNext = UpNext(api: spotify.api, defaults: nil, isDemo: false, report: { _ in })
+        let current = Self.song("now")
+        upNext.update(UpNextPlayerState(track: current, isPlaying: true, progressMs: 0))
+        let service = PlayService(api: spotify.api, onPlaybackChanged: {}, upNext: upNext)
+        await service.addToQueue(Self.song("a"))
+        let handOff = upNext.update(UpNextPlayerState(track: current, isPlaying: true, progressMs: current.durationMs - 15_000))
+        #expect(handOff != nil)
+        #expect(upNext.songs.isEmpty)
+
+        await service.addToQueue(uri: "spotify:episode:e")
+
+        #expect(spotify.requests("POST", "me/player/queue").map { $0.query["uri"] } == ["spotify:track:a", "spotify:track:a", "spotify:episode:e"])
+        #expect(upNext.songs.isEmpty)
+    }
+
     @Test func aSongTheListWontTakeDoesntSendTheHeldOnes() async {
         // A local file goes to Spotify, which refuses it, without the held songs going first.
         spotify.stub("POST", "me/player/queue", .error(400, message: "Invalid URI"))

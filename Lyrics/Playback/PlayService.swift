@@ -109,7 +109,9 @@ final class PlayService: ObservableObject {
     /// its queue, and this would otherwise play ahead of them. Returns whether it worked.
     @discardableResult
     func addToQueue(uri: String) async -> Bool {
-        if let upNext, !upNext.songs.isEmpty {
+        // Also when the last one is on its way, which this waits for. When they can't go yet
+        // (offline, say, or before it's known who signed in), it goes on its own.
+        if let upNext {
             await upNext.handOffAll()
         }
         return await sendToQueue(uri: uri)

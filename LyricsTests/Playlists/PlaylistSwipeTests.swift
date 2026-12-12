@@ -55,7 +55,7 @@ struct PlaylistSwipeTests {
         // is where Delete sits in other lists: it mustn't like the song instead.
         let item = try entry(#"{"is_local": false, "item": \#(PlaylistJSON.track("tr1"))}"#)
 
-        let editing = RowSwipes.playlistEntry(item, canEditSongs: true).whileEditing(true)
+        let editing = RowSwipes.playlistEntry(item, canEditSongs: true).whileEditing(.on)
 
         #expect(editing.trailing == [.remove])
         #expect(editing.leading == [.queue])
@@ -67,7 +67,20 @@ struct PlaylistSwipeTests {
         let item = try entry(#"{"is_local": false, "item": \#(PlaylistJSON.track("tr1"))}"#)
         let swipes = RowSwipes.playlistEntry(item, canEditSongs: true)
 
-        #expect(swipes.whileEditing(false) == swipes)
+        #expect(swipes.whileEditing(.off) == swipes)
+    }
+
+    @Test func anOrdinarySwipeKeepsLikeEvenInTheTemporaryEditMode() throws {
+        // SwiftUI may switch a list to its temporary edit mode while a swipe lasts; that isn't
+        // the Edit button, so a long swipe from the right still likes the song.
+        let item = try entry(#"{"is_local": false, "item": \#(PlaylistJSON.track("tr1"))}"#)
+        let swipes = RowSwipes.playlistEntry(item, canEditSongs: true)
+
+        let swiping = swipes.whileEditing(.transient)
+
+        #expect(swiping == swipes)
+        #expect(swiping.trailing.contains(.like))
+        #expect(swiping.allowsFullTrailingSwipe)
     }
 
     @Test func anEpisodeQueuesAndRemovesButNeverByALongSwipe() throws {

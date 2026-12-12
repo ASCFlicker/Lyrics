@@ -158,7 +158,8 @@ struct QueueView: View {
                     if !next.held.isEmpty, !next.after.isEmpty {
                         // The held songs go to Spotify next; the rest of its queue follows, in
                         // its order. (Songs queued in the Spotify app are among them, though
-                        // they'd play first: the Web API lists them with the album's own.)
+                        // they'd play first: the Web API lists them with the album's own. Once
+                        // one held song has gone, those ahead of it show above, with it.)
                         sectionTitle("After That")
                             .padding(.top, 12)
                     }
@@ -174,10 +175,16 @@ struct QueueView: View {
                         .accessibilityLabel("Loading Spotify's queue")
                 }
                 if let error {
-                    Label(error, systemImage: "exclamationmark.triangle")
-                        .font(.footnote)
-                        .foregroundStyle(.white.opacity(0.6))
-                        .padding(.top, 12)
+                    // Pull to refresh does the same on iOS; the Mac has only this.
+                    VStack(alignment: .leading, spacing: 8) {
+                        Label(error, systemImage: "exclamationmark.triangle")
+                            .font(.footnote)
+                            .foregroundStyle(.white.opacity(0.6))
+                        Button("Try Again") { Task { await load(maxAge: 0) } }
+                            .font(.footnote.weight(.semibold))
+                            .buttonStyle(.glass)
+                    }
+                    .padding(.top, 12)
                 }
             }
             .padding(.horizontal, inset)
