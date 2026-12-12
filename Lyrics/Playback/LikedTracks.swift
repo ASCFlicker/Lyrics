@@ -100,7 +100,7 @@ final class LikedTracks {
     }
 
     /// Local files can't be saved to the library.
-    static func canSave(_ uri: String) -> Bool {
+    nonisolated static func canSave(_ uri: String) -> Bool {
         uri.hasPrefix("spotify:track:") || uri.hasPrefix("spotify:episode:")
     }
 }

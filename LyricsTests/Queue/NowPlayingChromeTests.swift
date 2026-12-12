@@ -6,7 +6,7 @@ import Testing
 /// with its handle everywhere else.
 @Suite("Now Playing's buttons: the side toolbar on iPhone Duo, the header elsewhere")
 struct NowPlayingChromeTests {
-    @Test func duoPlayerPutsCloseAtTheTopOfTheSideToolbar() {
+    @Test func duoPlayerClosesFromTheSideToolbar() {
         let chrome = NowPlayingChrome(hasDismissal: true, barsAreVertical: true)
         #expect(chrome.usesToolbar)
         #expect(chrome.closesFromToolbar)
@@ -42,10 +42,18 @@ struct NowPlayingChromeTests {
 
     @Test func sideToolbarStepsAsideWhileThePlayerIsPulled() {
         let duo = NowPlayingChrome(hasDismissal: true, barsAreVertical: true)
-        #expect(duo.showsToolbar(whilePulling: false))
-        #expect(!duo.showsToolbar(whilePulling: true))
+        #expect(duo.showsToolbar(isUp: true, whilePulling: false))
+        #expect(!duo.showsToolbar(isUp: true, whilePulling: true))
         // Elsewhere there's no side toolbar to show, pulled or not.
         let phone = NowPlayingChrome(hasDismissal: true, barsAreVertical: false)
-        #expect(!phone.showsToolbar(whilePulling: false))
+        #expect(!phone.showsToolbar(isUp: true, whilePulling: false))
+    }
+
+    @Test func sideToolbarGoesWithThePlayerWhenItsPutAway() {
+        // Close, the handle, a pull that's let go, or a link to a page: the system keeps the
+        // bar where it is, so it mustn't stay behind, or come back, as the player slides off.
+        let duo = NowPlayingChrome(hasDismissal: true, barsAreVertical: true)
+        #expect(!duo.showsToolbar(isUp: false, whilePulling: false))
+        #expect(!duo.showsToolbar(isUp: false, whilePulling: true))
     }
 }

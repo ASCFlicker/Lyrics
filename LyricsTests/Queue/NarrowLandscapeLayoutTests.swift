@@ -112,6 +112,22 @@ struct NarrowLandscapeLayoutTests {
         #expect(top == phoneLandscape.minY + margin + PhoneLandscapeMetrics.minimumButtonsHeight + PhoneLandscapeMetrics.gap)
     }
 
+    @Test func withoutAButtonsRowTheLyricsKeepNoRoomForIt() {
+        // On iPhone Duo the buttons go in the toolbar down the side of the screen, so there's
+        // no row in the corner: the lyrics start a gap below the margin, not 44 points lower.
+        let top = PhoneLandscapeMetrics.lyricsTop(in: duoClosedLandscape, buttonsHeight: nil)
+        #expect(top == duoClosedLandscape.minY + margin + PhoneLandscapeMetrics.gap)
+        #expect(PhoneLandscapeMetrics.buttonsBottom(in: duoClosedLandscape, buttonsHeight: nil) == duoClosedLandscape.minY + margin)
+        #expect(top < PhoneLandscapeMetrics.lyricsTop(in: duoClosedLandscape, buttonsHeight: 0))
+    }
+
+    @Test func withoutAButtonsRowTheLyricsStillClearTheHandle() {
+        // The handle's touch area, along the top in the middle, without a status bar above it.
+        let handle = NowPlayingHandlePlacement.touchHeight(safeAreaTop: 0)
+        #expect(PhoneLandscapeMetrics.lyricsTop(in: duoClosedLandscape, buttonsHeight: nil) >= handle - 1)
+        #expect(PadLandscapeMetrics.lyricsTop(in: bigPad, buttonsHeight: nil) >= handle)
+    }
+
     @Test func buttonsKeepTheTopRightCornerInsideTheMargins() {
         let buttons = PhoneLandscapeMetrics.buttons(in: duoClosedLandscape, size: CGSize(width: 182, height: 54))
         #expect(buttons.maxX == duoClosedLandscape.maxX - margin)
@@ -220,6 +236,13 @@ struct NarrowLandscapeLayoutTests {
         let buttonsBottom = bigPad.minY + margin + 54
         let top = PadLandscapeMetrics.lyricsTop(in: bigPad, buttonsHeight: 54)
         #expect(top - buttonsBottom == PadLandscapeMetrics.buttonsGap)
+    }
+
+    @Test func padLyricsWithoutAButtonsRowStartAGapBelowTheMargin() {
+        // iPhone Duo open in landscape, and as a book, with the buttons in the side toolbar.
+        let top = PadLandscapeMetrics.lyricsTop(in: bigPad, buttonsHeight: nil)
+        #expect(top == bigPad.minY + PadLandscapeMetrics.margin + PadLandscapeMetrics.buttonsGap)
+        #expect(top < PadLandscapeMetrics.lyricsTop(in: bigPad, buttonsHeight: 0))
     }
 
     @Test(arguments: [720.0, 680.0])

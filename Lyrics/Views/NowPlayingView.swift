@@ -76,8 +76,13 @@ struct NowPlayingView: View {
         .toolbar { sideToolbar }
         // Only bars the system puts down the side: elsewhere the header has the buttons. The
         // system holds that bar in place outside the player, so it can't slide down with a
-        // pull: it steps aside while the player is pulled, and comes back if it springs up.
-        .toolbar(chrome.showsToolbar(whilePulling: isPullingDown) ? .automatic : .hidden, for: .navigationBar)
+        // pull or with Close: it steps aside while the player is pulled, and comes back if it
+        // springs up, and goes as the player slides away.
+        .toolbar(
+            chrome.showsToolbar(isUp: navigation?.isNowPlayingShowing ?? true, whilePulling: isPullingDown)
+                ? .automatic : .hidden,
+            for: .navigationBar
+        )
         .animation(.easeOut(duration: 0.15), value: isPullingDown)
         .background {
             // The PiP button in the toolbar can't carry the view PiP floats the lyrics from.
@@ -219,6 +224,12 @@ struct NowPlayingView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .clipped()
         }
+        // Below the queue's header when it's open, so its close button stays in reach.
+        .overlay(alignment: .top) {
+            if navigation?.isNowPlayingShowing ?? true {
+                PlayServiceToast(topPadding: showsQueue ? 44 : 8)
+            }
+        }
         // Nothing to queue without a song, and the controls that close it go with it.
         .onChange(of: coordinator.track == nil) { _, gone in
             if gone { showsQueue = false }
@@ -254,7 +265,11 @@ struct NowPlayingView: View {
     /// itself moves under the drag.
     private var dismissDrag: some Gesture {
         DragGesture(minimumDistance: 12, coordinateSpace: .global)
-            .updating($isPullingDown) { _, pulling, _ in pulling = true }
+            // Only while it's pulled down: a drag sideways or up doesn't move the player, so
+            // the side toolbar stays.
+            .updating($isPullingDown) { value, pulling, _ in
+                pulling = NowPlayingDismissDrag.offset(translation: value.translation.height) > 0
+            }
             .onChanged { dismissal?.dragChanged($0.translation.height) }
             .onEnded { dismissal?.dragEnded($0.translation.height, $0.predictedEndTranslation.height) }
     }
@@ -600,10 +615,11 @@ struct NowPlayingChrome: Equatable {
     var showsHeaderButtons: Bool { !usesToolbar }
     /// Close leads the side toolbar.
     var closesFromToolbar: Bool { usesToolbar && hasDismissal }
-    /// The side toolbar steps aside while the player is pulled down, as the system keeps it
-    /// in place and it would otherwise stay behind on the screen.
-    func showsToolbar(whilePulling isPulling: Bool) -> Bool {
-        usesToolbar && !isPulling
+    /// The side toolbar shows while the player is up (`isUp`), and steps aside while it's
+    /// pulled down or put away: the system keeps the bar in place, so it would otherwise stay
+    /// behind on the screen as the player slides off.
+    func showsToolbar(isUp: Bool, whilePulling isPulling: Bool) -> Bool {
+        usesToolbar && isUp && !isPulling
     }
     /// The handle stays with Close: people expect to swipe a player like this down, as they
     /// do a sheet, as well as tap a button.
@@ -744,13 +760,16 @@ enum PhoneLandscapeMetrics {
     }
 
     /// The bottom of the buttons' row, even before the first layout pass has sized them.
-    static func buttonsBottom(in bounds: CGRect, buttonsHeight: CGFloat) -> CGFloat {
-        bounds.minY + margin + max(buttonsHeight, minimumButtonsHeight)
+    /// `buttonsHeight` is nil when there's no row, as when the buttons are in the toolbar
+    /// down the side of iPhone Duo's screen: then nothing is kept for it.
+    static func buttonsBottom(in bounds: CGRect, buttonsHeight: CGFloat?) -> CGFloat {
+        guard let buttonsHeight else { return bounds.minY + margin }
+        return bounds.minY + margin + max(buttonsHeight, minimumButtonsHeight)
     }
 
     /// Where the lyrics beside the player column start: a gap below the buttons, so their
-    /// first lines don't crowd up against them.
-    static func lyricsTop(in bounds: CGRect, buttonsHeight: CGFloat) -> CGFloat {
+    /// first lines don't crowd up against them (a gap below the margin without buttons).
+    static func lyricsTop(in bounds: CGRect, buttonsHeight: CGFloat?) -> CGFloat {
         buttonsBottom(in: bounds, buttonsHeight: buttonsHeight) + gap
     }
 
@@ -828,9 +847,11 @@ enum PadLandscapeMetrics {
     }
 
     /// Where the lyrics start: a gap below the buttons, so their first lines don't crowd up
-    /// against them.
-    static func lyricsTop(in bounds: CGRect, buttonsHeight: CGFloat) -> CGFloat {
-        bounds.minY + margin + max(buttonsHeight, PhoneLandscapeMetrics.minimumButtonsHeight) + buttonsGap
+    /// against them. `buttonsHeight` is nil when there's no row (the buttons are in the side
+    /// toolbar): then they start that gap below the margin.
+    static func lyricsTop(in bounds: CGRect, buttonsHeight: CGFloat?) -> CGFloat {
+        guard let buttonsHeight else { return bounds.minY + margin + buttonsGap }
+        return bounds.minY + margin + max(buttonsHeight, PhoneLandscapeMetrics.minimumButtonsHeight) + buttonsGap
     }
 
     /// The enlarged art's side: the height below `top`, up to a share of the width, and
@@ -984,6 +1005,7 @@ private struct NowPlayingLayout: Layout {
         // The buttons keep the top right corner, at the same margin from the edge as the
         // player column, in both modes.
         let buttonsSize = size(of: pieces[.buttons])
+        let buttonsHeight = rowHeight(of: pieces[.buttons])
         let buttons = Metrics.buttons(in: bounds, size: buttonsSize)
         let controlsWidth = minimumWidth(of: pieces[.controls])
 
@@ -994,7 +1016,7 @@ private struct NowPlayingLayout: Layout {
             // screen it gives up some size, so the controls fit beside it. The lyrics get only
             // a line or two between the buttons and the title here, so they start right under
             // the buttons, where their top edge fades.
-            let top = Metrics.buttonsBottom(in: bounds, buttonsHeight: buttonsSize.height)
+            let top = Metrics.buttonsBottom(in: bounds, buttonsHeight: buttonsHeight)
             let artwork = Metrics.enlargedArtwork(in: bounds, controlsWidth: controlsWidth)
             let columnX = artwork.maxX + Metrics.enlargedGap
             let column = max(0, bounds.maxX - margin - columnX)
@@ -1014,7 +1036,7 @@ private struct NowPlayingLayout: Layout {
         // Art, title, and controls as one block in a left column, centered between even top
         // and bottom margins; lyrics fill the right, a gap below the buttons. The column is at
         // least as wide as the controls, so they end before the lyrics start.
-        let top = Metrics.lyricsTop(in: bounds, buttonsHeight: buttonsSize.height)
+        let top = Metrics.lyricsTop(in: bounds, buttonsHeight: buttonsHeight)
         let columnWidth = Metrics.columnWidth(boundsWidth: bounds.width, controlsWidth: controlsWidth)
         let player = Metrics.playerColumn(
             in: bounds,
@@ -1150,7 +1172,7 @@ private struct NowPlayingLayout: Layout {
             height: buttonsSize.height
         )
         // Below the buttons, even before the first layout pass has sized them.
-        let top = Metrics.lyricsTop(in: bounds, buttonsHeight: buttonsSize.height)
+        let top = Metrics.lyricsTop(in: bounds, buttonsHeight: rowHeight(of: pieces[.buttons]))
         let controlsWidth = minimumWidth(of: pieces[.controls])
 
         if artworkEnlarged {
@@ -1259,7 +1281,7 @@ private struct NowPlayingLayout: Layout {
             width: buttonsSize.width,
             height: buttonsSize.height
         )
-        let top = PadLandscapeMetrics.lyricsTop(in: bounds, buttonsHeight: buttonsSize.height)
+        let top = PadLandscapeMetrics.lyricsTop(in: bounds, buttonsHeight: rowHeight(of: pieces[.buttons]))
 
         if artworkEnlarged {
             // The art fills the left page; the lyrics, title, and controls share the right,
@@ -1300,6 +1322,12 @@ private struct NowPlayingLayout: Layout {
         subview?.sizeThatFits(.unspecified) ?? .zero
     }
 
+    /// The height of the buttons' row; nil when it isn't there (the buttons are in the side
+    /// toolbar), so the landscape layouts keep no room for it.
+    private func rowHeight(of subview: LayoutSubview?) -> CGFloat? {
+        subview.map { size(of: $0).height }
+    }
+
     /// The narrowest `subview` can be; zero for a piece that isn't there. The controls'
     /// capsule keeps its buttons' size however little room it's offered, so a column
     /// narrower than this would have it spill out the side, over whatever is next to it.
@@ -1310,5 +1338,31 @@ private struct NowPlayingLayout: Layout {
     /// Height of `subview` at `width`; zero for a piece that isn't there.
     private func height(of subview: LayoutSubview?, width: CGFloat) -> CGFloat {
         subview?.sizeThatFits(ProposedViewSize(width: width, height: nil)).height ?? 0
+    }
+}
+
+/// `PlayService`'s message ("Added to queue", or what went wrong) over Now Playing's lyrics or
+/// queue. The browse sections show theirs along their top, but the iPhone's player covers
+/// those, and iPad and Mac don't show them beside Now Playing, so the messages that come while
+/// Now Playing is up show here: from the queue's rows, and from Up Next handing a song to
+/// Spotify near the end of the one playing, when Spotify won't take it.
+struct PlayServiceToast: View {
+    @ObservedObject var playService: PlayService = .shared
+    var topPadding: CGFloat = 8
+
+    private var message: String? {
+        playService.errorMessage ?? playService.confirmation
+    }
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            if let message {
+                Toast(text: message, isError: playService.errorMessage != nil)
+                    .padding(.top, topPadding)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .animation(.easeInOut(duration: 0.25), value: message)
     }
 }

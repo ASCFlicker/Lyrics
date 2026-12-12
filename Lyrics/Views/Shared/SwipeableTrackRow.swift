@@ -34,6 +34,14 @@ struct RowSwipes: Equatable {
         return RowSwipes(leading: spotifyHasIt ? [.queue] : [], trailing: trailing)
     }
 
+    /// What's left while the list is in Edit mode. There, tapping a row's red (−) button opens
+    /// its right edge, with the edge button where Delete sits in other lists, so Like steps
+    /// aside: that button mustn't add the song to Liked Songs instead of removing it.
+    func whileEditing(_ isEditing: Bool) -> RowSwipes {
+        guard isEditing else { return self }
+        return RowSwipes(leading: leading, trailing: trailing.filter { $0 != .like })
+    }
+
     /// A podcast episode: queue it, or remove it where the list allows. Episodes aren't songs,
     /// so they don't go in Liked Songs.
     @MainActor static func episode(canRemove: Bool = false) -> RowSwipes {
@@ -77,9 +85,24 @@ struct SwipeableTrackRow<MoreTrailing: View>: View {
     /// Bumped when a swipe action works or fails, for the haptic.
     @State private var successes = 0
     @State private var failures = 0
+    #if os(iOS)
+    @Environment(\.editMode) private var editMode
+    #endif
+
+    /// The list is in Edit mode (a playlist's Edit button), where the right edge keeps only
+    /// Remove (`RowSwipes.whileEditing`).
+    private var isEditing: Bool {
+        #if os(iOS)
+        editMode?.wrappedValue.isEditing == true
+        #else
+        false
+        #endif
+    }
 
     var body: some View {
         let swipes = RowSwipes.song(track, offersLike: offersLike)
+        // The menu keeps Like while editing; only the edge the (−) button opens loses it.
+        let edges = swipes.whileEditing(isEditing)
         TrackRow(
             track: track,
             number: number,
@@ -93,15 +116,15 @@ struct SwipeableTrackRow<MoreTrailing: View>: View {
             queueEditing: queueEditing
         )
         .swipeActions(edge: .leading) {
-            if swipes.leading.contains(.queue) {
+            if edges.leading.contains(.queue) {
                 Button(action: queue) {
                     Label("Queue", systemImage: "text.line.last.and.arrowtriangle.forward")
                 }
                 .tint(.indigo)
             }
         }
-        .swipeActions(edge: .trailing, allowsFullSwipe: swipes.allowsFullTrailingSwipe) {
-            if swipes.trailing.contains(.like) {
+        .swipeActions(edge: .trailing, allowsFullSwipe: edges.allowsFullTrailingSwipe) {
+            if edges.trailing.contains(.like) {
                 let isLiked = library.savedState(for: track.playURI) == true
                 Button(action: like) {
                     Label(isLiked ? "Liked" : "Like", systemImage: isLiked ? "heart.fill" : "heart")

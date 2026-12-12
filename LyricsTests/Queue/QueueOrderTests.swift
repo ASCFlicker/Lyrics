@@ -69,4 +69,24 @@ struct QueueOrderTests {
 
         #expect(QueueOrder.next(spotify: spotify, upNext: upNext)?.id == "s1")
     }
+
+    // MARK: Like checks
+
+    @Test func everyRowIsCheckedForLikeOnceInRowOrder() {
+        // s2 is in Spotify's queue twice; the held songs come first.
+        let spotify = [Self.track("s1"), Self.track("s2"), Self.track("s2")]
+
+        let next = QueueOrder.arrange(spotify: spotify, held: held, sent: nil)
+
+        #expect(next.likeCheckURIs == ["spotify:track:h1", "spotify:track:h2", "spotify:track:s1", "spotify:track:s2"])
+    }
+
+    @Test func localFilesArentCheckedForLike() {
+        var local = Self.track("local")
+        local.uri = "spotify:local:Me:Memos:Demo:1"
+
+        let next = QueueOrder.arrange(spotify: [local, Self.track("s1")], held: [], sent: nil)
+
+        #expect(next.likeCheckURIs == ["spotify:track:s1"])
+    }
 }

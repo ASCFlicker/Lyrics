@@ -112,8 +112,11 @@ extension SpotifyPlayerService: UpNextPlayer {}
 ///
 /// It's also handed over at once when the app stops keeping up with Spotify (the iPhone app
 /// leaving the screen; iOS then suspends it), so at least that one still plays, and before the
-/// app's own Next button skips, so the skip lands on it. Songs queued in Spotify itself, and the
-/// album or playlist's own next songs, stay where Spotify has them.
+/// app's own Next button skips, so the skip lands on it. Podcast episodes, which the list can't
+/// hold, go to Spotify straight away, but only once every held song has gone ahead of them
+/// (`handOffAll`). The album or playlist's own next songs stay where Spotify has them, and so
+/// do songs queued in the Spotify app; those play before a held song, as Spotify adds each
+/// song it's given to the end of what's queued there.
 @MainActor
 @Observable
 final class UpNext {
@@ -624,7 +627,9 @@ final class UpNext {
 
 /// What a queue shows after the song playing: Spotify's queue with the app's held songs where
 /// they'll play. A song handed to Spotify plays after anything queued in Spotify before it, and
-/// the held ones follow it; with none handed over, they come first.
+/// the held ones follow it; with none handed over, they come first. (Songs queued in the Spotify
+/// app would play before them, but the Web API lists them with the album or playlist's own
+/// songs, so they show after them too.)
 enum QueueOrder {
     enum Row: Hashable, Identifiable {
         /// In Spotify's queue, at `position`, which tells copies of one song apart.
@@ -659,6 +664,13 @@ enum QueueOrder {
 
         var rows: [Row] { before + held.map(Row.held) + after }
         var isEmpty: Bool { before.isEmpty && held.isEmpty && after.isEmpty }
+
+        /// The songs whose Like or Liked the rows show, in row order, once each: songs Spotify
+        /// has (not local files).
+        var likeCheckURIs: [String] {
+            var seen = Set<String>()
+            return rows.map(\.track.playURI).filter { LikedTracks.canSave($0) && seen.insert($0).inserted }
+        }
     }
 
     static func arrange(spotify: [Track], held: [QueuedSong], sent: QueuedSong?) -> Arrangement {

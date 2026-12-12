@@ -50,6 +50,26 @@ struct PlaylistSwipeTests {
         #expect(RowSwipes.song(song("local", uri: "spotify:local:Me:Memos:Demo:1")) == RowSwipes())
     }
 
+    @Test func inEditModeTheRightEdgeKeepsOnlyRemove() throws {
+        // Tapping a row's red (−) button in Edit mode opens its right edge, whose edge button
+        // is where Delete sits in other lists: it mustn't like the song instead.
+        let item = try entry(#"{"is_local": false, "item": \#(PlaylistJSON.track("tr1"))}"#)
+
+        let editing = RowSwipes.playlistEntry(item, canEditSongs: true).whileEditing(true)
+
+        #expect(editing.trailing == [.remove])
+        #expect(editing.leading == [.queue])
+        // And a long swipe from the right doesn't remove either.
+        #expect(!editing.allowsFullTrailingSwipe)
+    }
+
+    @Test func outsideEditModeTheSwipesStayAsTheyAre() throws {
+        let item = try entry(#"{"is_local": false, "item": \#(PlaylistJSON.track("tr1"))}"#)
+        let swipes = RowSwipes.playlistEntry(item, canEditSongs: true)
+
+        #expect(swipes.whileEditing(false) == swipes)
+    }
+
     @Test func anEpisodeQueuesAndRemovesButNeverByALongSwipe() throws {
         let item = try entry(#"{"is_local": false, "item": {"type": "episode", "id": "ep1", "uri": "spotify:episode:ep1", "name": "Episode", "duration_ms": 1000, "images": []}}"#)
 
