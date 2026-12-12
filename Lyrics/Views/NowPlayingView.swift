@@ -40,6 +40,9 @@ struct NowPlayingView: View {
     /// The system puts bars down the side of the screen here, as on iPhone Duo's closed
     /// screen, so the buttons, and Close, go in the toolbar there instead of the header.
     @State private var barsAreVertical = false
+    /// The device picker is up. Held here, not by the device button, which moves between the
+    /// header and the side toolbar as iPhone Duo turns, so the picker stays up as it does.
+    @State private var showsDevices = false
 
     var body: some View {
         GeometryReader { geo in
@@ -72,6 +75,10 @@ struct NowPlayingView: View {
         }
         .modifier(HalfOpenHingeReader(isHalfOpen: $isHalfOpen))
         .modifier(VerticalBarsReader(isVertical: $barsAreVertical))
+        .sheet(isPresented: $showsDevices) {
+            DevicePicker(store: .shared, onClose: { showsDevices = false })
+                .presentationDetents([.medium, .large])
+        }
         #if os(iOS)
         .toolbar { sideToolbar }
         // Only bars the system puts down the side: elsewhere the header has the buttons. The
@@ -529,7 +536,7 @@ struct NowPlayingView: View {
                 )
                 LyricsPiPButton(style: .toolbar)
                 if auth.canControlPlayback {
-                    DeviceButton(style: .toolbar)
+                    DeviceButton(style: .toolbar, picker: $showsDevices)
                 }
             }
         }
@@ -555,7 +562,7 @@ struct NowPlayingView: View {
                 #endif
                 // Account moved to its own section; the device button took its place.
                 if auth.canControlPlayback {
-                    DeviceButton(style: .glass)
+                    DeviceButton(style: .glass, picker: $showsDevices)
                 }
             }
         }
