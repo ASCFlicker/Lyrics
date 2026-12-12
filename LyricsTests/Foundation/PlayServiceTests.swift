@@ -114,6 +114,39 @@ struct PlayServiceTests {
         #expect(upNext.songs.isEmpty)
     }
 
+    @Test func anEpisodeQueuedAfterHeldSongsGoesAfterThem() async {
+        // Spotify adds to the end of its queue: the episode mustn't get there before songs
+        // queued ahead of it.
+        spotify.stub("POST", "me/player/queue", .noContent)
+        let upNext = UpNext(api: spotify.api, defaults: nil, isDemo: false, report: { _ in })
+        upNext.update(UpNextPlayerState(track: Self.song("now"), isPlaying: true, progressMs: 0))
+        let service = PlayService(api: spotify.api, onPlaybackChanged: {}, upNext: upNext)
+        await service.addToQueue(Self.song("a"))
+        await service.addToQueue(Self.song("b"))
+
+        let queued = await service.addToQueue(uri: "spotify:episode:e")
+
+        #expect(queued)
+        #expect(spotify.requests("POST", "me/player/queue").map { $0.query["uri"] } == ["spotify:track:a", "spotify:track:b", "spotify:episode:e"])
+        #expect(upNext.songs.isEmpty)
+        #expect(upNext.handedOff?.song.trackID == "b")
+    }
+
+    @Test func aSongTheListWontTakeDoesntSendTheHeldOnes() async {
+        // A local file goes to Spotify, which refuses it, without the held songs going first.
+        spotify.stub("POST", "me/player/queue", .error(400, message: "Invalid URI"))
+        let upNext = UpNext(api: spotify.api, defaults: nil, isDemo: false, report: { _ in })
+        upNext.update(UpNextPlayerState(track: Self.song("now"), isPlaying: true, progressMs: 0))
+        let service = PlayService(api: spotify.api, onPlaybackChanged: {}, upNext: upNext)
+        await service.addToQueue(Self.song("a"))
+        let local = Track(id: "", name: "Demo", durationMs: 1000, artists: [], album: Album(name: "", images: []), uri: "spotify:local:Me:Demos:Demo:1")
+
+        await service.addToQueue(local)
+
+        #expect(spotify.requests("POST", "me/player/queue").map { $0.query["uri"] } == ["spotify:local:Me:Demos:Demo:1"])
+        #expect(upNext.songs.map(\.trackID) == ["a"])
+    }
+
     @Test func withoutUpNextASongGoesStraightToSpotify() async {
         spotify.stub("POST", "me/player/queue", .noContent)
         let service = makeService()

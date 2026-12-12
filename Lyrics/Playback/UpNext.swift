@@ -117,7 +117,21 @@ extension SpotifyPlayerService: UpNextPlayer {}
 @MainActor
 @Observable
 final class UpNext {
-    static let shared = UpNext()
+    static let shared = UpNext(defaults: storage(isDemo: isDemoLaunch))
+
+    /// Where the list is saved: nowhere for `-DemoSong` launches, whose made-up songs mustn't
+    /// reach a real run's list (and be sent to Spotify), nor use up a real run's songs.
+    nonisolated static func storage(isDemo: Bool) -> UserDefaults? {
+        isDemo ? nil : .standard
+    }
+
+    private static var isDemoLaunch: Bool {
+        #if DEBUG
+        DemoSong.isActive
+        #else
+        false
+        #endif
+    }
 
     /// How long before the playing song ends that the top song goes to Spotify: early enough
     /// for a poll's delay and Spotify's crossfade (up to 12 s), late enough to leave the song
@@ -209,10 +223,14 @@ final class UpNext {
     }
 
     /// Whether the player should keep polling for the list: songs are held and a song is
-    /// loaded, whose end they wait for.
+    /// loaded, whose end they wait for. Not once Spotify has said queueing needs Premium, as
+    /// none of them can go.
     var needsPlayer: Bool {
-        !songs.isEmpty && player.track != nil
+        !songs.isEmpty && player.track != nil && !premiumRequired
     }
+
+    /// Whether hand-offs wait to learn whose account signed in.
+    var isAwaitingAccount: Bool { awaitingAccount }
 
     // MARK: Editing the list
 
@@ -300,15 +318,22 @@ final class UpNext {
     }
 
     /// The signed-in account, or `nil` when Spotify won't say. The list is kept for the account
-    /// it was made with, and cleared for another.
+    /// it was made with, and cleared for another. While Spotify won't say, a list made with a
+    /// known account keeps waiting (it may be someone else signing in), and the caller asks
+    /// again; a list whose account was never known goes ahead.
     func signedIn(as id: String?) {
-        awaitingAccount = false
-        if let id {
-            if let accountID, accountID != id {
-                reset()
+        guard let id else {
+            if accountID == nil {
+                awaitingAccount = false
+                evaluate()
             }
-            setAccount(id)
+            return
         }
+        awaitingAccount = false
+        if let accountID, accountID != id {
+            reset()
+        }
+        setAccount(id)
         evaluate()
     }
 
@@ -341,7 +366,9 @@ final class UpNext {
                 self.handedOff = nil
             } else if track.id != previous.track?.id {
                 // Another song started first: one queued in Spotify itself, or it was skipped
-                // there. Still in Spotify's queue, it stays the one to wait for.
+                // there. Still in Spotify's queue, it stays the one to wait for. A skip that was
+                // to land on it landed here instead, so the next skip lands on it.
+                self.handedOff?.isSkippedTo = false
                 needsQueueCheck = true
             } else if Self.startedOver(from: previous, to: state) {
                 // The same song from the top: the one handed over, if it was this song again,
@@ -377,11 +404,57 @@ final class UpNext {
     /// played while the app wasn't looking, or taken out in Spotify, so waiting for it would
     /// hold the rest back.
     func spotifyQueueLoaded(_ tracks: [Track], at date: Date) {
+        // The demo's made-up queue never lists its songs; its song starting over stands in.
+        guard !isDemo else { return }
         // While it's on its way, Spotify may not have it yet.
         guard handOffTask == nil, let handedOff, date.timeIntervalSince(handedOff.at) >= Self.settleTime else { return }
         guard !tracks.contains(where: { $0.playURI == handedOff.song.uri }) else { return }
         self.handedOff = nil
         evaluate()
+    }
+
+    /// Spotify's recently played songs, newest first. A handed-off song still listed in Spotify's
+    /// queue (as a later song of the album or playlist playing, say) may still have played while
+    /// the app wasn't looking: if it's there since the hand-off, the next may go. Only once
+    /// another song plays, as the one it was handed over during, or the song itself, say nothing.
+    func recentlyPlayedLoaded(_ history: [PlayHistoryItem]) {
+        guard !isDemo, handOffTask == nil, let handedOff, let track = player.track else { return }
+        guard track.id != handedOff.during, track.playURI != handedOff.song.uri else { return }
+        guard Self.played(handedOff.song.uri, since: handedOff.at, in: history) else { return }
+        self.handedOff = nil
+        evaluate()
+    }
+
+    /// Whether `history` has `uri` played at or after `date`.
+    nonisolated static func played(_ uri: String, since date: Date, in history: [PlayHistoryItem]) -> Bool {
+        history.contains { item in
+            guard item.track.playURI == uri, let playedAt = item.playedAt else { return false }
+            return playedAt >= date
+        }
+    }
+
+    /// Asks Spotify what played lately, for a handed-off song that may have played unseen.
+    func checkRecentlyPlayed() async {
+        guard !isDemo, handOffTask == nil, handedOff != nil else { return }
+        guard let history = try? await api.recentlyPlayed(limit: 20) else { return }
+        recentlyPlayedLoaded(history)
+    }
+
+    /// Hands every held song to Spotify now, in order, before something the list can't hold (a
+    /// podcast episode) goes to the end of Spotify's queue, so that doesn't play ahead of songs
+    /// queued before it. Returns whether all of them went; one that's put back to try again
+    /// later (offline, say) stops the rest.
+    @discardableResult
+    func handOffAll() async -> Bool {
+        while true {
+            // One request at a time, so Spotify gets the songs in order.
+            while let handOffTask { _ = await handOffTask.value }
+            guard let top = songs.first else { return true }
+            guard player.track != nil, !awaitingAccount, !premiumRequired else { return false }
+            retryAt = nil
+            let went = await handOff(isSkippedTo: false).value
+            if !went, songs.first?.id == top.id { return false }
+        }
     }
 
     /// Before the app's Next button skips: makes sure the skip lands on the top song, handing
@@ -417,7 +490,7 @@ final class UpNext {
 
     @discardableResult
     private func evaluate() -> Task<Bool, Never>? {
-        guard handedOff == nil, handOffTask == nil, !awaitingAccount, !songs.isEmpty else { return nil }
+        guard handedOff == nil, handOffTask == nil, !awaitingAccount, !premiumRequired, !songs.isEmpty else { return nil }
         guard Self.isTimeToHandOff(player, now: now(), retryAt: retryAt) else { return nil }
         return handOff(isSkippedTo: false)
     }
@@ -483,7 +556,7 @@ final class UpNext {
                 report("Couldn't give Spotify your next song. \(failure.localizedDescription)")
             }
         case .none:
-            // Spotify won't take this one (a local file, say); the rest can still go.
+            // Spotify won't take this one (it doesn't know the song, say); the rest can still go.
             report("Spotify couldn't queue \u{201C}\(song.name)\u{201D}. \(failure.localizedDescription)")
             evaluate()
         }
@@ -491,7 +564,9 @@ final class UpNext {
     }
 
     /// How long to wait before handing the song over again after `error`, or `nil` when
-    /// Spotify refused this song itself and trying again won't help.
+    /// Spotify refused this song itself and trying again won't help: a 400, a URI it can't
+    /// queue. Other refusals (a 403 "Restriction violated", a 404 for the device) are about the
+    /// player, not the song, and would refuse every song after it the same way.
     nonisolated static func retryDelay(after error: Error) -> TimeInterval? {
         guard let error = error as? SpotifyAPIError else {
             // Offline, or the request was interrupted.
@@ -500,7 +575,7 @@ final class UpNext {
         switch error {
         case .rateLimited(let seconds):
             return TimeInterval(max(1, seconds))
-        case .server(let code, _) where (400..<500).contains(code):
+        case .server(400, _):
             return nil
         case .premiumRequired:
             return 60
@@ -532,9 +607,13 @@ final class UpNext {
         queue.onLoad = { [weak self] tracks, date in
             self?.spotifyQueueLoaded(tracks, at: date)
         }
-        onNeedsQueueCheck = { [weak player, weak queue] in
+        onNeedsQueueCheck = { [weak self, weak player, weak queue] in
             guard let player, let queue else { return }
-            Task { _ = try? await queue.upcoming(after: player.track?.id, maxAge: 0) }
+            Task {
+                _ = try? await queue.upcoming(after: player.track?.id, maxAge: 0)
+                // Still waiting: the song may be listed again later in the album or playlist.
+                await self?.checkRecentlyPlayed()
+            }
         }
         onNeedsPlayerChanged = { [weak player] needed in
             player?.keepsPollingForUpNext = needed

@@ -173,9 +173,34 @@ final class PlaybackCoordinator: ObservableObject {
     }
 
     /// Up Next keeps its songs for the account they were queued with; this tells it whose
-    /// account is signed in.
+    /// account is signed in. While Spotify won't say, a list made with a known account waits,
+    /// so this asks again, less and less often, until it knows.
     private static func checkUpNextAccount() {
-        Task { UpNext.shared.signedIn(as: await PlaylistService.shared.currentUserID()) }
+        upNextAccountTask?.cancel()
+        upNextAccountTask = Task {
+            var attempt = 0
+            while !Task.isCancelled {
+                let delay = upNextAccountRetryDelay(attempt: attempt)
+                if delay > 0 {
+                    try? await Task.sleep(for: .seconds(delay))
+                }
+                guard !Task.isCancelled else { return }
+                let id = await PlaylistService.shared.currentUserID()
+                guard !Task.isCancelled else { return }
+                UpNext.shared.signedIn(as: id)
+                if !UpNext.shared.isAwaitingAccount { return }
+                attempt += 1
+            }
+        }
+    }
+
+    private static var upNextAccountTask: Task<Void, Never>?
+
+    /// How long to wait before try `attempt` (from 0) at learning whose account signed in: at
+    /// once, then longer and longer, then every 5 minutes.
+    nonisolated static func upNextAccountRetryDelay(attempt: Int) -> TimeInterval {
+        let delays: [TimeInterval] = [0, 5, 15, 60]
+        return attempt < delays.count ? delays[max(0, attempt)] : 300
     }
 
     // MARK: Playback control

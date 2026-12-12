@@ -22,6 +22,26 @@ struct PlaylistServiceTests {
         #expect(spotify.requests("GET", "me").count == 2)
     }
 
+    @Test func aUserFetchFromTheSignInBeforeDoesntAnswerForTheNext() async throws {
+        spotify.stub("GET", "me", json: PlaylistJSON.me)
+        final class Box { var generation = 0 }
+        let box = Box()
+        let service = spotify.playlistService { box.generation }
+        await spotify.tokens.hold()
+
+        let before = Task { await service.currentUserID() }
+        while await spotify.tokens.waiting < 1 { await Task.yield() }
+        // Signed in again while it was on its way: this sign-in asks for itself.
+        box.generation += 1
+        let after = Task { await service.currentUserID() }
+        while await spotify.tokens.waiting < 2 { await Task.yield() }
+        await spotify.tokens.releaseAll()
+
+        #expect(await before.value == "me")
+        #expect(await after.value == "me")
+        #expect(spotify.requests("GET", "me").count == 2)
+    }
+
     @Test func aFailedUserFetchIsTriedAgainNextTime() async throws {
         spotify.stub("GET", "me", .error(500), .json(PlaylistJSON.me))
         let service = spotify.playlistService()
