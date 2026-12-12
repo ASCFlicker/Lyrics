@@ -25,9 +25,10 @@ struct PhonePortraitWidthTests {
         #expect(player.width == 354)
     }
 
-    @Test func duoButtonsGoUpToTheStatusBarColumn() {
+    @Test func duoHeaderGoesUpToTheStatusBarColumn() {
         let header = PhonePortraitMetrics.headerEdges(in: duoBounds, safeArea: duoSafeArea)
-        // The safe area's edge, so they don't reach into the column with the clock and camera.
+        // The safe area's edge, so the title doesn't reach into the column with the clock and
+        // camera. (The buttons are in the side toolbar there, so the title takes the row.)
         #expect(header.maxX == duoBounds.maxX)
         // The art's side has no inset, so it keeps its margin from the screen's edge.
         #expect(header.minX == PhonePortraitMetrics.headerMargin)

@@ -112,6 +112,41 @@ struct NarrowLandscapeLayoutTests {
         #expect(top == phoneLandscape.minY + margin + PhoneLandscapeMetrics.minimumButtonsHeight + PhoneLandscapeMetrics.gap)
     }
 
+    @Test func withoutAButtonsRowTheLyricsKeepNoRoomForIt() {
+        // On iPhone Duo the buttons go in the toolbar down the side of the screen, so there's
+        // no row in the corner: the lyrics start a gap below the margin, not 44 points lower.
+        let top = PhoneLandscapeMetrics.lyricsTop(in: duoClosedLandscape, buttonsHeight: nil)
+        #expect(top == duoClosedLandscape.minY + margin + PhoneLandscapeMetrics.gap)
+        #expect(PhoneLandscapeMetrics.buttonsBottom(in: duoClosedLandscape, buttonsHeight: nil) == duoClosedLandscape.minY + margin)
+        #expect(top < PhoneLandscapeMetrics.lyricsTop(in: duoClosedLandscape, buttonsHeight: 0))
+    }
+
+    @Test func withoutAButtonsRowTheLyricsStillClearTheHandle() {
+        // The handle's touch area, along the top in the middle, without a status bar above it.
+        // A tap there puts the player away, and a drag pulls it down, so the lyrics, which
+        // take taps and drags of their own, start below it.
+        let handle = NowPlayingHandlePlacement.touchHeight(safeAreaTop: 0)
+        let reach = NowPlayingHandlePlacement.touchBottom(handleBottom: NowPlayingHandlePlacement.bottom(safeAreaTop: 0))
+        #expect(reach == handle)
+        #expect(PhoneLandscapeMetrics.lyricsTop(in: duoClosedLandscape, buttonsHeight: nil, handleReach: reach) >= duoClosedLandscape.minY + handle)
+        #expect(PadLandscapeMetrics.lyricsTop(in: bigPad, buttonsHeight: nil) >= bigPad.minY + handle)
+    }
+
+    @Test func lyricsBesideTheEnlargedArtClearTheHandleWithoutAButtonsRow() {
+        // Beside the enlarged art the lyrics start right under the buttons; with no buttons
+        // row they'd start at the margin, inside the handle's touch area.
+        let reach = NowPlayingHandlePlacement.touchBottom(handleBottom: NowPlayingHandlePlacement.bottom(safeAreaTop: 0))
+        let top = PhoneLandscapeMetrics.buttonsBottom(in: duoClosedLandscape, buttonsHeight: nil, handleReach: reach)
+
+        #expect(top == duoClosedLandscape.minY + reach)
+        #expect(top > duoClosedLandscape.minY + margin)
+        // A buttons row already keeps them lower than that.
+        #expect(PhoneLandscapeMetrics.buttonsBottom(in: duoClosedLandscape, buttonsHeight: 44, handleReach: reach) == duoClosedLandscape.minY + margin + 44)
+        // Without a handle (no way to put the player away) nothing changes.
+        #expect(NowPlayingHandlePlacement.touchBottom(handleBottom: 0) == 0)
+        #expect(PhoneLandscapeMetrics.buttonsBottom(in: duoClosedLandscape, buttonsHeight: nil, handleReach: 0) == duoClosedLandscape.minY + margin)
+    }
+
     @Test func buttonsKeepTheTopRightCornerInsideTheMargins() {
         let buttons = PhoneLandscapeMetrics.buttons(in: duoClosedLandscape, size: CGSize(width: 182, height: 54))
         #expect(buttons.maxX == duoClosedLandscape.maxX - margin)
@@ -220,6 +255,13 @@ struct NarrowLandscapeLayoutTests {
         let buttonsBottom = bigPad.minY + margin + 54
         let top = PadLandscapeMetrics.lyricsTop(in: bigPad, buttonsHeight: 54)
         #expect(top - buttonsBottom == PadLandscapeMetrics.buttonsGap)
+    }
+
+    @Test func padLyricsWithoutAButtonsRowStartAGapBelowTheMargin() {
+        // iPhone Duo open in landscape, and as a book, with the buttons in the side toolbar.
+        let top = PadLandscapeMetrics.lyricsTop(in: bigPad, buttonsHeight: nil)
+        #expect(top == bigPad.minY + PadLandscapeMetrics.margin + PadLandscapeMetrics.buttonsGap)
+        #expect(top < PadLandscapeMetrics.lyricsTop(in: bigPad, buttonsHeight: 0))
     }
 
     @Test(arguments: [720.0, 680.0])

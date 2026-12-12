@@ -245,6 +245,10 @@ struct DeviceButton: View {
     }
 
     var style: Style = .plain
+    /// Whether the picker shows, when the view around the button presents it rather than the
+    /// button. Now Playing does: its button moves between the header and the side toolbar as
+    /// iPhone Duo turns, and a picker the button presented would close with the old button.
+    var picker: Binding<Bool>? = nil
 
     @ObservedObject private var store = DeviceStore.shared
     @ObservedObject private var player = SpotifyPlayerService.shared
@@ -264,7 +268,7 @@ struct DeviceButton: View {
             .accessibilityHint("Chooses where Spotify plays")
             .help(remote.map { "Playing on \($0.name)" } ?? "Devices")
             .animation(.easeInOut(duration: 0.2), value: remote?.id)
-            .sheet(isPresented: $isPickerShown) {
+            .sheet(isPresented: picker == nil ? $isPickerShown : .constant(false)) {
                 DevicePicker(store: store, onClose: { isPickerShown = false })
                     .presentationDetents([.medium, .large])
             }
@@ -289,7 +293,7 @@ struct DeviceButton: View {
     private func button(remote: ConnectDevice?, name: String?) -> some View {
         if style == .toolbar {
             Button {
-                isPickerShown = true
+                showPicker()
             } label: {
                 Label("Devices", systemImage: remote?.kind.symbolName ?? "hifispeaker.2")
             }
@@ -299,9 +303,17 @@ struct DeviceButton: View {
         }
     }
 
+    private func showPicker() {
+        if let picker {
+            picker.wrappedValue = true
+        } else {
+            isPickerShown = true
+        }
+    }
+
     private func labelledButton(remote: ConnectDevice?, name: String?) -> some View {
         Button {
-            isPickerShown = true
+            showPicker()
         } label: {
             HStack(spacing: 6) {
                 Image(systemName: remote?.kind.symbolName ?? "hifispeaker.2")

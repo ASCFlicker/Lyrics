@@ -5,8 +5,10 @@ import SwiftUI
 /// The song playing comes first, then what plays next: songs queued in this app, which it holds
 /// in its Up Next list until their turn (`UpNext`) and which can be dragged into a new order or
 /// swiped away, among what's in Spotify's queue, which can't be moved. Tapping a queued song
-/// plays it (see `QueuePlayback` for how). Rows swipe as in Search (queue again, like) and keep
-/// `TrackRow`'s menu, so songs can be queued again or opened as their album or artist.
+/// plays it (see `QueuePlayback` for how). Rows swipe as in Search (queue again, like) from the
+/// 27 releases on, which let rows outside a `List` take swipes, and keep `TrackRow`'s menu
+/// everywhere, so songs can be queued again, liked, moved or removed, or opened as their album
+/// or artist. The held songs stay while Spotify's part loads, or fails to.
 struct QueueView: View {
     @ObservedObject var player: SpotifyPlayerService
     var queue = PlayerQueue.shared
@@ -33,7 +35,8 @@ struct QueueView: View {
             loadedFor: queue.loadedFor,
             isLoading: queue.isLoading,
             upNext: queue.upNext,
-            error: errorMessage
+            error: errorMessage,
+            hasHeld: !upNext.songs.isEmpty || upNext.handedOff != nil
         )
     }
 
@@ -45,14 +48,9 @@ struct QueueView: View {
         }
         // Over the artwork backdrop, like the lyrics, whatever the system appearance.
         .environment(\.colorScheme, .dark)
-        .overlay(alignment: .top) {
-            if let message = playService.errorMessage ?? playService.confirmation {
-                Toast(text: message, isError: playService.errorMessage != nil)
-                    .padding(.top, 44)
-                    .transition(.opacity.combined(with: .move(edge: .top)))
-            }
-        }
-        .animation(.easeInOut(duration: 0.25), value: playService.errorMessage ?? playService.confirmation)
+        // Messages from its rows show in Now Playing's toast (`PlayServiceToast`), which shows
+        // over the lyrics too, as Up Next's hand-offs can fail with the queue closed.
+        //
         // Loads when it opens, and again whenever the song changes while it's open, or the queue
         // was forgotten (signing in again does that).
         // And after a held song goes to Spotify, to show it in Spotify's queue.
@@ -106,6 +104,22 @@ struct QueueView: View {
 
     @ViewBuilder
     private func section(for content: QueueContent) -> some View {
+        // One branch for every list, so a song changing (Spotify's part loading again) keeps
+        // the held rows where they are, with any drag, swipe or menu on them.
+        if let shown = content.list {
+            list(
+                current: shown.current,
+                next: QueueOrder.arrange(spotify: shown.spotify, held: upNext.songs, sent: upNext.handedOff?.song),
+                error: shown.error,
+                isLoadingSpotify: shown.isLoadingSpotify
+            )
+        } else {
+            fullState(content)
+        }
+    }
+
+    @ViewBuilder
+    private func fullState(_ content: QueueContent) -> some View {
         switch content {
         case .nothingPlaying:
             message("Play something in Spotify to see what's next.")
@@ -116,16 +130,12 @@ struct QueueView: View {
                 .accessibilityLabel("Loading the queue")
         case .failed(let message):
             ErrorStateView(message: message) { Task { await load(maxAge: 0) } }
-        case .tracks(let current, let spotifyNext, let error):
-            list(
-                current: current,
-                next: QueueOrder.arrange(spotify: spotifyNext, held: upNext.songs, sent: upNext.handedOff?.song),
-                error: error
-            )
+        case .tracks, .held:
+            EmptyView()
         }
     }
 
-    private func list(current: Track, next: QueueOrder.Arrangement, error: String?) -> some View {
+    private func list(current: Track, next: QueueOrder.Arrangement, error: String?, isLoadingSpotify: Bool) -> some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
                 sectionTitle("Now Playing")
@@ -133,7 +143,7 @@ struct QueueView: View {
                     .padding(.vertical, 6)
                 sectionTitle("Next Up")
                     .padding(.top, 12)
-                if next.isEmpty {
+                if next.isEmpty && !isLoadingSpotify {
                     Text("Nothing queued. Spotify plays more once this ends, depending on your Autoplay setting.")
                         .font(.subheadline)
                         .foregroundStyle(.white.opacity(0.6))
@@ -146,7 +156,10 @@ struct QueueView: View {
                     }
                     heldRows(next.held)
                     if !next.held.isEmpty, !next.after.isEmpty {
-                        // The held songs play first; Spotify's own queue follows, in its order.
+                        // The held songs go to Spotify next; the rest of its queue follows, in
+                        // its order. (Songs queued in the Spotify app are among them, though
+                        // they'd play first: the Web API lists them with the album's own. Once
+                        // one held song has gone, those ahead of it show above, with it.)
                         sectionTitle("After That")
                             .padding(.top, 12)
                     }
@@ -154,11 +167,24 @@ struct QueueView: View {
                         fixedRow(row)
                     }
                 }
+                if isLoadingSpotify {
+                    ProgressView()
+                        .tint(.white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .accessibilityLabel("Loading Spotify's queue")
+                }
                 if let error {
-                    Label(error, systemImage: "exclamationmark.triangle")
-                        .font(.footnote)
-                        .foregroundStyle(.white.opacity(0.6))
-                        .padding(.top, 12)
+                    // Pull to refresh does the same on iOS; the Mac has only this.
+                    VStack(alignment: .leading, spacing: 8) {
+                        Label(error, systemImage: "exclamationmark.triangle")
+                            .font(.footnote)
+                            .foregroundStyle(.white.opacity(0.6))
+                        Button("Try Again") { Task { await load(maxAge: 0) } }
+                            .font(.footnote.weight(.semibold))
+                            .buttonStyle(.glass)
+                    }
+                    .padding(.top, 12)
                 }
             }
             .padding(.horizontal, inset)
@@ -166,6 +192,10 @@ struct QueueView: View {
             .padding(.bottom, 24)
         }
         .scrollIndicators(.hidden)
+        // So Like and Liked show which rows are in Liked Songs, as in Search and playlists.
+        .task(id: next.likeCheckURIs) {
+            try? await LibraryStore.shared.refresh(next.likeCheckURIs)
+        }
         .swipeActionsContainerWhereAvailable()
         .refreshable { await load(maxAge: 0) }
         .mask(edgeFade)
@@ -299,22 +329,42 @@ enum QueueContent: Equatable {
     case failed(String)
     /// `error` is a refresh that failed while an earlier answer for this song still shows.
     case tracks(current: Track, upNext: [Track], error: String?)
+    /// Spotify's queue for this song isn't known yet (`error` when fetching it failed), but the
+    /// app holds songs of its own, which show meanwhile, and can still be moved or removed.
+    case held(current: Track, error: String?)
 
+    /// `hasHeld`: the app holds songs, or has just handed one to Spotify.
     static func make(
         track: Track?,
         hasLoaded: Bool,
         loadedFor: String?,
         isLoading: Bool,
         upNext: [Track],
-        error: String?
+        error: String?,
+        hasHeld: Bool = false
     ) -> QueueContent {
         guard let track else { return .nothingPlaying }
         // A queue fetched for the previous song still lists this one as next, so it isn't shown.
         guard hasLoaded, loadedFor == track.id else {
-            if let error, !isLoading { return .failed(error) }
+            let failure = isLoading ? nil : error
+            if hasHeld { return .held(current: track, error: failure) }
+            if let failure { return .failed(failure) }
             return .loading
         }
         return .tracks(current: track, upNext: upNext, error: error)
+    }
+
+    /// What a list shows, for the states that show one: the song playing, Spotify's queue
+    /// (empty while it's loading or failed), a message, and whether Spotify's part is loading.
+    var list: (current: Track, spotify: [Track], error: String?, isLoadingSpotify: Bool)? {
+        switch self {
+        case .tracks(let current, let upNext, let error):
+            (current, upNext, error, false)
+        case .held(let current, let error):
+            (current, [], error, error == nil)
+        case .nothingPlaying, .loading, .failed:
+            nil
+        }
     }
 }
 

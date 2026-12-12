@@ -13,7 +13,8 @@ final class PlaylistService: ObservableObject {
     let api: SpotifyAPI
     private let signInGeneration: @MainActor () -> Int
     private var cachedUserID: (id: String, generation: Int)?
-    private var userIDTask: Task<String?, Never>?
+    /// The `/me` request on its way, and the sign-in it was asked for.
+    private var userIDTask: (task: Task<String?, Never>, generation: Int)?
 
     init(
         api: SpotifyAPI = .shared,
@@ -29,14 +30,17 @@ final class PlaylistService: ObservableObject {
         if let cachedUserID, cachedUserID.generation == generation {
             return cachedUserID.id
         }
-        // Concurrent callers (a page and a sheet opening together) share one request.
-        if let userIDTask {
-            return await userIDTask.value
+        // Concurrent callers (a page and a sheet opening together) share one request, if it
+        // was asked for this sign-in: one from before may answer for the account before.
+        if let userIDTask, userIDTask.generation == generation {
+            return await userIDTask.task.value
         }
         let task = Task { [api] in try? await api.currentUser()?.id }
-        userIDTask = task
+        userIDTask = (task, generation)
         let id = await task.value
-        userIDTask = nil
+        if userIDTask?.task == task {
+            userIDTask = nil
+        }
         if let id, generation == signInGeneration() {
             cachedUserID = (id, generation)
         }

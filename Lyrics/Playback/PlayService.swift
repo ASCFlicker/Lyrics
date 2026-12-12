@@ -98,16 +98,26 @@ final class PlayService: ObservableObject {
             announce(confirmation: Self.addedToQueue)
             return true
         }
-        return await addToQueue(uri: track.playURI)
+        return await sendToQueue(uri: track.playURI)
     }
 
     nonisolated static let addedToQueue = "Added to queue"
 
     /// Adds `uri` to the end of Spotify's queue, confirming with "Added to queue". For what the
-    /// Up Next list can't hold (podcast episodes); songs go through `addToQueue(_:)`. Returns
-    /// whether it worked.
+    /// Up Next list can't hold (podcast episodes); songs go through `addToQueue(_:)`. Songs the
+    /// list holds were queued first, so they go to Spotify before it: Spotify adds to the end of
+    /// its queue, and this would otherwise play ahead of them. Returns whether it worked.
     @discardableResult
     func addToQueue(uri: String) async -> Bool {
+        // Also when the last one is on its way, which this waits for. When they can't go yet
+        // (offline, say, or before it's known who signed in), it goes on its own.
+        if let upNext {
+            await upNext.handOffAll()
+        }
+        return await sendToQueue(uri: uri)
+    }
+
+    private func sendToQueue(uri: String) async -> Bool {
         let added = await run("Add to queue", changesPlayback: false) { [api] device in
             try await api.addToQueue(uri: uri, deviceID: device)
         }
