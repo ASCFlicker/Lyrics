@@ -140,7 +140,7 @@ struct RomajiTests {
         // At the end of a line, and before a vowel.
         ("はぁっ", "haa"),
         ("好きっ", "suki"),
-        ("会っえ", "a e"),
+        ("やっえ", "ya e"),
     ])
     func smallTsuIsSilentOtherwise(text: String, expected: String) {
         #expect(romaji(text) == expected)
