@@ -16,6 +16,15 @@ struct CollectionHeader: View {
 
     static let artworkSide: CGFloat = 220
 
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    /// Play and Shuffle side by side, or one under the other when the text is too large for that.
+    private var buttonLayout: AnyLayout {
+        dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(spacing: 12))
+            : AnyLayout(HStackLayout(spacing: 12))
+    }
+
     var body: some View {
         VStack(spacing: 14) {
             ArtworkView(
@@ -46,7 +55,7 @@ struct CollectionHeader: View {
             }
 
             if onPlay != nil || onShuffle != nil {
-                HStack(spacing: 12) {
+                buttonLayout {
                     if let onPlay {
                         Button(action: onPlay) {
                             Label("Play", systemImage: "play.fill")
