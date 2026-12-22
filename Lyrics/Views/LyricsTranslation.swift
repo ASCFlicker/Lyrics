@@ -111,6 +111,47 @@ enum LyricsTranslation {
         return status != .unsupported
     }
 
+    /// Whether `source` can be translated right now, with nothing left to download.
+    static func isInstalled(_ source: Locale.Language, for model: Model) async -> Bool {
+        guard #available(iOS 26.4, macOS 26.4, *) else {
+            return await LanguageAvailability().status(from: source, to: target) == .installed
+        }
+        return await LanguageAvailability(preferredStrategy: strategy(for: model)).status(from: source, to: target) == .installed
+    }
+
+    // MARK: When it goes wrong
+
+    /// What to do about a language whose translation stopped before its last line.
+    enum Recovery: Equatable {
+        /// Start it again, for the lines still missing.
+        case tryAgain
+        /// Go without it for this song.
+        case skipForSong
+        /// Go without it for later songs too, until the model changes or translation is turned
+        /// off and on.
+        case skipFromNowOn
+    }
+
+    /// Times a song's translation starts again before giving up.
+    static let maxRestarts = 2
+
+    /// A language that isn't on the device failed because its download was declined or can't be
+    /// had, and asking again with every song would be a nuisance. One that is on the device
+    /// failed in passing (the app went to the background, say), so later songs still try it.
+    static func recovery(isInstalled: Bool, restarts: Int) -> Recovery {
+        guard isInstalled else { return .skipFromNowOn }
+        return restarts < maxRestarts ? .tryAgain : .skipForSong
+    }
+
+    /// How long the next line may take before the session is taken to be stuck: now and then one
+    /// stops partway without an error or an end, which left the rest of the song waiting.
+    static func stallLimit(for model: Model) -> Duration {
+        switch model {
+        case .fast: .seconds(10)
+        case .appleIntelligence: .seconds(45)
+        }
+    }
+
     @available(iOS 26.4, macOS 26.4, *)
     static func strategy(for model: Model) -> TranslationSession.Strategy {
         model == .fast ? .lowLatency : .highFidelity
@@ -342,8 +383,13 @@ struct LyricsTranslationModifier: ViewModifier {
     /// only show what's saved for them until the model changes, so turning translation off and
     /// on tries again.
     @State private var failedSources: Set<String> = []
-    /// Bumped on every refresh, so a session cut short by one doesn't report a failure.
+    /// Bumped on every refresh and restart, so a session cut short by one doesn't report a
+    /// failure.
     @State private var generation = 0
+    /// How often this song's translation has started again after stopping early.
+    @State private var restarts = 0
+    /// Waits for the next line, to start again if the session is stuck.
+    @State private var stallWatch: Task<Void, Never>?
 
     private struct Request: Equatable {
         let trackID: String?
@@ -363,6 +409,7 @@ struct LyricsTranslationModifier: ViewModifier {
             .onChange(of: model) { oldModel, newModel in
                 forgetFailures(from: oldModel, to: newModel)
             }
+            .onDisappear { stallWatch?.cancel() }
     }
 
     /// Lets failed languages be tried again when the model changes or translation is turned off.
@@ -378,6 +425,8 @@ struct LyricsTranslationModifier: ViewModifier {
 
     private func refresh() async {
         generation += 1
+        restarts = 0
+        stallWatch?.cancel()
         byText = [:]
         groups = []
         skippedGroups = []
@@ -467,8 +516,16 @@ struct LyricsTranslationModifier: ViewModifier {
             return
         }
 
+        // With a language still to download, the system is asking first, which can take any time.
+        let isInstalled = await LyricsTranslation.isInstalled(group.source, for: model)
+        guard generation == self.generation else { return }
+        if isInstalled {
+            watchForStall(in: groupIndex, model: model, trackID: trackID)
+        }
+
         let requests = texts.enumerated().map { TranslationSession.Request(sourceText: $1, clientIdentifier: String($0)) }
         var fresh: [String: String] = [:]
+        var recovery: LyricsTranslation.Recovery?
         do {
             // Each line shows as soon as it's done, instead of the whole song at the end.
             for try await response in session.translate(batch: requests) {
@@ -477,25 +534,65 @@ struct LyricsTranslationModifier: ViewModifier {
                 fresh[texts[index]] = response.targetText
                 byText[texts[index]] = response.targetText
                 show(trackID: trackID)
+                watchForStall(in: groupIndex, model: model, trackID: trackID)
             }
         } catch {
             if generation == self.generation && !Task.isCancelled {
-                // Unsupported pair, declined download, or no Translation support (e.g. the Simulator).
-                // Its lines stop waiting below, and later songs don't ask again.
                 LyricsTranslation.logger.error("Translation from \(group.source.minimalIdentifier, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
-                failedSources.insert(key)
-                translated.failed = true
+                let isInstalled = await LyricsTranslation.isInstalled(group.source, for: model)
+                recovery = LyricsTranslation.recovery(isInstalled: isInstalled, restarts: restarts)
             }
         }
         // Keep whatever finished, even if the song changed partway through.
         await LyricsCache.shared.addTranslations(fresh, for: trackID, key: key)
         // Then the next language, unless a refresh started over meanwhile.
         guard generation == self.generation else { return }
+        stallWatch?.cancel()
         if Task.isCancelled {
             activeLanguage = nil
             show(trackID: trackID)
             return
         }
-        startGroup(from: groupIndex + 1, model: model, trackID: trackID)
+        switch recovery {
+        case .tryAgain:
+            restart(from: groupIndex, model: model, trackID: trackID)
+        case .skipForSong, .skipFromNowOn:
+            // Its lines stop waiting.
+            if recovery == .skipFromNowOn { failedSources.insert(key) }
+            translated.failed = true
+            startGroup(from: groupIndex + 1, model: model, trackID: trackID)
+        case nil:
+            startGroup(from: groupIndex + 1, model: model, trackID: trackID)
+        }
+    }
+
+    /// Translates what's still missing, from the language at `index` on, with a new session.
+    private func restart(from index: Int, model: LyricsTranslation.Model, trackID: String) {
+        restarts += 1
+        generation += 1
+        startGroup(from: index, model: model, trackID: trackID)
+    }
+
+    /// Starts over, or gives up, if no line arrives for a while. Called again as each one does.
+    private func watchForStall(in groupIndex: Int, model: LyricsTranslation.Model, trackID: String) {
+        let generation = generation
+        stallWatch?.cancel()
+        stallWatch = Task {
+            try? await Task.sleep(for: LyricsTranslation.stallLimit(for: model))
+            guard !Task.isCancelled, generation == self.generation, groups.indices.contains(groupIndex) else { return }
+            let group = groups[groupIndex]
+            LyricsTranslation.logger.error("Translation from \(group.source.minimalIdentifier, privacy: .public) stopped partway")
+            // The stuck session may never end to save these itself.
+            let done = byText.filter { group.texts.contains($0.key) }
+            await LyricsCache.shared.addTranslations(done, for: trackID, key: LyricsTranslation.cacheKey(source: group.source, model: model))
+            guard !Task.isCancelled, generation == self.generation else { return }
+            if LyricsTranslation.recovery(isInstalled: true, restarts: restarts) == .tryAgain {
+                restart(from: groupIndex, model: model, trackID: trackID)
+            } else {
+                self.generation += 1
+                translated.failed = true
+                startGroup(from: groupIndex + 1, model: model, trackID: trackID)
+            }
+        }
     }
 }
