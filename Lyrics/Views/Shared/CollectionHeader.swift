@@ -64,6 +64,9 @@ struct CollectionHeader: View {
                 }
                 .font(.body.weight(.semibold))
                 .controlSize(.large)
+                // In a list, labels get the list's own style, whose tinted symbols don't show on
+                // Play's button of the same color.
+                .labelStyle(.titleAndIcon)
                 .frame(maxWidth: 360)
             }
         }
