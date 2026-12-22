@@ -69,6 +69,7 @@ struct SearchView: View {
                         LoadingStateView()
                     } else {
                         ContentUnavailableView.search(text: model.resultsQuery ?? model.trimmedQuery)
+                            .fillsPage()
                     }
                 } else {
                     SearchResultsList(results: results, model: model)

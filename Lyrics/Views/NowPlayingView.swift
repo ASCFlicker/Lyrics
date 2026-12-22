@@ -801,6 +801,14 @@ enum PhonePortraitMetrics {
         let screenWidth = bounds.width + safeArea.leading + safeArea.trailing
         return (screenMinX + playerMargin, max(0, screenWidth - playerMargin * 2))
     }
+
+    /// The enlarged art's side. `room` is the height it shares with the lyrics, down to the
+    /// title. It leaves the lyrics a few lines, but in a short Mac window, where that would make
+    /// it smaller than the header's art, it keeps a fair size and they get a line or two.
+    static func enlargedArtworkSide(in bounds: CGRect, room: CGFloat) -> CGFloat {
+        let besideLyrics = max(room - 160, min(120, room - 72))
+        return max(0, min(bounds.width - 48, bounds.height * 0.42, besideLyrics))
+    }
 }
 
 /// The iPhone's landscape Now Playing player column: art, title, and controls stacked as one
@@ -1122,7 +1130,7 @@ struct NowPlayingLayout: Layout {
             )
             // The art stays centered in the safe area, beside a status bar down the side.
             let artworkTop = PortraitHeaderMetrics.top(in: bounds, handleBottom: handleBottom)
-            let side = max(0, min(bounds.width - 48, bounds.height * 0.42, rowY - 12 - 160 - artworkTop))
+            let side = Metrics.enlargedArtworkSide(in: bounds, room: rowY - 12 - artworkTop)
             let artwork = CGRect(x: bounds.midX - side / 2, y: artworkTop, width: side, height: side)
             let lyricsTop = artwork.maxY + 12
             let lyrics = CGRect(x: bounds.minX, y: lyricsTop, width: bounds.width, height: max(0, rowY - lyricsTop))

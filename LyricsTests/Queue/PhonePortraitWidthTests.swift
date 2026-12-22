@@ -96,4 +96,26 @@ struct PhonePortraitWidthTests {
         let player = PhonePortraitMetrics.playerColumn(in: CGRect(x: 0, y: 0, width: 30, height: 200), safeArea: EdgeInsets())
         #expect(player.width == 0)
     }
+
+    // MARK: Enlarged art
+
+    /// On an iPhone the art stops where the lyrics still have a few lines under it.
+    @Test func enlargedArtLeavesTheLyricsAFewLines() {
+        let bounds = CGRect(x: 0, y: 0, width: 402, height: 780)
+        #expect(PhonePortraitMetrics.enlargedArtworkSide(in: bounds, room: 420) == 260)
+        // With room to spare, it takes its share of the height.
+        #expect(PhonePortraitMetrics.enlargedArtworkSide(in: bounds, room: 600) == 780 * 0.42)
+    }
+
+    /// In the smallest Mac window that left it 41 points, less than the header's art has.
+    @Test func enlargedArtKeepsAFairSizeInAShortWindow() {
+        let bounds = CGRect(x: 0, y: 0, width: 360, height: 492)
+        let side = PhonePortraitMetrics.enlargedArtworkSide(in: bounds, room: 201)
+        #expect(side == 120)
+        #expect(201 - side >= 72)
+        // And never grows as the room shrinks.
+        let sides = stride(from: 0, through: 500, by: 10).map { PhonePortraitMetrics.enlargedArtworkSide(in: bounds, room: $0) }
+        #expect(sides == sides.sorted())
+        #expect(sides.first == 0)
+    }
 }
