@@ -603,7 +603,7 @@ struct LyricsPiPButton: View {
             } label: {
                 Image(systemName: symbol)
                     .font(.body.weight(.semibold))
-                    .frame(width: 24, height: 24)
+                    .frame(minWidth: 24, minHeight: 24)
             }
             .buttonStyle(.glass)
             .buttonBorderShape(.circle)
