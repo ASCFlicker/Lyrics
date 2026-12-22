@@ -24,6 +24,8 @@ extension Image {
 /// Slowly drifting mesh gradient, used behind the login screen and when there is no artwork.
 struct MeshBackdrop: View {
     var colors: [Color] = MeshBackdrop.night
+    /// On screen. The iPhone's player stays in place below it while it's down.
+    var isShowing = true
 
     static let night: [Color] = [
         Color(red: 0.10, green: 0.07, blue: 0.22), Color(red: 0.20, green: 0.10, blue: 0.35), Color(red: 0.06, green: 0.10, blue: 0.24),
@@ -40,8 +42,10 @@ struct MeshBackdrop: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        // Holds still with Reduce Motion on.
-        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduceMotion)) { context in
+        TimelineView(.animation(
+            minimumInterval: 1.0 / 30,
+            paused: Self.isPaused(reduceMotion: reduceMotion, isShowing: isShowing)
+        )) { context in
             MeshGradient(
                 width: 3,
                 height: 3,
@@ -50,6 +54,11 @@ struct MeshBackdrop: View {
             )
         }
         .ignoresSafeArea()
+    }
+
+    /// Holds still with Reduce Motion on, and out of sight, where drawing it would only use power.
+    static func isPaused(reduceMotion: Bool, isShowing: Bool) -> Bool {
+        reduceMotion || !isShowing
     }
 
     private func points(at time: TimeInterval) -> [SIMD2<Float>] {
@@ -66,8 +75,15 @@ struct MeshBackdrop: View {
 /// Blurred album art behind Now Playing; falls back to the mesh when there is no artwork.
 struct ArtworkBackdrop: View {
     let image: PlatformImage?
+    /// How bright the art is, from `ArtworkBrightness`; bright art gets a darker shade.
+    var brightness: Double? = nil
+    /// On screen, rather than down with the iPhone's player.
+    var isShowing = true
+
+    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
+        let shade = BackdropShade.over(brightness: brightness, increasedContrast: contrast == .increased)
         ZStack {
             if let image {
                 Color.clear
@@ -83,19 +99,30 @@ struct ArtworkBackdrop: View {
                     .id(image)
                     .transition(.opacity)
             } else {
-                MeshBackdrop()
+                MeshBackdrop(isShowing: isShowing)
                     .transition(.opacity)
             }
 
             // Keeps white lyrics legible on bright covers.
-            LinearGradient(
-                colors: [.black.opacity(0.25), .black.opacity(0.55)],
-                startPoint: .top,
-                endPoint: .bottom
-            )
+            BackdropShadeView(top: shade.top, bottom: shade.bottom)
         }
         .ignoresSafeArea()
         .animation(.easeInOut(duration: 0.8), value: image)
+    }
+}
+
+/// Draws a `BackdropShade`. Animatable, so it darkens along with the art fading in.
+@Animatable
+private struct BackdropShadeView: View {
+    var top: Double
+    var bottom: Double
+
+    var body: some View {
+        LinearGradient(
+            colors: [.black.opacity(top), .black.opacity(bottom)],
+            startPoint: .top,
+            endPoint: .bottom
+        )
     }
 }
 
@@ -153,7 +180,9 @@ struct ArtworkView: View {
                     return
                 }
                 loaded = nil
-                let image = await ArtworkCache.shared.image(for: url)
+                let image = await ArtworkRetry.image(tries: ArtworkRetry.browseTries, fetch: {
+                    await ArtworkCache.shared.image(for: url)
+                })
                 guard !Task.isCancelled else { return }
                 loaded = image
             }

@@ -372,6 +372,7 @@ struct PlaybackProgressView: View {
     /// Goes back to false however the drag ends. The system taking the touch (locking the phone,
     /// a call) ends a gesture without telling it.
     @GestureState private var isScrubbing = false
+    @Environment(\.colorSchemeContrast) private var contrast
 
     private var scrubFraction: Double? {
         scrub.flatMap { $0.trackID == trackID ? $0.fraction : nil }
@@ -435,7 +436,7 @@ struct PlaybackProgressView: View {
                 }
             }
             .font(.caption2.weight(.semibold).monospacedDigit())
-            .foregroundStyle(.white.opacity(0.6))
+            .foregroundStyle(.white.opacity(BackdropShade.textOpacity(0.6, increasedContrast: contrast == .increased)))
         }
         .onChange(of: isScrubbing) { _, isScrubbing in
             if !isScrubbing { scrub = nil }

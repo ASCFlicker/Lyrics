@@ -6,7 +6,7 @@ struct NowPlayingView: View {
     /// Set on iPhone, where this is a player that slides down to the mini player.
     var dismissal: NowPlayingDismissal? = nil
 
-    @State private var artwork: PlatformImage?
+    @State private var artwork = NowPlayingArtwork()
     @State private var translated = TranslatedLyrics()
     /// Models that can translate this song; `nil` when it needs no translation.
     @State private var translationModels: [LyricsTranslation.Model]?
@@ -36,6 +36,7 @@ struct NowPlayingView: View {
     @Environment(\.isLargeLayout) private var isLarge
     #endif
     @Environment(AppNavigation.self) private var navigation: AppNavigation?
+    @Environment(\.colorSchemeContrast) private var contrast
     /// iPhone Duo's hinge is part way open, standing on a table or held like a book, so the
     /// layout keeps its pieces off the crease.
     @State private var isHalfOpen = false
@@ -63,12 +64,6 @@ struct NowPlayingView: View {
                             .transition(.opacity)
                     }
                 }
-                .overlay(alignment: .top) {
-                    if let dismissal, chrome.showsHandle {
-                        dismissHandle(dismissal, safeAreaTop: safeArea.top)
-                            .offset(x: NowPlayingFold.handleOffset(in: bounds, fold: fold))
-                    }
-                }
                 .onChange(of: lyricsOnly) {
                     // Portrait always shows the player, so it comes back on rotation too, and
                     // so it does when iPhone Duo folds like a book, giving it a page of its own.
@@ -88,7 +83,7 @@ struct NowPlayingView: View {
         // pull or with Close: it steps aside while the player is pulled, and comes back if it
         // springs up, and goes as the player slides away.
         .toolbar(
-            chrome.showsToolbar(isUp: navigation?.isNowPlayingShowing ?? true, whilePulling: toolbarIsAside)
+            chrome.showsToolbar(isUp: isShowing, whilePulling: toolbarIsAside)
                 ? .automatic : .hidden,
             for: .navigationBar
         )
@@ -105,12 +100,14 @@ struct NowPlayingView: View {
             }
         }
         #if os(macOS)
+        // The window grows to keep this beside an open sidebar; see `MinimumWindowContent`.
+        .frame(minWidth: PhonePortraitMetrics.minimumWidth)
         .onGeometryChange(for: Bool.self) { $0.size.width >= 720 && $0.size.height >= 540 } action: { isLarge = $0 }
         .environment(\.isLargeLayout, isLarge)
         #endif
-        .background { ArtworkBackdrop(image: artwork) }
+        .background { ArtworkBackdrop(image: artwork.image, brightness: artwork.brightness, isShowing: isShowing) }
         .task(id: coordinator.track?.artworkURL) {
-            await loadArtwork(from: coordinator.track?.artworkURL)
+            await artwork.load(coordinator.track?.artworkURL)
         }
         .task(id: coordinator.lineLanguages) {
             let models = await LyricsTranslation.models(from: Set(coordinator.lineLanguages.values))
@@ -153,6 +150,11 @@ struct NowPlayingView: View {
         }
     }
 
+    /// On screen: the section showing, or the iPhone's player up.
+    private var isShowing: Bool {
+        navigation?.isNowPlayingShowing ?? true
+    }
+
     // MARK: Layout
 
     /// The same five pieces in every arrangement, placed by `NowPlayingLayout`, so tapping the
@@ -168,45 +170,65 @@ struct NowPlayingView: View {
         chrome: NowPlayingChrome
     ) -> some View {
         let style = trackInfoStyle(isLandscape: isLandscape)
+        let typeLimit = isLandscape && !isLarge ? PhoneLandscapeMetrics.largestType : .accessibility5
+        let fitsQueue = EnlargedArtwork.fitsQueue(isLarge: isLarge, isLandscape: isLandscape)
+        let enlarged = EnlargedArtwork.isShown(artworkEnlarged, showsQueue: showsQueue, fitsQueue: fitsQueue)
         let hidesPlayer = lyricsOnly && playerHidden
         let handleBottom = chrome.showsHandle ? NowPlayingHandlePlacement.bottom(safeAreaTop: safeArea.top) : 0
         let pullsDown = NowPlayingFold.pullsDown(hasDismissal: dismissal != nil, isLandscape: isLandscape, fold: fold)
         let swipeTakesDrags = NowPlayingFold.swipeTakesDrags(isLandscape: isLandscape, fold: fold)
         return NowPlayingLayout(
             isLarge: isLarge,
-            artworkEnlarged: artworkEnlarged,
+            artworkEnlarged: enlarged,
             playerHidden: hidesPlayer,
             handleBottom: handleBottom,
             isHalfOpen: isHalfOpen,
-            safeArea: safeArea
+            safeArea: safeArea,
+            coversScreen: dismissal != nil
         ) {
             if lyricsOnly {
                 // Behind the player, so a swipe on the space around its pieces hides it too.
                 Color.clear
                     .contentShape(.rect)
                     .gesture(hidePlayerSwipe(offered: lyricsOnly))
-                    .layoutValue(key: NowPlayingLayout.PieceKey.self, value: .playerArea)
+                    .nowPlayingPiece(.playerArea)
             }
-            artworkButton(cornerRadius: isLandscape || artworkEnlarged || fold != nil ? 16 : (isLarge ? 12 : 10), canHidePlayer: lyricsOnly)
-                .highPriorityGesture(hidePlayerSwipe(offered: lyricsOnly), including: swipeTakesDrags ? .all : .subviews)
-                .highPriorityGesture(dismissDrag, including: pullsDown ? .all : .subviews)
+            artworkButton(
+                cornerRadius: isLandscape || enlarged || fold != nil ? 16 : (isLarge ? 12 : 10),
+                isEnlarged: enlarged,
+                fitsQueue: fitsQueue,
+                canHidePlayer: lyricsOnly
+            )
+                .playerDrags(
+                    hide: hidePlayerSwipe(offered: lyricsOnly), takesHide: swipeTakesDrags,
+                    pull: dismissDrag, takesPull: pullsDown
+                )
                 .playerPiece(hidden: hidesPlayer)
-                .layoutValue(key: NowPlayingLayout.PieceKey.self, value: .artwork)
+                .nowPlayingPiece(.artwork)
+            if let dismissal, chrome.showsHandle {
+                NowPlayingHandle(safeAreaTop: safeArea.top) { dismissal.dismiss() }
+                    .gesture(dismissDrag)
+                    .nowPlayingPiece(.handle)
+            }
             trackInfo(titleFont: style.title, artistFont: style.artist, titleLines: style.lines)
+                .dynamicTypeSize(...typeLimit)
                 .contentShape(.rect)
-                .gesture(hidePlayerSwipe(offered: lyricsOnly), including: swipeTakesDrags ? .all : .subviews)
-                .gesture(dismissDrag, including: pullsDown ? .all : .subviews)
+                .playerDrags(
+                    hide: hidePlayerSwipe(offered: lyricsOnly), takesHide: swipeTakesDrags,
+                    pull: dismissDrag, takesPull: pullsDown
+                )
                 .playerPiece(hidden: hidesPlayer)
-                .layoutValue(key: NowPlayingLayout.PieceKey.self, value: .title)
+                .nowPlayingPiece(.title)
             if chrome.showsHeaderButtons {
                 headerButtons
-                    .layoutValue(key: NowPlayingLayout.PieceKey.self, value: .buttons)
+                    .nowPlayingPiece(.buttons)
             }
             lyricsOrQueue
-                .layoutValue(key: NowPlayingLayout.PieceKey.self, value: .lyrics)
+                .nowPlayingPiece(.lyrics)
             PlaybackPanel(coordinator: coordinator, auth: auth, showsQueue: $showsQueue)
+                .dynamicTypeSize(...typeLimit)
                 .playerPiece(hidden: hidesPlayer)
-                .layoutValue(key: NowPlayingLayout.PieceKey.self, value: .controls)
+                .nowPlayingPiece(.controls)
         }
     }
 
@@ -244,7 +266,7 @@ struct NowPlayingView: View {
                 ) {
                     translationFailureNotice
                 }
-                if navigation?.isNowPlayingShowing ?? true {
+                if isShowing {
                     PlayServiceToast(topPadding: 0)
                 }
             }
@@ -261,25 +283,6 @@ struct NowPlayingView: View {
     }
 
     // MARK: Putting the player away
-
-    /// A small handle at the top, like a sheet's: tap it or pull it down to go back to the
-    /// mini player. The status bar above it takes the pull too. Without a status bar, in
-    /// landscape, it sits a little lower, clear of the edge that opens Notification Center.
-    private func dismissHandle(_ dismissal: NowPlayingDismissal, safeAreaTop: CGFloat) -> some View {
-        Capsule()
-            .fill(.white.opacity(0.35))
-            .frame(width: 36, height: NowPlayingHandlePlacement.height)
-            .padding(.top, NowPlayingHandlePlacement.topPadding(safeAreaTop: safeAreaTop))
-            .frame(width: 120, height: NowPlayingHandlePlacement.touchHeight(safeAreaTop: safeAreaTop), alignment: .top)
-            .background { Color.clear.contentShape(.rect).ignoresSafeArea(edges: .top) }
-            .onTapGesture { dismissal.dismiss() }
-            .gesture(dismissDrag)
-            .accessibilityElement()
-            .accessibilityLabel("Close Now Playing")
-            .accessibilityHint("Goes back to the mini player")
-            .accessibilityAddTraits(.isButton)
-            .accessibilityAction { dismissal.dismiss() }
-    }
 
     /// Pulls the player down with the finger. Measured against the screen, as the player
     /// itself moves under the drag.
@@ -352,19 +355,22 @@ struct NowPlayingView: View {
     // MARK: Pieces
 
     /// Tapping the album art enlarges it in place, making room by trimming the lyrics; tapping
-    /// it again brings the full lyrics back.
-    private func artworkButton(cornerRadius: CGFloat, canHidePlayer: Bool) -> some View {
+    /// it again brings the full lyrics back. `isEnlarged` is how it's shown now, which an open
+    /// queue can change; see `EnlargedArtwork`.
+    private func artworkButton(cornerRadius: CGFloat, isEnlarged: Bool, fitsQueue: Bool, canHidePlayer: Bool) -> some View {
         Button {
             withAnimation(.artworkResize) {
-                artworkEnlarged.toggle()
+                (artworkEnlarged, showsQueue) = EnlargedArtwork.tapped(
+                    isShown: isEnlarged, showsQueue: showsQueue, fitsQueue: fitsQueue
+                )
             }
         } label: {
-            ArtworkView(image: artwork, cornerRadius: cornerRadius)
+            ArtworkView(image: artwork.image, cornerRadius: cornerRadius)
         }
         .buttonStyle(.plain)
         // Large artwork stays tappable when playback stops, so it can always shrink back.
-        .disabled(coordinator.track == nil && !artworkEnlarged)
-        .accessibilityLabel(artworkEnlarged ? "Show all lyrics" : "Enlarge artwork")
+        .disabled(coordinator.track == nil && !isEnlarged)
+        .accessibilityLabel(isEnlarged ? "Show all lyrics" : "Enlarge artwork")
         .accessibilityActions {
             if canHidePlayer {
                 Button("Show only lyrics") {
@@ -408,7 +414,7 @@ struct NowPlayingView: View {
     private func artistLink(for track: Track, font: Font) -> some View {
         let names = Text(track.artistNames)
             .font(font)
-            .foregroundStyle(.white.opacity(0.65))
+            .foregroundStyle(.white.opacity(BackdropShade.textOpacity(0.65, increasedContrast: contrast == .increased)))
             .lineLimit(1)
         let routes = NowPlayingLinks.artistRoutes(for: track)
         if routes.count == 1 {
@@ -464,7 +470,11 @@ struct NowPlayingView: View {
                     coordinator.seek(to: Int((line.time * 1000).rounded(.up)) + 1)
                 } : nil,
                 footer: sourcesFooter,
-                isPlaying: coordinator.isPlaying
+                isPlaying: InstrumentalDotsPause.lyricsPlay(
+                    isPlaying: coordinator.isPlaying,
+                    isShowing: isShowing,
+                    isInBreak: coordinator.instrumentalBreak != nil
+                )
             )
         }
     }
@@ -579,24 +589,33 @@ struct NowPlayingView: View {
             }
         }
     }
+}
 
-    private func loadArtwork(from url: URL?) async {
-        guard let url else {
-            artwork = nil
-            return
-        }
-        guard
-            let (data, _) = try? await URLSession.shared.data(from: url),
-            let image = PlatformImage(data: data)
-        else {
-            // Don't leave the previous song's art up for this one.
-            if !Task.isCancelled {
-                artwork = nil
-            }
-            return
-        }
-        guard !Task.isCancelled else { return }
-        artwork = image
+/// A small handle at the top of the iPhone's player, like a sheet's: tap it or pull it down to
+/// go back to the mini player. The status bar above it takes the pull too. Without a status
+/// bar, in landscape, it sits a little lower, clear of the edge that opens Notification Center.
+///
+/// Its touch area reaches down over the top of the header, whose title and buttons are in
+/// front of it, so each keeps its own taps; see `NowPlayingLayout.Piece`.
+struct NowPlayingHandle: View {
+    let safeAreaTop: CGFloat
+    let dismiss: () -> Void
+
+    var body: some View {
+        Capsule()
+            .fill(.white.opacity(0.35))
+            .frame(width: 36, height: NowPlayingHandlePlacement.height)
+            .padding(.top, NowPlayingHandlePlacement.topPadding(safeAreaTop: safeAreaTop))
+            .frame(width: 120, height: NowPlayingHandlePlacement.touchHeight(safeAreaTop: safeAreaTop), alignment: .top)
+            .background { Color.clear.contentShape(.rect).ignoresSafeArea(edges: .top) }
+            .onTapGesture(perform: dismiss)
+            .accessibilityElement()
+            .accessibilityLabel("Close Now Playing")
+            .accessibilityHint("Goes back to the mini player")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { dismiss() }
+            // First, as the way out of the player, though the header's pieces are over it.
+            .accessibilitySortPriority(1)
     }
 }
 
@@ -607,6 +626,57 @@ private extension View {
         opacity(hidden ? 0 : 1)
             .allowsHitTesting(!hidden)
             .accessibilityHidden(hidden)
+    }
+}
+
+extension View {
+    /// The drags the art and the title take: a swipe that hides the player, and a pull that puts
+    /// it away. They come before the buttons inside, which would otherwise open the album, or
+    /// enlarge the art, when the finger lets go while still on them.
+    func playerDrags(
+        hide: some Gesture, takesHide: Bool,
+        pull: some Gesture, takesPull: Bool
+    ) -> some View {
+        highPriorityGesture(hide, including: takesHide ? .all : .subviews)
+            .highPriorityGesture(pull, including: takesPull ? .all : .subviews)
+    }
+
+    /// Names a piece of the screen for `NowPlayingLayout`, which places it, and stacks it in
+    /// front of or behind the other pieces.
+    func nowPlayingPiece(_ piece: NowPlayingLayout.Piece) -> some View {
+        zIndex(Double(piece.rawValue))
+            .layoutValue(key: NowPlayingLayout.PieceKey.self, value: piece)
+    }
+}
+
+/// Whether the tapped album art is shown large while the queue is open.
+///
+/// An iPhone in landscape gives the lyrics beside the large art only a line or two, not enough
+/// for one of the queue's rows under its header. The art goes back to its usual size there while
+/// the queue is open, and grows again when it closes.
+enum EnlargedArtwork {
+    static func fitsQueue(isLarge: Bool, isLandscape: Bool) -> Bool {
+        isLarge || !isLandscape
+    }
+
+    static func isShown(_ enlarged: Bool, showsQueue: Bool, fitsQueue: Bool) -> Bool {
+        enlarged && (fitsQueue || !showsQueue)
+    }
+
+    /// What a tap on the art leaves, going by how it's shown: large art shrinks, and small art
+    /// grows, closing a queue it leaves no room for.
+    static func tapped(isShown: Bool, showsQueue: Bool, fitsQueue: Bool) -> (enlarged: Bool, showsQueue: Bool) {
+        isShown ? (false, showsQueue) : (true, showsQueue && fitsQueue)
+    }
+}
+
+/// Holds the dots of an instrumental break still while the iPhone's player is down, where
+/// nobody sees them, by having the lyrics take the song for paused.
+enum InstrumentalDotsPause {
+    /// Only during a break: the lyrics also wait for playback before going back to the sung
+    /// line, which they should do while the player is down.
+    static func lyricsPlay(isPlaying: Bool, isShowing: Bool, isInBreak: Bool) -> Bool {
+        isPlaying && (isShowing || !isInBreak)
     }
 }
 
@@ -692,11 +762,26 @@ enum PortraitHeaderMetrics {
 /// to the safe area's edge, rather than a margin short of it, since the column's own space
 /// already sets it apart; the player at the bottom, well below the column, takes the screen's
 /// full width. On a screen without side insets, as on other iPhones, nothing moves.
+///
+/// A small Mac window gets this arrangement too. Its side inset is the sidebar, which would
+/// cover whatever went past the safe area's edge, so there everything keeps its margins
+/// inside the safe area: see `spannedInsets`.
 enum PhonePortraitMetrics {
+    /// The narrowest a Mac window makes Now Playing, beside the sidebar if that's open: enough
+    /// for the transport buttons between their margins, and for some of the title between the
+    /// header's art and buttons.
+    static let minimumWidth: CGFloat = 360
+
     /// Space between the screen's edges and the header's art and buttons.
     static let headerMargin: CGFloat = 20
     /// Space between the screen's edges and the controls, and the enlarged art's title row.
     static let playerMargin: CGFloat = 24
+
+    /// The insets the player may reach into: the safe area's own when it covers the screen, as
+    /// the iPhone's does, and none when it's a section beside the sidebar.
+    static func spannedInsets(_ safeArea: EdgeInsets, coversScreen: Bool) -> EdgeInsets {
+        coversScreen ? safeArea : EdgeInsets()
+    }
 
     /// The left and right ends of the header: a margin in from the screen's edges, or the
     /// safe area's edges where a side inset reaches further in than that.
@@ -735,6 +820,11 @@ enum PhoneLandscapeMetrics {
     static let enlargedGap: CGFloat = 32
     /// The buttons' row is at least this tall, even before the first layout pass sizes them.
     static let minimumButtonsHeight: CGFloat = 44
+    /// Space between the title and the controls beside the enlarged art.
+    static let enlargedTitleGap: CGFloat = 12
+    /// The largest the title's and times' text gets here. Any larger, and even a one-line title
+    /// wouldn't fit on the screen's height with the controls.
+    static let largestType = DynamicTypeSize.accessibility2
 
     /// A share of the screen, or as wide as the controls need, up to the space inside the margins.
     static func columnWidth(boundsWidth: CGFloat, controlsWidth: CGFloat) -> CGFloat {
@@ -754,6 +844,12 @@ enum PhoneLandscapeMetrics {
         return max(0, min(room, bounds.height * 0.4, width))
     }
 
+    /// The most height the title can take, with the controls below it and no art above it. A
+    /// title that needs more gives up lines, so the controls stay on the screen.
+    static func titleRoom(in bounds: CGRect, controlsHeight: CGFloat) -> CGFloat {
+        max(0, bounds.height - margin * 2 - gap - controlsHeight)
+    }
+
     /// The block centered vertically between the margins, along the left margin.
     static func playerColumn(
         in bounds: CGRect,
@@ -762,13 +858,17 @@ enum PhoneLandscapeMetrics {
         controlsWidth: CGFloat
     ) -> (artwork: CGRect, title: CGRect, controls: CGRect) {
         let width = columnWidth(boundsWidth: bounds.width, controlsWidth: controlsWidth)
+        let titleHeight = min(titleHeight, titleRoom(in: bounds, controlsHeight: controlsHeight))
         let side = artworkSide(in: bounds, titleHeight: titleHeight, controlsHeight: controlsHeight, controlsWidth: controlsWidth)
-        let blockHeight = side + gap + titleHeight + gap + controlsHeight
-        // Centered; when even the smallest art can't fit, it starts at the top margin.
-        let top = max(bounds.minY + margin, bounds.midY - blockHeight / 2)
+        // Large text can leave no room for the art, and then none is kept for the gap below it.
+        let artworkRoom = side > 0 ? side + gap : 0
+        let blockHeight = artworkRoom + titleHeight + gap + controlsHeight
+        // Centered; controls too tall for the screen on their own end at the bottom margin, so
+        // their last row can still be reached.
+        let top = min(bounds.midY - blockHeight / 2, bounds.maxY - margin - blockHeight)
         let x = bounds.minX + margin
         let artwork = CGRect(x: x, y: top, width: side, height: side)
-        let title = CGRect(x: x, y: artwork.maxY + gap, width: width, height: titleHeight)
+        let title = CGRect(x: x, y: top + artworkRoom, width: width, height: titleHeight)
         let controls = CGRect(x: x, y: title.maxY + gap, width: width, height: controlsHeight)
         return (artwork, title, controls)
     }
@@ -814,6 +914,19 @@ enum PhoneLandscapeMetrics {
         let besideControls = bounds.width - margin * 2 - enlargedGap - controlsWidth
         let side = max(0, min(full, besideControls))
         return CGRect(x: bounds.minX + margin, y: bounds.maxY - margin - side, width: side, height: side)
+    }
+
+    /// The most height the title has beside the enlarged art, between `top`, where the buttons
+    /// end, and the controls.
+    static func enlargedTitleRoom(above controls: CGRect, top: CGFloat) -> CGFloat {
+        max(0, controls.minY - enlargedTitleGap - top)
+    }
+
+    /// The title over the controls beside the enlarged art. It starts no higher than `top`, so
+    /// large text doesn't run through the buttons.
+    static func enlargedTitle(above controls: CGRect, top: CGFloat, height: CGFloat) -> CGRect {
+        let y = max(top, controls.minY - enlargedTitleGap - height)
+        return CGRect(x: controls.minX, y: y, width: controls.width, height: min(height, max(0, controls.minY - y)))
     }
 }
 
@@ -896,7 +1009,7 @@ enum PadLandscapeMetrics {
 ///
 /// Pieces are found by their `PieceKey` rather than by position, because a piece can be absent:
 /// the controls have no view until a track loads.
-private struct NowPlayingLayout: Layout {
+struct NowPlayingLayout: Layout {
     /// Full-screen iPad, which gets its own arrangements with wider margins.
     var isLarge: Bool
     var artworkEnlarged: Bool
@@ -911,11 +1024,19 @@ private struct NowPlayingLayout: Layout {
     var isHalfOpen: Bool
     /// The safe area's insets, which with the bounds give the whole screen, and so where it folds.
     var safeArea: EdgeInsets
+    /// This is the iPhone's player over the whole screen, not a section beside a sidebar.
+    var coversScreen = true
 
-    enum Piece {
-        case artwork, title, buttons, lyrics, controls
+    /// The pieces, from the one furthest back to the one in front.
+    enum Piece: Int {
         /// Landscape only: an empty area behind the art, title, and controls that takes swipes.
         case playerArea
+        case artwork
+        /// What puts the iPhone's player away. Its touch area reaches down over the top of the
+        /// header, so the title and buttons are in front of it and keep their own taps. The
+        /// enlarged art is behind it, as that would leave next to nothing of it to hit.
+        case handle
+        case title, buttons, lyrics, controls
     }
 
     struct PieceKey: LayoutValueKey {
@@ -949,6 +1070,7 @@ private struct NowPlayingLayout: Layout {
         case (nil, false, true): phoneLandscape(in: bounds, pieces)
         case (nil, false, false): phonePortrait(in: bounds, pieces)
         }
+        frames[.handle] = handle(pieces[.handle], in: bounds, fold: fold)
         if isLandscape {
             frames = withPlayerArea(frames)
             if playerHidden {
@@ -962,13 +1084,21 @@ private struct NowPlayingLayout: Layout {
         }
     }
 
+    /// The handle, at the top in the middle, or over the left page when held like a book.
+    private func handle(_ piece: LayoutSubview?, in bounds: CGRect, fold: NowPlayingFold?) -> CGRect {
+        let size = size(of: piece)
+        let x = bounds.midX + NowPlayingFold.handleOffset(in: bounds, fold: fold) - size.width / 2
+        return CGRect(origin: CGPoint(x: x, y: bounds.minY), size: size)
+    }
+
     // MARK: iPhone
 
     private func phonePortrait(in bounds: CGRect, _ pieces: Pieces) -> [Piece: CGRect] {
         typealias Metrics = PhonePortraitMetrics
         // Across the whole screen at the bottom, past a status bar down the side; see the metrics.
-        let (columnX, column) = Metrics.playerColumn(in: bounds, safeArea: safeArea)
-        let header = Metrics.headerEdges(in: bounds, safeArea: safeArea)
+        let insets = Metrics.spannedInsets(safeArea, coversScreen: coversScreen)
+        let (columnX, column) = Metrics.playerColumn(in: bounds, safeArea: insets)
+        let header = Metrics.headerEdges(in: bounds, safeArea: insets)
         let buttonsSize = size(of: pieces[.buttons])
         let controlsHeight = height(of: pieces[.controls], width: column)
         let controls = CGRect(x: columnX, y: bounds.maxY - 8 - controlsHeight, width: column, height: controlsHeight)
@@ -1045,8 +1175,9 @@ private struct NowPlayingLayout: Layout {
             let column = max(0, bounds.maxX - margin - columnX)
             let controlsHeight = height(of: pieces[.controls], width: column)
             let controls = CGRect(x: columnX, y: artwork.maxY - controlsHeight, width: column, height: controlsHeight)
-            let titleHeight = height(of: pieces[.title], width: column)
-            let title = CGRect(x: columnX, y: controls.minY - 12 - titleHeight, width: column, height: titleHeight)
+            let titleRoom = Metrics.enlargedTitleRoom(above: controls, top: top)
+            let titleHeight = height(of: pieces[.title], width: column, room: titleRoom)
+            let title = Metrics.enlargedTitle(above: controls, top: top, height: titleHeight)
             let lyrics = CGRect(
                 x: columnX - inset,
                 y: top,
@@ -1061,10 +1192,12 @@ private struct NowPlayingLayout: Layout {
         // least as wide as the controls, so they end before the lyrics start.
         let top = Metrics.lyricsTop(in: bounds, buttonsHeight: buttonsHeight, handleReach: handleReach)
         let columnWidth = Metrics.columnWidth(boundsWidth: bounds.width, controlsWidth: controlsWidth)
+        let controlsHeight = height(of: pieces[.controls], width: columnWidth)
+        let titleRoom = Metrics.titleRoom(in: bounds, controlsHeight: controlsHeight)
         let player = Metrics.playerColumn(
             in: bounds,
-            titleHeight: height(of: pieces[.title], width: columnWidth),
-            controlsHeight: height(of: pieces[.controls], width: columnWidth),
+            titleHeight: height(of: pieces[.title], width: columnWidth, room: titleRoom),
+            controlsHeight: controlsHeight,
             controlsWidth: controlsWidth
         )
         let lyrics = Metrics.lyrics(in: bounds, beside: player.controls, top: top, lineInset: inset)
@@ -1361,6 +1494,13 @@ private struct NowPlayingLayout: Layout {
     /// Height of `subview` at `width`; zero for a piece that isn't there.
     private func height(of subview: LayoutSubview?, width: CGFloat) -> CGFloat {
         subview?.sizeThatFits(ProposedViewSize(width: width, height: nil)).height ?? 0
+    }
+
+    /// Height of `subview` at `width`, with as many lines given up as it takes to fit `room`.
+    private func height(of subview: LayoutSubview?, width: CGFloat, room: CGFloat) -> CGFloat {
+        let height = height(of: subview, width: width)
+        guard height > room else { return height }
+        return subview?.sizeThatFits(ProposedViewSize(width: width, height: room)).height ?? 0
     }
 }
 

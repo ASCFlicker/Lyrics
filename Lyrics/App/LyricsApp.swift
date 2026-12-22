@@ -11,7 +11,7 @@ struct LyricsApp: App {
         // One window, as a second would only follow the same song.
         Window("Lyrics", id: "lyrics") {
             RootView()
-                .frame(minWidth: 360, minHeight: 440)
+                .modifier(MinimumWindowContent())
         }
         // The album art fills the window, title bar included.
         .windowStyle(.hiddenTitleBar)
@@ -56,6 +56,21 @@ private struct RootView: View {
 }
 
 #if os(macOS)
+/// How small the window gets: a floor for the whole app, or more where what's in it needs more.
+/// Now Playing asks for its own width beside the sidebar, so the window grows if the sidebar
+/// opens in a narrow one. A minimum set on the app with `frame` would hide that from the window.
+struct MinimumWindowContent: ViewModifier {
+    static let size = CGSize(width: 360, height: 440)
+
+    func body(content: Content) -> some View {
+        ZStack {
+            Color.clear
+                .frame(minWidth: Self.size.width, minHeight: Self.size.height)
+            content
+        }
+    }
+}
+
 private final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         guard !RootView.isHostingTests else { return }

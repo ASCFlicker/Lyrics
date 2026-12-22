@@ -493,7 +493,9 @@ private struct InstrumentalDots: View {
     }
 }
 
-/// Centered glass card for loading, empty, and error states.
+/// Centered glass card for loading, empty, and error states. Where the lyrics have little height,
+/// as beside or under the enlarged art, it's a line or two with its button beside the text, so
+/// it doesn't cover the title and controls below.
 struct LyricsStatusView: View {
     /// `nil` shows a spinner.
     let symbol: String?
@@ -507,6 +509,23 @@ struct LyricsStatusView: View {
     }
 
     var body: some View {
+        ViewThatFits(in: .vertical) {
+            card
+            row(lines: 2)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 5)
+                .glassEffect(.regular, in: .capsule)
+            // Not even a capsule fits between the buttons and a title of two lines.
+            row(lines: 1)
+        }
+        .foregroundStyle(.white.opacity(0.85))
+        .padding(.horizontal, 24)
+        // The place's size, even when nothing fits it, so the text can't spill over the title.
+        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+        .clipped()
+    }
+
+    private var card: some View {
         VStack(spacing: 14) {
             if let symbol {
                 Image(systemName: symbol)
@@ -527,12 +546,41 @@ struct LyricsStatusView: View {
                 .buttonStyle(.glass)
             }
         }
-        .foregroundStyle(.white.opacity(0.85))
         .padding(.horizontal, 28)
         .padding(.vertical, 24)
         .frame(maxWidth: 340)
         .glassEffect(.regular, in: .rect(cornerRadius: 28))
-        .padding(24)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // Room for the glass's edge.
+        .padding(.vertical, 8)
+    }
+
+    /// The card's pieces side by side, in small type.
+    private func row(lines: Int) -> some View {
+        HStack(spacing: 10) {
+            if let symbol {
+                Image(systemName: symbol)
+            } else {
+                ProgressView()
+                    .controlSize(.small)
+                    .tint(.white)
+            }
+            Text(text)
+                .lineLimit(lines)
+            if let action {
+                Button(action: action.perform) {
+                    Text(action.title)
+                        .fixedSize()
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 2)
+                        .background(.white.opacity(0.2), in: .capsule)
+                        // Easier to hit than it looks, without making the row any taller.
+                        .padding(8)
+                        .contentShape(.rect)
+                        .padding(-8)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .font(.footnote.weight(.semibold))
     }
 }

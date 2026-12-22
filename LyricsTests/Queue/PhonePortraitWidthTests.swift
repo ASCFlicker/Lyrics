@@ -63,6 +63,35 @@ struct PhonePortraitWidthTests {
         #expect(header.maxX == bounds.maxX + 8 - PhonePortraitMetrics.headerMargin)
     }
 
+    /// A small Mac window with the sidebar open: 144 points of the window, given as the safe
+    /// area's leading inset. Nothing goes under it, and the header keeps its margin beside it.
+    @Test(arguments: [216.0, 356.0, 496.0])
+    func besideTheMacsSidebarEverythingKeepsItsMargins(width: Double) {
+        let bounds = CGRect(x: 0, y: 0, width: width, height: 748)
+        let sidebar = EdgeInsets(top: 52, leading: 144, bottom: 0, trailing: 0)
+        let insets = PhonePortraitMetrics.spannedInsets(sidebar, coversScreen: false)
+        let header = PhonePortraitMetrics.headerEdges(in: bounds, safeArea: insets)
+        #expect(header.minX == PhonePortraitMetrics.headerMargin)
+        #expect(header.maxX == bounds.maxX - PhonePortraitMetrics.headerMargin)
+        let player = PhonePortraitMetrics.playerColumn(in: bounds, safeArea: insets)
+        #expect(player.x == PhonePortraitMetrics.playerMargin)
+        #expect(player.x + player.width == bounds.maxX - PhonePortraitMetrics.playerMargin)
+    }
+
+    @Test func theIPhonesPlayerSpansTheSideInsets() {
+        #expect(PhonePortraitMetrics.spannedInsets(duoSafeArea, coversScreen: true) == duoSafeArea)
+    }
+
+    /// The narrowest Now Playing gets on the Mac holds the transport buttons' capsule, which
+    /// keeps its size, and shows some of the title beside the header's art and three buttons.
+    @Test func theNarrowestMacWindowHoldsTheControls() {
+        let bounds = CGRect(x: 0, y: 0, width: PhonePortraitMetrics.minimumWidth, height: 440)
+        let player = PhonePortraitMetrics.playerColumn(in: bounds, safeArea: EdgeInsets())
+        #expect(player.width >= 288)
+        let header = PhonePortraitMetrics.headerEdges(in: bounds, safeArea: EdgeInsets())
+        #expect(header.maxX - header.minX - 56 - 14 - 8 - 182 >= 44)
+    }
+
     @Test func narrowScreenNeverGivesANegativeWidth() {
         let player = PhonePortraitMetrics.playerColumn(in: CGRect(x: 0, y: 0, width: 30, height: 200), safeArea: EdgeInsets())
         #expect(player.width == 0)
