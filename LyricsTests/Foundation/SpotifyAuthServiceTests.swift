@@ -59,6 +59,8 @@ struct SpotifyAuthServiceTests {
         #expect(try await auth.validAccessToken() == "new-token")
         #expect(refreshes == 1)
         #expect(auth.isAuthenticated)
+        // Everything waits for it, so not for the usual minute.
+        #expect(spotify.requests("POST", Self.tokenPath).first?.timeout == 30)
     }
 
     @Test func aFailingSignInServiceIsLeftAloneForAWhile() async throws {

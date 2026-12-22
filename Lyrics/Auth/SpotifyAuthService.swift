@@ -299,6 +299,10 @@ final class SpotifyAuthService: NSObject, ObservableObject {
             "client_id": Config.spotifyClientID
         ]
         request.httpBody = formEncode(body).data(using: .utf8)
+        // Everything waits for the token, so not the usual minute. Not much less either: Spotify
+        // may have replaced the refresh token before an answer that's only slow, and asking again
+        // with the old one signs out.
+        request.timeoutInterval = 30
 
         let (data, response) = try await session.data(for: request)
         // Logged out (or signed in again) while this was in flight; don't bring the old session back.

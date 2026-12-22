@@ -105,6 +105,11 @@ final class PlaybackCoordinator: ObservableObject {
                 if change.before != nil, change.now != nil { PlayerQueue.shared.orderChanged() }
             }
             .store(in: &cancellables)
+        // Shuffle changed here is in `options` at the tap. What Spotify lists next is known only
+        // once it has been told, which can be much later on a slow network.
+        player.shuffleApplied
+            .sink { PlayerQueue.shared.orderChanged() }
+            .store(in: &cancellables)
 
         player.$hasAnswered
             .removeDuplicates()

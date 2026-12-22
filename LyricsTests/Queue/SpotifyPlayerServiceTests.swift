@@ -96,6 +96,165 @@ struct SpotifyPlayerServiceTests {
         #expect(!player.isPlaying)
     }
 
+    /// Nothing reaches Spotify from here on, polls included.
+    func refuseEverything() {
+        for path in ["pause", "play", "seek", "shuffle", "volume"] {
+            spotify.stub("PUT", "me/player/\(path)", .failure(.notConnectedToInternet))
+        }
+        spotify.stub("POST", "me/player/next", .failure(.notConnectedToInternet))
+        spotify.stub("GET", "me/player", .failure(.notConnectedToInternet))
+    }
+
+    func playing() async -> SpotifyPlayerService {
+        spotify.stub("GET", "me", json: #"{"id": "me"}"#)
+        spotify.stub("GET", "me/player", Self.state())
+        let player = makePlayer()
+        await player.pollOnce()
+        return player
+    }
+
+    /// Every command has been answered, and the poll after them too.
+    func settled(_ player: SpotifyPlayerService) async -> Bool {
+        let polls = spotify.requests("GET", "me/player").count
+        return await waitUntil { spotify.requests("GET", "me/player").count > polls }
+    }
+
+    @Test func quickTapsThatAreAllRefusedGoBackToTheStart() async {
+        let player = await playing()
+        refuseEverything()
+
+        player.togglePlayPause()
+        player.togglePlayPause()
+        player.setShuffle(true)
+        player.setShuffle(false)
+        player.setShuffle(true)
+        for percent in [45, 60, 75] { player.setVolume(percent) }
+
+        #expect(await settled(player))
+        #expect(player.isPlaying)
+        let position = player.interpolatedProgressMs
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(player.interpolatedProgressMs > position)
+        #expect(player.options?.shuffle == false)
+        #expect(player.options?.volumePercent == 40)
+    }
+
+    @Test func aRefusedPauseAndSkipLeaveTheSongPlaying() async {
+        let player = await playing()
+        refuseEverything()
+
+        player.togglePlayPause()
+        player.skipToNext()
+
+        #expect(await settled(player))
+        #expect(player.isPlaying)
+    }
+
+    @Test func aRefusedSeekLeavesThePauseBeforeItAlone() async {
+        let player = await playing()
+        refuseEverything()
+        spotify.stub("PUT", "me/player/pause", .noContent)
+
+        player.togglePlayPause()
+        player.seek(to: 150_000)
+
+        #expect(await settled(player))
+        #expect(!player.isPlaying)
+        #expect(player.progressMs < 70_000)
+    }
+
+    @Test func theSettingTheLastTapSetStays() async {
+        let player = await playing()
+        spotify.stub("PUT", "me/player/shuffle", .error(403, message: "Restriction violated"), .noContent)
+        spotify.stub("GET", "me/player", .failure(.notConnectedToInternet))
+
+        // Refused, never sent, accepted.
+        player.setShuffle(true)
+        player.setShuffle(false)
+        player.setShuffle(true)
+
+        #expect(await settled(player))
+        #expect(spotify.requests("PUT", "me/player/shuffle").count == 2)
+        #expect(player.options?.shuffle == true)
+    }
+
+    // MARK: Quick taps
+
+    @Test func aSkipDropsWhatWasWaitingForTheSongBeforeIt() async {
+        let player = await playing()
+        for path in ["pause", "play", "seek"] { spotify.stub("PUT", "me/player/\(path)", .noContent) }
+        spotify.stub("POST", "me/player/next", .noContent)
+
+        await spotify.tokens.hold()
+        player.seek(to: 100_000)
+        player.seek(to: 130_000)
+        player.togglePlayPause()
+        player.togglePlayPause()
+        player.skipToNext()
+        // The first seek, the pause and the skip.
+        #expect(await waitUntil { await spotify.tokens.waiting == 3 })
+        await spotify.tokens.releaseAll()
+
+        // Polls go on, so nothing is still counted as on its way.
+        #expect(await settled(player))
+        #expect(spotify.requests("PUT", "me/player/seek").count == 1)
+        #expect(spotify.requests("PUT", "me/player/play").isEmpty)
+        #expect(spotify.requests("POST", "me/player/next").count == 1)
+    }
+
+    @Test func pausePlayPausePausesOnce() async {
+        let player = await playing()
+        spotify.stub("PUT", "me/player/pause", .noContent, .error(403, message: "Restriction violated"))
+        spotify.stub("GET", "me/player", Self.state(isPlaying: false))
+
+        for _ in 0..<3 { player.togglePlayPause() }
+
+        #expect(await settled(player))
+        #expect(spotify.requests("PUT", "me/player/pause").count == 1)
+        #expect(player.commandError == nil)
+        #expect(!player.isPlaying)
+    }
+
+    @Test func aPauseAfterASkipIsSentThoughOneJustWas() async {
+        let player = await playing()
+        for path in ["pause", "play"] { spotify.stub("PUT", "me/player/\(path)", .noContent) }
+        spotify.stub("POST", "me/player/next", .noContent)
+
+        await spotify.tokens.hold()
+        player.togglePlayPause()
+        player.togglePlayPause()
+        player.skipToNext()
+        // The skip plays the next song, whatever the first pause did.
+        player.togglePlayPause()
+        #expect(await waitUntil { await spotify.tokens.waiting == 2 })
+        await spotify.tokens.releaseAll()
+
+        #expect(await waitUntil { spotify.requests("PUT", "me/player/pause").count == 2 })
+    }
+
+    @Test func saysWhenSpotifyHasTurnedShuffleOn() async {
+        let player = await playing()
+        spotify.stub("PUT", "me/player/shuffle", .noContent, .failure(.timedOut), .error(403))
+        var applied = 0
+        let watcher = player.shuffleApplied.sink { applied += 1 }
+        defer { watcher.cancel() }
+
+        await spotify.tokens.hold()
+        player.setShuffle(true)
+        #expect(await waitUntil { await spotify.tokens.waiting == 1 })
+        #expect(applied == 0)
+        await spotify.tokens.releaseAll()
+        #expect(await waitUntil { applied == 1 })
+
+        // It may have been, without an answer; refused, it wasn't.
+        player.setShuffle(false)
+        #expect(await waitUntil { applied == 2 })
+        player.setShuffle(true)
+        #expect(await waitUntil { spotify.requests("PUT", "me/player/shuffle").count == 3 })
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(applied == 2)
+    }
+
     @Test func aTimeoutIsLeftToTheNextPoll() {
         // Spotify may have done it.
         #expect(!SpotifyPlayerService.wasNotCarriedOut(URLError(.timedOut)))
@@ -208,6 +367,45 @@ struct SpotifyPlayerServiceTests {
         #expect(!player.hasAnswered)
     }
 
+    /// The session ends, or Log Out is tapped, while the account is fetched.
+    @Test(arguments: [true, false]) func signingOutDuringAPollLeavesNoMessage(isRevoked: Bool) async {
+        let auth = SpotifyAuthService(storage: MemoryTokenStorage.signedIn(), session: spotify.session)
+        let player = SpotifyPlayerService(api: spotify.api, auth: auth, followsAppVisibility: false)
+        await spotify.tokens.hold()
+        let poll = Task { await player.pollOnce() }
+        #expect(await waitUntil { await spotify.tokens.waiting == 1 })
+
+        auth.logout()
+        player.stop()
+        if isRevoked { spotify.stub("GET", "me", .error(401)) }
+        await spotify.tokens.releaseAll()
+        await poll.value
+
+        #expect(player.statusMessage == nil)
+        #expect(spotify.requests("GET", "me/player").isEmpty)
+    }
+
+    @Test func aPollThatCantReachSpotifyDoesntAskTwice() async {
+        spotify.stub("GET", "me", .failure(.timedOut))
+        let player = makePlayer()
+
+        await player.pollOnce()
+
+        #expect(player.statusMessage != nil)
+        #expect(spotify.requests("GET", "me/player").isEmpty)
+    }
+
+    /// For accounts missing from the app's user list.
+    @Test func anAccountThatCantBeReadStillPolls() async {
+        spotify.stub("GET", "me", .error(403))
+        spotify.stub("GET", "me/player", Self.state())
+        let player = makePlayer()
+
+        await player.pollOnce()
+
+        #expect(player.track?.id == "tr1")
+    }
+
     @Test func aPodcastIsToldApartFromNothing() async {
         spotify.stub(
             "GET", "me/player",
@@ -245,19 +443,24 @@ struct CommandLanesTests {
     @Test func theNextWaitsAndOnlyTheNewestGoes() async {
         let lanes = CommandLanes()
         let log = Log()
-        #expect(!lanes.run(in: .volume, log.command("10")))
-        #expect(!lanes.run(in: .volume, log.command("20")))
+        var dropped: [String] = []
+        lanes.run(in: .volume, dropped: { dropped.append("10") }, log.command("10"))
+        lanes.run(in: .volume, dropped: { dropped.append("20") }, log.command("20"))
+        #expect(dropped.isEmpty)
         // 30 takes 20's place.
-        #expect(lanes.run(in: .volume, log.command("30")))
+        lanes.run(in: .volume, dropped: { dropped.append("30") }, log.command("30"))
+        #expect(dropped == ["20"])
         #expect(await waitUntil { log.started == ["10"] })
 
         log.end("10")
         #expect(await waitUntil { log.started == ["10", "30"] })
         log.end("30")
 
-        // The lane is free again.
-        #expect(await waitUntil { lanes.run(in: .volume, log.command("40")); return log.started.last == "40" })
+        #expect(await waitUntil { !lanes.isBusy(.volume) })
+        lanes.run(in: .volume, log.command("40"))
+        #expect(await waitUntil { log.started.last == "40" })
         log.end("40")
+        #expect(dropped == ["20"])
     }
 
     @Test func kindsDontWaitForEachOther() async {
@@ -274,8 +477,10 @@ struct CommandLanesTests {
         let lanes = CommandLanes()
         let log = Log()
         lanes.run(in: .seek, log.command("a"))
-        lanes.run(in: .seek, log.command("b"))
-        #expect(lanes.dropWaiting() == 1)
+        var dropped = 0
+        lanes.run(in: .seek, dropped: { dropped += 1 }, log.command("b"))
+        lanes.dropAllWaiting()
+        #expect(dropped == 1)
         #expect(await waitUntil { log.started == ["a"] })
         log.end("a")
         try? await Task.sleep(for: .milliseconds(30))
