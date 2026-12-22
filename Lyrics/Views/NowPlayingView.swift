@@ -588,6 +588,8 @@ struct NowPlayingView: View {
                 }
             }
         }
+        // Any larger, and they'd leave the title beside them a letter or two.
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }
 }
 
