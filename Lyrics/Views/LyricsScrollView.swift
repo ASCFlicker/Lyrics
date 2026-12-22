@@ -413,6 +413,12 @@ private struct LyricLineView: View {
     /// The user is scrolling through the lyrics, so every line is sharp and easy to read.
     let isBrowsing: Bool
 
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    private var look: LyricLineLook {
+        LyricLineLook(offset: offset, isBrowsing: isBrowsing, increasedContrast: contrast == .increased)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(text)
@@ -420,12 +426,12 @@ private struct LyricLineView: View {
             if let romanized {
                 Text(romanized)
                     .font(isLarge ? .title2.weight(.semibold) : .title3.weight(.semibold))
-                    .opacity(0.75)
+                    .opacity(look.romanizedOpacity)
             }
             if let translated {
                 Text(translated)
                     .font(isLarge ? .title2 : .title3)
-                    .opacity(0.65)
+                    .opacity(look.translatedOpacity)
                     .transition(.opacity.combined(with: .blurReplace))
             } else if isTranslating {
                 TranslationShimmer(font: isLarge ? .title2 : .title3, seed: seed)
@@ -434,23 +440,38 @@ private struct LyricLineView: View {
             }
         }
         .animation(.easeOut(duration: 0.35), value: translated)
-        .foregroundStyle(.white.opacity(opacity))
-        .blur(radius: blur)
+        .foregroundStyle(.white.opacity(look.opacity))
+        .blur(radius: look.blur)
         .scaleEffect(offset == 0 ? 1 : 0.94, anchor: .leading)
         .frame(maxWidth: .infinity, alignment: .leading)
         .animation(.spring(response: 0.5, dampingFraction: 0.85), value: offset)
     }
+}
 
-    private var opacity: Double {
-        switch offset {
+/// How far a lyric line steps back from the one being sung. With Increase Contrast, every line can
+/// be read, and the sung one still stands out by its size and its full white.
+struct LyricLineLook: Equatable {
+    /// 0 for the line being sung, negative for sung lines, positive for upcoming ones.
+    var offset: Int
+    var isBrowsing: Bool
+    var increasedContrast: Bool
+
+    /// The white text's opacity.
+    var opacity: Double {
+        let isReadable = isBrowsing || increasedContrast
+        return switch offset {
         case 0: 1
-        case ..<0: isBrowsing ? 0.6 : 0.28
-        default: isBrowsing ? 0.75 : 0.45
+        case ..<0: isReadable ? 0.6 : 0.28
+        default: isReadable ? 0.75 : 0.45
         }
     }
 
-    private var blur: CGFloat {
-        offset == 0 || isBrowsing ? 0 : min(CGFloat(abs(offset)) * 0.4, 1.6)
+    /// The romanization's and the translation's, on top of the line's own.
+    var romanizedOpacity: Double { BackdropShade.textOpacity(0.75, increasedContrast: increasedContrast) }
+    var translatedOpacity: Double { BackdropShade.textOpacity(0.65, increasedContrast: increasedContrast) }
+
+    var blur: CGFloat {
+        offset == 0 || isBrowsing || increasedContrast ? 0 : min(CGFloat(abs(offset)) * 0.4, 1.6)
     }
 }
 
@@ -530,9 +551,10 @@ private struct InstrumentalDots: View {
     }
 }
 
-/// Centered glass card for loading, empty, and error states. Where the lyrics have little height,
-/// as beside or under the enlarged art, it's a line or two with its button beside the text, so
-/// it doesn't cover the title and controls below.
+/// Centered glass card for loading, empty, and error states. Where the lyrics have less height,
+/// as under the enlarged art, or the text is large, it's the text in small type with its button,
+/// which scrolls if it has to. In a low place, as beside the enlarged art on an iPhone, it's a
+/// line or two with the button beside the text. It never covers the title and controls below.
 struct LyricsStatusView: View {
     /// `nil` shows a spinner.
     let symbol: String?
@@ -548,6 +570,15 @@ struct LyricsStatusView: View {
     var body: some View {
         ViewThatFits(in: .vertical) {
             card
+            smallCard
+                .modifier(SmallCardGlass())
+            ScrollView {
+                smallCard
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            // Its own ideal height is all of the text, which is what didn't fit.
+            .frame(idealHeight: 100)
+            .modifier(SmallCardGlass())
             row(lines: 2)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 5)
@@ -589,6 +620,40 @@ struct LyricsStatusView: View {
         .glassEffect(.regular, in: .rect(cornerRadius: 28))
         // Room for the glass's edge.
         .padding(.vertical, 8)
+    }
+
+    /// The card in small type, without its symbol.
+    private var smallCard: some View {
+        VStack(spacing: 8) {
+            Text(text)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+            if let action {
+                Button(action: action.perform) {
+                    Text(action.title)
+                }
+                .buttonStyle(.glass)
+            } else if symbol == nil {
+                ProgressView()
+                    .controlSize(.small)
+                    .tint(.white)
+            }
+        }
+        .font(.footnote.weight(.semibold))
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 18)
+        .padding(.vertical, 12)
+    }
+
+    private struct SmallCardGlass: ViewModifier {
+        func body(content: Content) -> some View {
+            content
+                .frame(maxWidth: 340)
+                .clipShape(.rect(cornerRadius: 22))
+                .glassEffect(.regular, in: .rect(cornerRadius: 22))
+                // Room for the glass's edge.
+                .padding(.vertical, 4)
+        }
     }
 
     /// The card's pieces side by side, in small type.

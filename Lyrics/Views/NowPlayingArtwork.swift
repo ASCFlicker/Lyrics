@@ -79,8 +79,9 @@ final class NowPlayingArtwork {
 
 /// When album art that failed to load is asked for again.
 enum ArtworkRetry {
-    /// How often the browse screens' rows and the mini player ask for art before settling for
-    /// the placeholder. A few times only, since a whole list of them can fail together.
+    /// How often the browse screens' rows ask for art before settling for the placeholder. A few
+    /// times only, since a whole list of them can fail together. The mini player, which is only
+    /// one and stays up for whole albums, keeps asking.
     static let browseTries = 3
 
     /// How long to wait after `failures` tries in a row have failed: 3 seconds, then twice as

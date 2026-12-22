@@ -111,7 +111,7 @@ struct PhoneLandscapeLayoutTests {
         let title = PhoneLandscapeMetrics.enlargedTitle(above: controls, top: top, height: 49)
         #expect(title.minY - 8 - top < 44 + 56)
 
-        #expect(!EnlargedArtwork.fitsQueue(isLarge: false, isLandscape: true))
+        #expect(!EnlargedArtwork.fitsQueue(in: bounds.size, isLarge: false, isLandscape: true))
         // The usual arrangement has the screen's height for it.
         let usual = PhoneLandscapeMetrics.lyricsTop(in: bounds, buttonsHeight: 54)
         #expect(bounds.maxY - usual > 44 + 56 * 3)

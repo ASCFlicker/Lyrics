@@ -246,6 +246,8 @@ struct DeviceButton: View {
     /// button. Now Playing does: its button moves between the header and the side toolbar as
     /// iPhone Duo turns, and a picker the button presented would close with the old button.
     var picker: Binding<Bool>? = nil
+    /// Whether there's room for the device's name here, in a layout large enough to show it.
+    var hasRoomForName = true
 
     @ObservedObject private var store = DeviceStore.shared
     @ObservedObject private var player = SpotifyPlayerService.shared
@@ -258,7 +260,7 @@ struct DeviceButton: View {
 
     var body: some View {
         let remote = store.remoteActiveDevice
-        let name = Self.shownName(of: remote, isLargeLayout: isLargeLayout)
+        let name = Self.shownName(of: remote, isLargeLayout: isLargeLayout && hasRoomForName)
         styled(button(remote: remote, name: name), hasName: name != nil)
             .accessibilityLabel("Devices")
             .accessibilityValue(remote.map { "Playing on \($0.name)" } ?? "")
@@ -329,8 +331,7 @@ struct DeviceButton: View {
                     Text(name)
                         .font(.caption.weight(.semibold))
                         .lineLimit(1)
-                        .frame(maxWidth: 120)
-                        .fixedSize(horizontal: false, vertical: true)
+                        .atMost(width: 120)
                 }
             }
             .foregroundStyle(Tint(style: style, remote: remote).shapeStyle)
@@ -469,5 +470,29 @@ final class DevicePickerPresenter: DeviceChooser {
             dismiss = nil
             continuation.resume(returning: device)
         }
+    }
+}
+
+extension View {
+    /// As wide as it needs to be, up to `width`. `frame(maxWidth:)` would take all of it, even for
+    /// a short text.
+    func atMost(width: CGFloat) -> some View {
+        AtMostWidth(width: width) { self }
+    }
+}
+
+private struct AtMostWidth: Layout {
+    let width: CGFloat
+
+    private func limited(_ proposal: ProposedViewSize) -> ProposedViewSize {
+        ProposedViewSize(width: min(proposal.width ?? width, width), height: proposal.height)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        subviews.first?.sizeThatFits(limited(proposal)) ?? .zero
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
     }
 }

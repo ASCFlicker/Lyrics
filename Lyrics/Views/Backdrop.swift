@@ -133,6 +133,8 @@ struct ArtworkView: View {
     var url: URL?
     var cornerRadius: CGFloat = 12
     var hasShadow = true
+    /// How often to ask for the art before settling for the placeholder.
+    var tries = ArtworkRetry.browseTries
     /// Shown when there's no image: `music.note` for songs, `person.fill` for artists, and so on.
     var placeholderSymbol = "music.note"
 
@@ -143,8 +145,15 @@ struct ArtworkView: View {
         self.cornerRadius = cornerRadius
     }
 
-    init(url: URL?, cornerRadius: CGFloat = 6, hasShadow: Bool = false, placeholderSymbol: String = "music.note") {
+    init(
+        url: URL?,
+        cornerRadius: CGFloat = 6,
+        hasShadow: Bool = false,
+        placeholderSymbol: String = "music.note",
+        tries: Int = ArtworkRetry.browseTries
+    ) {
         self.url = url
+        self.tries = tries
         self.cornerRadius = cornerRadius
         self.hasShadow = hasShadow
         self.placeholderSymbol = placeholderSymbol
@@ -180,7 +189,7 @@ struct ArtworkView: View {
                     return
                 }
                 loaded = nil
-                let image = await ArtworkRetry.image(tries: ArtworkRetry.browseTries, fetch: {
+                let image = await ArtworkRetry.image(tries: tries, fetch: {
                     await ArtworkCache.shared.image(for: url)
                 })
                 guard !Task.isCancelled else { return }

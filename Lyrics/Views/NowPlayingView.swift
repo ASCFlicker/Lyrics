@@ -37,6 +37,7 @@ struct NowPlayingView: View {
     #endif
     @Environment(AppNavigation.self) private var navigation: AppNavigation?
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.dynamicTypeSize) private var typeSize
     /// iPhone Duo's hinge is part way open, standing on a table or held like a book, so the
     /// layout keeps its pieces off the crease.
     @State private var isHalfOpen = false
@@ -49,7 +50,7 @@ struct NowPlayingView: View {
 
     var body: some View {
         GeometryReader { geo in
-            let isLandscape = geo.size.width > geo.size.height
+            let isLandscape = NowPlayingLayout.isLandscape(geo.size, isLarge: isLarge)
             // The safe area's insets: the top one is zero in landscape on iPhone, where the
             // status bar goes away, and with all four the whole screen, and so iPhone Duo's
             // crease, can be found. Read here, so they're never a pass behind the size.
@@ -57,7 +58,10 @@ struct NowPlayingView: View {
             let bounds = CGRect(origin: .zero, size: geo.size)
             let fold = isLarge ? NowPlayingFold.resolve(isHalfOpen: isHalfOpen, bounds: bounds, safeArea: safeArea) : nil
             let lyricsOnly = NowPlayingFold.offersLyricsOnly(isLandscape: isLandscape, fold: fold)
-            layout(isLandscape: isLandscape, lyricsOnly: lyricsOnly, fold: fold, safeArea: safeArea, chrome: chrome)
+            let fitsQueue = fold != nil || EnlargedArtwork.fitsQueue(
+                in: geo.size, isLarge: isLarge, isLandscape: isLandscape, hasLargestType: typeSize.isAccessibilitySize
+            )
+            layout(isLandscape: isLandscape, lyricsOnly: lyricsOnly, fitsQueue: fitsQueue, fold: fold, safeArea: safeArea, chrome: chrome)
                 .overlay(alignment: .leading) {
                     if lyricsOnly && playerHidden {
                         showPlayerEdge
@@ -161,17 +165,18 @@ struct NowPlayingView: View {
     /// art slides and resizes them into place.
     ///
     /// `lyricsOnly` says the player can be swiped away for the lyrics alone, as in landscape,
-    /// except when iPhone Duo is folded like a book. `fold` is where it's folded, if it is.
+    /// except when iPhone Duo is folded like a book. `fitsQueue` says the enlarged art leaves the
+    /// queue room. `fold` is where it's folded, if it is.
     private func layout(
         isLandscape: Bool,
         lyricsOnly: Bool,
+        fitsQueue: Bool,
         fold: NowPlayingFold?,
         safeArea: EdgeInsets,
         chrome: NowPlayingChrome
     ) -> some View {
         let style = trackInfoStyle(isLandscape: isLandscape)
         let typeLimit = isLandscape && !isLarge ? PhoneLandscapeMetrics.largestType : .accessibility5
-        let fitsQueue = EnlargedArtwork.fitsQueue(isLarge: isLarge, isLandscape: isLandscape)
         let enlarged = EnlargedArtwork.isShown(artworkEnlarged, showsQueue: showsQueue, fitsQueue: fitsQueue)
         let hidesPlayer = lyricsOnly && playerHidden
         let handleBottom = chrome.showsHandle ? NowPlayingHandlePlacement.bottom(safeAreaTop: safeArea.top) : 0
@@ -654,11 +659,39 @@ extension View {
 /// Whether the tapped album art is shown large while the queue is open.
 ///
 /// An iPhone in landscape gives the lyrics beside the large art only a line or two, not enough
-/// for one of the queue's rows under its header. The art goes back to its usual size there while
-/// the queue is open, and grows again when it closes.
+/// for one of the queue's rows under its header, and so do small Mac windows. The art goes back
+/// to its usual size there while the queue is open, and grows again when it closes.
 enum EnlargedArtwork {
-    static func fitsQueue(isLarge: Bool, isLandscape: Bool) -> Bool {
-        isLarge || !isLandscape
+    /// The height the queue needs: its header and two rows. On most iPhones in portrait the large
+    /// art leaves it about this.
+    static let queueHeight: CGFloat = 160
+
+    /// Whether the large art leaves the queue that much, on a screen or in a window of this size.
+    /// `hasLargestType` when the text is one of the accessibility sizes, which make the rows, the
+    /// title and the controls far taller.
+    static func fitsQueue(in size: CGSize, isLarge: Bool, isLandscape: Bool, hasLargestType: Bool = false) -> Bool {
+        guard isLarge || !(isLandscape || hasLargestType) else { return false }
+        return room(in: size, isLarge: isLarge, isLandscape: isLandscape) >= queueHeight
+    }
+
+    /// The height left for the lyrics or the queue, going by the title's and controls' usual
+    /// height, as this is needed before they're measured.
+    private static func room(in size: CGSize, isLarge: Bool, isLandscape: Bool) -> CGFloat {
+        let bounds = CGRect(origin: .zero, size: size)
+        if !isLarge {
+            // All but the art and the lyrics.
+            let room = size.height - 240
+            return room - PhonePortraitMetrics.enlargedArtworkSide(in: bounds, room: room)
+        }
+        let titleAndControls: CGFloat = 240
+        guard isLandscape else {
+            // The header above the art, and the gaps.
+            return size.height - PadPortraitMetrics.enlargedArtworkSide(in: bounds) - 124 - titleAndControls
+        }
+        let top = PadLandscapeMetrics.lyricsTop(in: bounds, buttonsHeight: nil) + PhoneLandscapeMetrics.minimumButtonsHeight
+        let side = PadLandscapeMetrics.enlargedArtworkSide(in: bounds, top: top, controlsWidth: 288)
+        // The art is centered below the buttons, and the controls end level with it.
+        return (size.height - top + side) / 2 - titleAndControls - 32
     }
 
     static func isShown(_ enlarged: Bool, showsQueue: Bool, fitsQueue: Bool) -> Bool {
@@ -1012,6 +1045,14 @@ enum PadLandscapeMetrics {
     }
 }
 
+/// iPad's portrait Now Playing.
+enum PadPortraitMetrics {
+    /// The enlarged art's side: a share of the screen.
+    static func enlargedArtworkSide(in bounds: CGRect) -> CGFloat {
+        min(bounds.width - 96, bounds.height * 0.36)
+    }
+}
+
 /// Places the Now Playing screen, normally and with the album art enlarged. A layout rather
 /// than stacks, so when the art is tapped each piece keeps its identity and glides to its new
 /// frame; switching between two stacks would crossfade two copies of every piece, including
@@ -1036,6 +1077,14 @@ struct NowPlayingLayout: Layout {
     var safeArea: EdgeInsets
     /// This is the iPhone's player over the whole screen, not a section beside a sidebar.
     var coversScreen = true
+
+    /// Whether a screen or window of this size gets the landscape arrangements: wider than it's
+    /// tall, and with room for the lyrics beside the player. A small Mac window that's nearly
+    /// square has room for them only below it. iPhones on their side, which are narrow too, are
+    /// all lower than that window can be, and too low for the portrait arrangements.
+    static func isLandscape(_ size: CGSize, isLarge: Bool) -> Bool {
+        size.width > size.height && (isLarge || size.height < 440 || size.width >= 600)
+    }
 
     /// The pieces, from the one furthest back to the one in front.
     enum Piece: Int {
@@ -1070,7 +1119,7 @@ struct NowPlayingLayout: Layout {
                 pieces[piece] = subview
             }
         }
-        let isLandscape = bounds.width > bounds.height
+        let isLandscape = Self.isLandscape(bounds.size, isLarge: isLarge)
         let fold = isLarge ? NowPlayingFold.resolve(isHalfOpen: isHalfOpen, bounds: bounds, safeArea: safeArea) : nil
         var frames = switch (fold, isLarge, isLandscape) {
         case (.tabletop(let creaseY), _, _): tabletop(in: bounds, creaseY: creaseY, pieces)
@@ -1272,7 +1321,7 @@ struct NowPlayingLayout: Layout {
                 width: buttonsSize.width,
                 height: buttonsSize.height
             )
-            let side = min(bounds.width - 96, bounds.height * 0.36)
+            let side = PadPortraitMetrics.enlargedArtworkSide(in: bounds)
             let column = min(bounds.width - 96, 640)
             let columnX = bounds.midX - column / 2
             let artwork = CGRect(x: bounds.midX - side / 2, y: headerY + smallSide + 4, width: side, height: side)

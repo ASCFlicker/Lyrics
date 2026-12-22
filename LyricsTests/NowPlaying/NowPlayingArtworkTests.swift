@@ -200,6 +200,15 @@ struct NowPlayingArtworkTests {
         #expect(artwork.image != nil)
     }
 
+    /// The mini player shows one cover for a whole album, so it outlasts a longer dropout.
+    @Test func theMiniPlayersArtComesBackAfterManyFailures() async throws {
+        let cover = try image()
+        var answers: [PlatformImage?] = [nil, nil, nil, nil, cover]
+        let loaded = await ArtworkRetry.image(tries: .max, fetch: { answers.removeFirst() }, sleep: { _ in })
+        #expect(loaded === cover)
+        #expect(answers.isEmpty)
+    }
+
     @Test func browseArtSettlesForThePlaceholderAfterAFewTries() async {
         let stage = Stage()
         var failures = 0
