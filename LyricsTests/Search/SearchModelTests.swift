@@ -333,12 +333,15 @@ struct SearchCategoryLoaderTests {
         let loader = SearchCategoryLoader(query: "night", type: .track, firstPage: first, api: spotify.api)
         spotify.stub("GET", "search", .error(500), .fixture("search_tracks_page2"))
 
-        await loader.loadMore()
-        #expect(loader.stoppedShort)
+        // The rows ask together as they come up, and only the first one's request goes out.
+        await withTaskGroup { group in
+            for index in 0..<2 { group.addTask { await loader.loadMore(after: index) } }
+        }
+        #expect(loader.stoppedShort == .failed)
         #expect(loader.items.count == 2)
 
         await loader.loadMore()
-        #expect(!loader.stoppedShort)
+        #expect(loader.stoppedShort == nil)
         #expect(loader.items.count == 3)
     }
 
@@ -349,7 +352,7 @@ struct SearchCategoryLoaderTests {
 
         await loader.loadMore()
 
-        #expect(loader.stoppedShort)
+        #expect(loader.stoppedShort == .nothingNew)
         #expect(spotify.requests("GET", "search").count == 1 + SearchCategoryLoader.maxPagesWithoutNew)
     }
 

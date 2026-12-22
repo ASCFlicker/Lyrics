@@ -33,8 +33,8 @@ final class LibraryPager<Item: Decodable & Sendable>: ObservableObject {
     private var isReloading = false
     /// The first page is loading because the list was out of date.
     private var isReloadingStale = false
-    /// A later page was loading when the first page's load stopped it, so it's asked for again
-    /// if the rows that wanted it are still up.
+    /// A later page was loading when the first page's load stopped it, so it's asked for again:
+    /// the rows that wanted it may still be up, and wouldn't.
     private var stoppedLoadingMore = false
     private var reloadWaiters: [CheckedContinuation<Void, Never>] = []
     /// Bumped when an item is put in or taken out here, which shifts where the next page starts.
@@ -71,8 +71,9 @@ final class LibraryPager<Item: Decodable & Sendable>: ObservableObject {
             // was picked), and their load ends with them.
             await loadFirstPage(keepingPlace: false)
         case .loaded:
-            // Also while it reloads for that, for the same reason.
-            if isStale || isReloadingStale { await loadFirstPage(keepingPlace: true) }
+            // It's loading for that already, but maybe only until the one who asked is gone.
+            if isReloadingStale { await reloadFinished() }
+            if isStale { await loadFirstPage(keepingPlace: true) }
         }
     }
 
@@ -115,7 +116,6 @@ final class LibraryPager<Item: Decodable & Sendable>: ObservableObject {
                 lastPage = lastPage?.movingNext(by: merged.count - items.count)
                 items = merged
             } else {
-                stoppedLoadingMore = false
                 lastPage = page
                 items = page?.items ?? []
             }
@@ -133,7 +133,6 @@ final class LibraryPager<Item: Decodable & Sendable>: ObservableObject {
                 // isn't a failure: the next `loadIfNeeded` starts over.
                 if state.isLoading { state = .idle }
                 isStale = isStale || wasStale
-                stoppedLoadingMore = false
                 return nil
             }
             if state.value == nil {
@@ -152,7 +151,6 @@ final class LibraryPager<Item: Decodable & Sendable>: ObservableObject {
         let waiters = reloadWaiters
         reloadWaiters = []
         for waiter in waiters { waiter.resume() }
-        // The rows at the end are up already, so none of them would ask for the page again.
         if stoppedLoadingMore {
             stoppedLoadingMore = false
             Task { await loadMore() }

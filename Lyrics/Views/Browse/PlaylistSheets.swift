@@ -108,7 +108,7 @@ struct AddToPlaylistSheet: View {
                 ForEach(Array(model.playlists.enumerated()), id: \.element.id) { index, playlist in
                     PlaylistPickerRow(playlist: playlist, isAdding: addingTo == playlist.id)
                     .rowTap {
-                        // A second tap before the list is disabled.
+                        // A second tap, before the list is disabled.
                         guard addingTo == nil, added == nil else { return }
                         addingTo = playlist.id
                         Task { await add(to: playlist) }

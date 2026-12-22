@@ -117,6 +117,8 @@ final class ArtistPageModel: ObservableObject {
             let loaded = try await api.artist(id: id)
             guard generation == self.generation else { return }
             artist = loaded
+            // Along with the state, or the page says there are none while the follow check runs.
+            isLoadingShelves = true
             state = .loaded(())
         } catch {
             guard generation == self.generation else { return }
@@ -134,12 +136,10 @@ final class ArtistPageModel: ObservableObject {
             return
         }
 
+        defer { if generation == self.generation { isLoadingShelves = false } }
         do {
             try await following
             guard generation == self.generation else { return }
-
-            isLoadingShelves = true
-            defer { if generation == self.generation { isLoadingShelves = false } }
             for group in ArtistAlbumGroup.allCases {
                 try Task.checkCancellation()
                 let shelf = try await firstShelf(group)

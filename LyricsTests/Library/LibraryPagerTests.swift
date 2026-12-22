@@ -289,6 +289,46 @@ struct LibraryPagerTests {
         #expect(offsets.last == "102")
     }
 
+    /// With only the first page loaded, the reload replaces it with rows that are up already.
+    @Test func aRefreshWhileTheNextPageLoadsGoesOnToThatPage() async {
+        spotify.stub("GET", "me/tracks") { request in
+            .json(request.query["offset"] == nil
+                ? LibraryTestData.savedTracksPage(0..<50, total: 120, hasNext: true)
+                : LibraryTestData.savedTracksPage(50..<100, total: 120, hasNext: true))
+        }
+        let pager = makePager()
+        await pager.loadIfNeeded()
+
+        await spotify.tokens.hold()
+        let more = Task { await pager.loadMore(after: 49) }
+        #expect(await waitUntil { await spotify.tokens.waiting == 1 })
+        let reload = Task { await pager.reload() }
+        #expect(await waitUntil { await spotify.tokens.waiting == 2 })
+        await spotify.tokens.releaseAll()
+        _ = await reload.value
+        await more.value
+
+        #expect(await waitUntil { pager.items.count == 100 })
+    }
+
+    @Test func aSongRemovedWhileItsPageLoadsDoesntComeBack() async {
+        spotify.stub("GET", "me/tracks", page(0..<50, of: 119))
+        let pager = makePager()
+        await pager.loadIfNeeded()
+        spotify.stub("GET", "me/tracks", page(50..<100, of: 119), page(51..<101, of: 118))
+
+        await spotify.tokens.hold()
+        let more = Task { await pager.loadMore() }
+        #expect(await waitUntil { await spotify.tokens.waiting == 1 })
+        pager.remove(1) { $0.track.id == "t50" }
+        await spotify.tokens.releaseAll()
+        _ = await more.value
+
+        #expect(!pager.items.contains { $0.track.id == "t50" })
+        #expect(pager.items.count == 100)
+        #expect(pager.total == 118)
+    }
+
     @Test func pickingAnotherOrderDuringAReloadStillGetsWhatsNew() async {
         spotify.stub("GET", "me/tracks", page(1..<4, of: 3, hasNext: false))
         let pager = makePager()
@@ -307,6 +347,18 @@ struct LibraryPagerTests {
         await alphabetical.value
 
         #expect(pager.items.map(\.track.id) == ids(0..<4))
+        // Whoever asks while it reloads for someone who stays doesn't ask Spotify twice.
+        pager.markStale()
+        await spotify.tokens.hold()
+        let count = offsets.count
+        let first = Task { await pager.loadIfNeeded() }
+        #expect(await waitUntil { await spotify.tokens.waiting == 1 })
+        let second = Task { await pager.loadIfNeeded() }
+        for _ in 0..<5 { await Task.yield() }
+        await spotify.tokens.releaseAll()
+        await first.value
+        await second.value
+        #expect(offsets.count == count + 1)
     }
 
     @Test func movingANextLinkKeepsTheRestOfIt() {

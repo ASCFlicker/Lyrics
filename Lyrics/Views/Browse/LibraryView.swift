@@ -366,6 +366,8 @@ struct LibraryPagedRows<Item: Decodable & Sendable, ID: Hashable, Row: View>: Vi
 struct LibraryPagingRow: View {
     let isLoading: Bool
     let hasFailed: Bool
+    /// Nothing went wrong, but it takes a tap to go on.
+    var hasPaused = false
     let retry: () -> Void
 
     var body: some View {
@@ -385,6 +387,12 @@ struct LibraryPagingRow: View {
             .frame(maxWidth: .infinity)
             .padding(.vertical, 8)
             .listRowSeparator(.hidden)
+        } else if hasPaused {
+            Button("Load More", action: retry)
+                .buttonStyle(.glass)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 8)
+                .listRowSeparator(.hidden)
         }
     }
 }

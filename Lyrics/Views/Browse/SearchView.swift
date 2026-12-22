@@ -160,7 +160,7 @@ struct SearchCategoryView: View {
                 SearchResultRow(item: item) { SearchHistory.shared.add(loader.query) }
                     .task { await loader.loadMore(after: index) }
             }
-            LibraryPagingRow(isLoading: loader.isLoadingMore, hasFailed: loader.stoppedShort) {
+            LibraryPagingRow(isLoading: loader.isLoadingMore, hasFailed: loader.stoppedShort == .failed, hasPaused: loader.stoppedShort == .nothingNew) {
                 Task { await loader.loadMore() }
             }
         }

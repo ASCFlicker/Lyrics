@@ -258,6 +258,8 @@ struct ArtistPageModelTests {
         await library.tokens.hold()
         let first = Task { await model.loadIfNeeded() }
         #expect(await waitUntil { model.artist != nil })
+        // Rather than "No releases to show."
+        #expect(model.isLoadingShelves)
 
         first.cancel()
         let second = Task { await model.loadIfNeeded() }
