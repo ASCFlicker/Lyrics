@@ -5,13 +5,29 @@ actor LyricsService {
 
     /// Saved synced lyrics are used this long before LRCLIB is asked again; they rarely change.
     private static let syncedMaxAge: TimeInterval = 90 * 24 * 60 * 60
-    /// Saved plain or instrumental lyrics are checked again sooner, as someone may have synced them.
+    /// Saved plain or instrumental lyrics are checked again sooner, as someone may have synced them,
+    /// and so are ones found by search alone, which may not be the best copy.
     private static let plainMaxAge: TimeInterval = 7 * 24 * 60 * 60
     /// How long a refresh of saved lyrics may take in all before settling for them, rather than
     /// the system's 60 s per request while lyrics already on the device wait to show.
     private static let refreshTimeout: TimeInterval = 5
 
     private var cache: [String: [LyricLine]] = [:]
+    private let session: URLSession
+    private let store: LyricsCache
+
+    /// Tests pass a stubbed `session` and a `store` of their own.
+    init(session: URLSession = .shared, store: LyricsCache = .shared) {
+        self.session = session
+        self.store = store
+    }
+
+    /// What LRCLIB has for a song.
+    private struct Found {
+        let lines: [LyricLine]
+        /// The exact lookup failed, so these are only search's best.
+        var exactLookupFailed = false
+    }
 
     func lyrics(for track: Track) async throws -> [LyricLine] {
         #if DEBUG
@@ -21,18 +37,18 @@ actor LyricsService {
         if let cached = cache[key] {
             return cached
         }
-        let saved = await LyricsCache.shared.savedLines(for: track.id)
-        if let saved, Self.isFresh(saved.lines, savedAt: saved.savedAt) {
+        let saved = await store.savedLines(for: track.id)
+        if let saved, Self.isFresh(saved.lines, savedAt: saved.savedAt, exactLookupFailed: saved.exactLookupFailed) {
             cache[key] = saved.lines
             return saved.lines
         }
 
-        let fetched: [LyricLine]
+        let found: Found
         do {
             if saved == nil {
-                fetched = try await fetch(track: track, timeout: nil)
+                found = try await fetch(track: track, timeout: nil)
             } else {
-                fetched = try await fetch(track: track, within: Self.refreshTimeout)
+                found = try await fetch(track: track, within: Self.refreshTimeout)
             }
         } catch {
             // A skip or Try Again cancelled this load, which says nothing about LRCLIB; keeping the
@@ -45,32 +61,35 @@ actor LyricsService {
             cache[key] = saved.lines
             return saved.lines
         }
-        if let saved, saved.lines.first?.isSynced == true, fetched.first?.isSynced != true {
+        if let saved, saved.lines.first?.isSynced == true, found.lines.first?.isSynced != true {
             // Plain lyrics come back when the search that found the synced copy fails or misses it
             // this time; synced lyrics don't go bad, so keep them and count them as checked.
             cache[key] = saved.lines
-            await LyricsCache.shared.setLines(saved.lines, for: track.id)
+            await store.setLines(saved.lines, for: track.id, exactLookupFailed: found.exactLookupFailed)
             return saved.lines
         }
-        cache[key] = fetched
-        await LyricsCache.shared.setLines(fetched, for: track.id)
-        return fetched
+        cache[key] = found.lines
+        await store.setLines(found.lines, for: track.id, exactLookupFailed: found.exactLookupFailed)
+        return found.lines
     }
 
     /// Whether saved lyrics can be used as they are, without asking LRCLIB again.
-    private static func isFresh(_ lines: [LyricLine], savedAt: Date?) -> Bool {
+    static func isFresh(_ lines: [LyricLine], savedAt: Date?, exactLookupFailed: Bool?) -> Bool {
         // Saved before dates were kept, by a parser that dropped the empty lines marking where a
         // line ends (and with them instrumental breaks), so fetched once more.
         guard let savedAt else { return false }
         let isSynced = lines.contains { $0.isSynced }
-        return Date().timeIntervalSince(savedAt) < (isSynced ? syncedMaxAge : plainMaxAge)
+        // Songs saved before this was kept may be a romanized copy that search picked for a song in
+        // another script, which would look like any other lyrics in Latin script.
+        let mayNotBeBest = exactLookupFailed ?? !Romanizer.isInNonLatinScript(lines)
+        return Date().timeIntervalSince(savedAt) < (isSynced && !mayNotBeBest ? syncedMaxAge : plainMaxAge)
     }
 
-    /// `fetch(track:timeout:)`, given up on after `seconds` in all. A fetch can take two requests,
+    /// `fetch(track:timeout:)`, given up on after `seconds` in all. A fetch can take a few requests,
     /// and a request's timeout only counts time without data, so per-request limits alone could
     /// keep saved lyrics waiting far longer.
-    private func fetch(track: Track, within seconds: TimeInterval) async throws -> [LyricLine] {
-        try await withThrowingTaskGroup(of: [LyricLine].self) { group in
+    private func fetch(track: Track, within seconds: TimeInterval) async throws -> Found {
+        try await withThrowingTaskGroup(of: Found.self) { group in
             group.addTask { try await self.fetch(track: track, timeout: seconds) }
             group.addTask {
                 try await Task.sleep(for: .seconds(seconds))
@@ -78,50 +97,64 @@ actor LyricsService {
             }
             // Whichever finishes first decides; the other is cancelled.
             defer { group.cancelAll() }
-            guard let lines = try await group.next() else { throw URLError(.timedOut) }
-            return lines
+            guard let found = try await group.next() else { throw URLError(.timedOut) }
+            return found
         }
     }
 
     /// `timeout` limits each request, or nil for the system's default.
-    private func fetch(track: Track, timeout: TimeInterval?) async throws -> [LyricLine] {
+    private func fetch(track: Track, timeout: TimeInterval?) async throws -> Found {
         // /api/get is often overloaded (503) while /api/search still answers,
         // so a failed exact lookup falls through to search.
-        var plain: [LyricLine]?
+        var unsynced: [LyricLine]?
+        var exactLookupFailed = false
         do {
-            if let record = try await fetchExact(track: track, timeout: timeout), let exact = lines(from: record) {
-                if exact.first?.isSynced == true || record.instrumental == true {
-                    return exact
+            if let record = try await fetchExact(track: track, timeout: timeout), let exact = Self.lines(from: record) {
+                if exact.first?.isSynced == true {
+                    return Found(lines: exact)
                 }
-                // Only plain lyrics, but another record of this song (another album, say) may be synced.
-                plain = exact
+                // Only plain lyrics, or marked as an instrumental, which is sometimes a mistake.
+                // Another record of this song (another album, say) may be synced.
+                unsynced = exact
             }
         } catch {
             // Search has the say now: its lyrics, its error, or "not found" if it answers with none.
+            exactLookupFailed = true
         }
 
-        let searched: [LyricLine]?
+        var searched: [LyricLine]?
         do {
-            searched = try await search(track: track, timeout: timeout)
+            searched = try await search(track: track, title: track.name, timeout: timeout)
         } catch {
-            // A cancelled load returns nothing, so its unchecked plain lyrics aren't saved as checked.
-            if let plain, !Task.isCancelled { return plain }
+            // A cancelled load returns nothing, so its unchecked lyrics aren't saved as checked.
+            if let unsynced, !Task.isCancelled { return Found(lines: unsynced) }
             throw error
         }
 
-        if let plain {
-            // Search's best is only worth more than the exact match's plain lyrics when it's synced.
-            if let searched, searched.first?.isSynced == true { return searched }
-            return plain
+        if let unsynced {
+            // Search's best is only worth more than the exact match when it's synced.
+            if let searched, searched.first?.isSynced == true { return Found(lines: searched) }
+            return Found(lines: unsynced)
+        }
+        if searched == nil, let title = Self.baseTitle(of: track.name) {
+            // Nobody added this version, but the song itself may be there at the same length.
+            searched = try await search(track: track, title: title, timeout: timeout)
         }
         guard let searched else { throw LyricsError.notFound }
-        return searched
+        return Found(lines: searched, exactLookupFailed: exactLookupFailed)
+    }
+
+    /// The artist LRCLIB is asked for; nil for one of the user's own files without an artist tag,
+    /// whose artist has an empty name.
+    private static func artist(of track: Track) -> String? {
+        track.artists.map { $0.name.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty }
     }
 
     /// LRCLIB's record for exactly this song, or nil if it has none.
     private func fetchExact(track: Track, timeout: TimeInterval?) async throws -> LRCLIBRecord? {
+        // LRCLIB refuses a lookup without an artist.
+        guard let artist = Self.artist(of: track) else { return nil }
         var components = URLComponents(string: "https://lrclib.net/api/get")!
-        let artist = track.artists.first?.name ?? track.artistNames
         components.queryItems = [
             URLQueryItem(name: "track_name", value: track.name),
             URLQueryItem(name: "artist_name", value: artist),
@@ -135,7 +168,7 @@ actor LyricsService {
         request.setValue("Lyrics/1.0 (iOS)", forHTTPHeaderField: "User-Agent")
         if let timeout { request.timeoutInterval = timeout }
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw LyricsError.badResponse }
         if http.statusCode == 404 { return nil }
         guard (200..<300).contains(http.statusCode) else {
@@ -145,15 +178,15 @@ actor LyricsService {
         return try JSONDecoder().decode(LRCLIBRecord.self, from: data)
     }
 
-    /// The best lyrics among search results as long as the song: synced if any are, else plain
-    /// (or instrumental); nil when none has any.
-    private func search(track: Track, timeout: TimeInterval?) async throws -> [LyricLine]? {
+    /// The best lyrics LRCLIB's search has for `track` under `title`, or nil when it has none.
+    private func search(track: Track, title: String, timeout: TimeInterval?) async throws -> [LyricLine]? {
         var components = URLComponents(string: "https://lrclib.net/api/search")!
-        let artist = track.artists.first?.name ?? track.artistNames
-        components.queryItems = [
-            URLQueryItem(name: "track_name", value: track.name),
-            URLQueryItem(name: "artist_name", value: artist)
-        ]
+        let artist = Self.artist(of: track)
+        var queryItems = [URLQueryItem(name: "track_name", value: title)]
+        if let artist {
+            queryItems.append(URLQueryItem(name: "artist_name", value: artist))
+        }
+        components.queryItems = queryItems
         components.encodePlusSigns()
 
         guard let url = components.url else { return nil }
@@ -161,25 +194,92 @@ actor LyricsService {
         request.setValue("Lyrics/1.0 (iOS)", forHTTPHeaderField: "User-Agent")
         if let timeout { request.timeoutInterval = timeout }
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw LyricsError.badResponse }
         guard (200..<300).contains(http.statusCode) else {
             throw LyricsError.server(http.statusCode)
         }
 
-        let records = try JSONDecoder().decode([LRCLIBRecord].self, from: data)
+        var records = try JSONDecoder().decode([LRCLIBRecord].self, from: data)
         // Search also turns up other versions (live, remixes, covers) and other songs with similar
         // titles; only trust ones as long as this song, as /api/get does.
         let seconds = Double(track.durationMs) / 1000
-        let usable = records
-            .filter { abs(($0.duration ?? 0) - seconds) <= 3 }
-            .compactMap { lines(from: $0) }
-        return usable.first { $0.first?.isSynced == true } ?? usable.first
+        records.removeAll { abs(($0.duration ?? 0) - seconds) > 3 }
+        if artist == nil {
+            records = Self.recordsOfOnlySong(titled: title, in: records)
+        }
+        return Self.bestLines(in: records)
     }
 
-    private func lines(from record: LRCLIBRecord) -> [LyricLine]? {
+    /// The best lyrics in `records`: synced if any are, else plain (or instrumental); nil when none
+    /// has any.
+    static func bestLines(in records: [LRCLIBRecord]) -> [LyricLine]? {
+        let usable = records.compactMap { lines(from: $0) }
+        let synced = usable.filter { $0.first?.isSynced == true }
+        return firstInUsualScript(synced.isEmpty ? usable : synced)
+    }
+
+    /// The first of `copies` of a song written in the script most of them use, or simply the first
+    /// when it's a tie. A Korean song may also have a romanized copy, and an English one a copy
+    /// with each line translated to Korean, and neither should win just by coming first.
+    private static func firstInUsualScript(_ copies: [[LyricLine]]) -> [LyricLine]? {
+        let nonLatin = copies.map(Romanizer.isInNonLatinScript)
+        let nonLatinCount = nonLatin.filter { $0 }.count
+        guard nonLatinCount * 2 != copies.count else { return copies.first }
+        return nonLatin.firstIndex(of: nonLatinCount * 2 > copies.count).map { copies[$0] }
+    }
+
+    /// The `records` with exactly this title, if they're all by one artist. Without the artist to go
+    /// by, different songs share a title, and any one of them could be the wrong song.
+    static func recordsOfOnlySong(titled title: String, in records: [LRCLIBRecord]) -> [LRCLIBRecord] {
+        func key(_ text: String?) -> String {
+            (text ?? "")
+                .trimmingCharacters(in: .whitespaces)
+                .folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
+        }
+        let titled = records.filter { key($0.trackName) == key(title) }
+        return Set(titled.map { key($0.artistName) }).count == 1 ? titled : []
+    }
+
+    /// `title` without a note at its end about the version ("Easterly - 2009 Remaster") or the
+    /// guests ("(feat. …)"), which LRCLIB may only have the song without; nil when it has neither.
+    static func baseTitle(of title: String) -> String? {
+        var base = title
+        // The last dash, as the song's own title may have one too.
+        if let dash = title.range(of: " - ", options: .backwards), isVersionNote(title[dash.upperBound...]) {
+            base = String(title[..<dash.lowerBound])
+        }
+        base = base
+            .replacingOccurrences(
+                of: #"\s*[(\[](?:feat|ft|featuring)\b[^)\]]*[)\]]\s*$"#,
+                with: "",
+                options: [.regularExpression, .caseInsensitive]
+            )
+            .trimmingCharacters(in: .whitespaces)
+        return base.isEmpty || base == title ? nil : base
+    }
+
+    /// Whether `note`, the end of a title, names a version of a song that's sung the same.
+    private static func isVersionNote(_ note: Substring) -> Bool {
+        let words = note.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
+        // Soundtracks: "From "…"", "From the Motion Picture".
+        if words.first == "from" { return true }
+        return words.contains { $0.hasPrefix("remaster") || versionWords.contains($0) }
+            && !words.contains { otherLyricsWords.contains($0) }
+    }
+
+    private static let versionWords: Set = ["edit", "mix", "mono", "stereo", "version"]
+    /// Versions whose words or timing differ, even at the same length: "Live / 2009 Remaster",
+    /// "Instrumental Version", "Japanese Version".
+    private static let otherLyricsWords: Set = [
+        "live", "demo", "remix", "instrumental", "karaoke",
+        "english", "japanese", "korean", "chinese", "mandarin", "cantonese",
+        "spanish", "french", "german", "italian", "portuguese"
+    ]
+
+    private static func lines(from record: LRCLIBRecord) -> [LyricLine]? {
         if record.instrumental == true {
-            return [LyricLine(id: 0, time: 0, text: "Instrumental", isSynced: false)]
+            return [.instrumental]
         }
         if let synced = record.syncedLyrics, !synced.isEmpty {
             let parsed = LRCParser.parse(synced)

@@ -317,11 +317,11 @@ final class PlaybackCoordinator: ObservableObject {
             do {
                 // Done here rather than when parsing, so lyrics saved before it get it too.
                 let fetched = try await LRCParser.markingNoteBreaks(LyricsService.shared.lyrics(for: track))
+                let (languages, romanized) = await Romanizer.reading(of: fetched)
                 guard generation == loadGeneration else { return }
-                let languages = Romanizer.lineLanguages(of: fetched)
                 lines = fetched
                 lineLanguages = languages
-                romanizedLines = Romanizer.romanize(fetched, languages: languages)
+                romanizedLines = romanized
                 lyricsLanguage = Romanizer.mainLanguage(of: fetched, languages: languages)
                 canRetryLyrics = false
                 lyricsStatus = fetched.isEmpty ? "No lyrics" : nil
@@ -400,9 +400,9 @@ final class PlaybackCoordinator: ObservableObject {
             return
         }
 
-        let languages = Romanizer.lineLanguages(of: lines)
+        let (languages, romanized) = await Romanizer.reading(of: lines)
         // Like the playing song, Latin-script titles aren't sent to NetEase.
-        if !Romanizer.romanize(lines, languages: languages).isEmpty {
+        if !romanized.isEmpty {
             _ = await NetEaseLyricsService.shared.romanization(for: next, lines: lines)
         }
         guard !Task.isCancelled, UserDefaults.standard.bool(forKey: "showTranslation") else { return }

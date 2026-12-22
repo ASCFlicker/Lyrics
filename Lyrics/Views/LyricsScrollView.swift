@@ -37,6 +37,8 @@ struct LyricsScrollView: View {
     /// The latest scroll offset, kept in a box so scrolling doesn't redraw the view every frame.
     @State private var offset = Offset()
     @State private var resizeGeneration = 0
+    /// Bumped once a resize has settled, and once more a little later, to go back to the sung line.
+    @State private var settledResizes = 0
     /// The lines on screen, kept in a box so scrolling doesn't redraw the view.
     @State private var visibleLines = VisibleLyricLines()
 
@@ -82,6 +84,8 @@ struct LyricsScrollView: View {
                             )
                             .id(line.id)
                             .onScrollVisibilityChange(threshold: 0.5) { visibleLines.update(line.id, isVisible: $0) }
+                            // A row that a jump leaves behind goes away without a visibility change.
+                            .onDisappear { visibleLines.update(line.id, isVisible: false) }
                             .contentShape(.rect)
                             .onTapGesture { select(line) }
                             // One element per line, read with its romanization and translation.
@@ -124,6 +128,7 @@ struct LyricsScrollView: View {
                 // being read, which would otherwise scroll them back once it settles.
                 if LyricsResize.endsPendingResize(phase) {
                     resizeGeneration += 1
+                    visibleLines.releaseReadingLine()
                 }
                 switch phase {
                 case .interacting:
@@ -147,6 +152,8 @@ struct LyricsScrollView: View {
             .onChange(of: isBrowsing) {
                 if !isBrowsing { follow(proxy) }
             }
+            // Likewise, for the task that waits for a resize to settle.
+            .onChange(of: settledResizes) { follow(proxy) }
             .scrollPosition($position)
             .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { _, y in
                 offset.y = y
@@ -161,13 +168,14 @@ struct LyricsScrollView: View {
             // While the user reads, a new width (iPhone Duo folding or unfolding, which changes
             // the type size too) rewraps every line, and the shifted offset would land somewhere
             // unrelated, so the line they were reading goes back to the top instead, now and
-            // again once the resize has settled.
+            // again once the resize has settled. Further resizes put back the same one until they
+            // scroll again.
             .onGeometryChange(for: CGSize.self) { $0.size } action: { old, new in
                 guard old.height > 0, old != new, scrollPhase != .interacting else { return }
                 resizeGeneration += 1
                 let currentResize = resizeGeneration
                 if LyricsResize.keepsReadingLine(isBrowsing: isBrowsing, old: old, new: new),
-                   let line = visibleLines.topmost {
+                   let line = visibleLines.holdReadingLine() {
                     proxy.scrollTo(line, anchor: LyricsResize.readingAnchor)
                     Task {
                         try? await Task.sleep(for: LyricsResize.settleDelay)
@@ -183,9 +191,14 @@ struct LyricsScrollView: View {
                 }
                 withAnimation(.artworkResize) {
                     position.scrollTo(y: max(0, offset.y + Self.anchor.y * (old.height - new.height)))
-                } completion: {
-                    if resizeGeneration == currentResize {
-                        follow(proxy)
+                }
+                // Timed rather than in the animation's completion, which can come right away, before
+                // the shifted offset has taken hold and wins over the line.
+                Task {
+                    for _ in 0..<LyricsResize.followRepeats {
+                        try? await Task.sleep(for: LyricsResize.settleDelay)
+                        guard resizeGeneration == currentResize else { return }
+                        settledResizes += 1
                     }
                 }
             }
@@ -324,11 +337,30 @@ final class VisibleLyricLines {
 
     func clear() {
         ids.removeAll()
+        readingLine = nil
     }
 
     /// The highest line on screen. Line ids count up from the first line.
     var topmost: Int? {
         ids.min()
+    }
+
+    /// The line resizes put back at the top, while the user hasn't scrolled since the first one.
+    private(set) var readingLine: Int?
+
+    /// The line for a resize to put back: the topmost, held from then on. Put back below the top
+    /// fade, it has the line before it above it, so taking the topmost again at each step of a
+    /// window being resized would walk back through the song a line at a time.
+    func holdReadingLine() -> Int? {
+        if readingLine == nil {
+            readingLine = topmost
+        }
+        return readingLine
+    }
+
+    /// The user scrolled, so the next resize looks for the topmost line again.
+    func releaseReadingLine() {
+        readingLine = nil
     }
 }
 
@@ -336,6 +368,11 @@ enum LyricsResize {
     /// How long a resize's animation takes to settle, after which the line being read is put
     /// back once more at its final size.
     static let settleDelay: Duration = .milliseconds(600)
+
+    /// How many times, `settleDelay` apart, the view goes back to the sung line after a resize. One
+    /// that's part of a spring, like the album art growing, still moves a little at the first, and
+    /// the second puts right what that left off.
+    static let followRepeats = 2
 
     /// A resize while the user reads that changes the width rewraps every line, so the line
     /// they were reading is put back at the top, rather than the offset shifted. A change of

@@ -1,0 +1,321 @@
+import Foundation
+import Testing
+@testable import Lyrics
+
+/// LRCLIB as the tests stub it. The lyrics are made up.
+private struct LRCLIB {
+    static let get = "/api/get"
+    static let search = "/api/search"
+
+    let stub = StubSpotify()
+    let store: LyricsCache
+    let service: LyricsService
+    /// Where `store` keeps its songs.
+    let directory: URL
+
+    init() {
+        directory = FileManager.default.temporaryDirectory.appending(path: "LyricsServiceTests-\(UUID().uuidString)", directoryHint: .isDirectory)
+        store = LyricsCache(directory: directory)
+        service = LyricsService(session: stub.session, store: store)
+    }
+
+    func cleanUp() {
+        try? FileManager.default.removeItem(at: directory)
+    }
+
+    /// The titles searched for, in order.
+    var searches: [String?] {
+        stub.requests("GET", Self.search).map { $0.query["track_name"] }
+    }
+
+    /// Saves `lines` as an earlier version of the app did, `days` ago.
+    func save(_ lines: [LyricLine], for track: Track, daysAgo days: Double, exactLookupFailed: Bool? = nil) throws {
+        let entry = LyricsCache.Entry(lines: lines, linesSavedAt: Date(timeIntervalSinceNow: -days * 24 * 60 * 60), exactLookupFailed: exactLookupFailed)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try JSONEncoder().encode(entry).write(to: directory.appending(path: "\(track.id).json"))
+    }
+}
+
+private func track(_ title: String = "Porch Light", artist: String = "The Made Ups", seconds: Int = 200) -> Track {
+    Track(id: "track\(UUID().uuidString.filter(\.isLetter))", name: title, durationMs: seconds * 1000, artists: [Artist(name: artist)], album: Album(name: "Album", images: []))
+}
+
+private func record(
+    _ title: String = "Porch Light",
+    artist: String = "The Made Ups",
+    seconds: Double = 200,
+    instrumental: Bool = false,
+    plain: String? = nil,
+    synced: String? = nil
+) -> LRCLIBRecord {
+    LRCLIBRecord(trackName: title, artistName: artist, albumName: "Album", duration: seconds, instrumental: instrumental, plainLyrics: plain, syncedLyrics: synced)
+}
+
+private func json(_ record: LRCLIBRecord) -> String {
+    var object: [String: Any] = [:]
+    object["trackName"] = record.trackName
+    object["artistName"] = record.artistName
+    object["albumName"] = record.albumName
+    object["duration"] = record.duration
+    object["instrumental"] = record.instrumental
+    object["plainLyrics"] = record.plainLyrics
+    object["syncedLyrics"] = record.syncedLyrics
+    return String(decoding: try! JSONSerialization.data(withJSONObject: object), as: UTF8.self)
+}
+
+private func json(_ records: [LRCLIBRecord]) -> String {
+    "[\(records.map { json($0) }.joined(separator: ","))]"
+}
+
+private let english = "[00:10.00]I left the porch light burning\n[00:14.00]Tell me when the summer ends"
+private let hangul = "[00:10.00]비가 내리는 밤\n[00:14.00]너를 기다려"
+private let romanized = "[00:10.00]Biga naerineun bam\n[00:14.00]Neoreul gidaryeo"
+/// An English song with each line's Korean translation under it.
+private let bilingual = "[00:10.00]I left the porch light burning\n[00:10.00]불을 켜 두었어\n[00:14.00]Tell me when the summer ends\n[00:14.00]여름이 끝나면 말해 줘"
+
+@Suite("LRCLIB lookups")
+struct LyricsServiceTests {
+    // MARK: Instrumental marks
+
+    @Test func anInstrumentalMarkGivesWayToASyncedCopy() async throws {
+        let lrclib = LRCLIB()
+        defer { lrclib.cleanUp() }
+        lrclib.stub.stub("GET", LRCLIB.get, json: json(record(instrumental: true)))
+        lrclib.stub.stub("GET", LRCLIB.search, json: json([record(instrumental: true), record(synced: english)]))
+        let lines = try await lrclib.service.lyrics(for: track())
+        #expect(lines.map(\.text) == ["I left the porch light burning", "Tell me when the summer ends"])
+    }
+
+    @Test func anInstrumentalStaysOneWithoutASyncedCopy() async throws {
+        let lrclib = LRCLIB()
+        defer { lrclib.cleanUp() }
+        lrclib.stub.stub("GET", LRCLIB.get, json: json(record(instrumental: true)))
+        // Plain words, or synced ones of another length, aren't enough to doubt it.
+        lrclib.stub.stub("GET", LRCLIB.search, json: json([record(plain: "Words"), record(seconds: 260, synced: english)]))
+        #expect(try await lrclib.service.lyrics(for: track()) == [.instrumental])
+    }
+
+    @Test func anInstrumentalStaysOneWhenSearchFails() async throws {
+        let lrclib = LRCLIB()
+        defer { lrclib.cleanUp() }
+        lrclib.stub.stub("GET", LRCLIB.get, json: json(record(instrumental: true)))
+        lrclib.stub.stub("GET", LRCLIB.search, .init(status: 503))
+        #expect(try await lrclib.service.lyrics(for: track()) == [.instrumental])
+    }
+
+    @Test func syncedExactLyricsNeedNoSearch() async throws {
+        let lrclib = LRCLIB()
+        defer { lrclib.cleanUp() }
+        lrclib.stub.stub("GET", LRCLIB.get, json: json(record(synced: english)))
+        let lines = try await lrclib.service.lyrics(for: track())
+        #expect(lines.count == 2)
+        #expect(lrclib.searches.isEmpty)
+    }
+
+    // MARK: Romanized copies
+
+    @Test func aRomanizedCopyListedFirstIsNotPicked() async throws {
+        let lrclib = LRCLIB()
+        defer { lrclib.cleanUp() }
+        lrclib.stub.stub("GET", LRCLIB.get, .init(status: 503))
+        lrclib.stub.stub("GET", LRCLIB.search, json: json([record(synced: romanized), record(synced: hangul), record(synced: hangul)]))
+        let song = track()
+        #expect(try await lrclib.service.lyrics(for: song).first?.text == "비가 내리는 밤")
+        // Search's pick, as the exact lookup failed, so it's checked again within a week.
+        #expect(await lrclib.store.savedLines(for: song.id)?.exactLookupFailed == true)
+    }
+
+    @Test func theScriptMostCopiesUseWins() {
+        func pick(_ synced: [String]) -> String? {
+            LyricsService.bestLines(in: synced.map { record(synced: $0) })?.map(\.text).joined(separator: "/")
+        }
+        let words = LRCParser.parse(english).map(\.text).joined(separator: "/")
+        let korean = LRCParser.parse(hangul).map(\.text).joined(separator: "/")
+        #expect(pick([romanized, hangul, hangul]) == korean)
+        // One copy of an English song with a translation doesn't win, first or not.
+        #expect(pick([english, bilingual, english]) == words)
+        #expect(pick([bilingual, english, english]) == words)
+        // Without a majority, and among copies in the same script, the first one does.
+        #expect(pick([hangul, romanized]) == korean)
+        #expect(pick([english, bilingual]) == words)
+        #expect(pick([]) == nil)
+    }
+
+    @Test func syncedCopiesComeBeforePlainOnes() {
+        let records = [record(plain: "First\nSecond"), record(instrumental: true), record(synced: english)]
+        #expect(LyricsService.bestLines(in: records)?.first?.isSynced == true)
+        #expect(LyricsService.bestLines(in: Array(records.prefix(2)))?.map(\.text) == ["First", "Second"])
+    }
+
+    // MARK: How long lyrics are kept
+
+    @Test func lyricsFoundWhileTheExactLookupFailedAreCheckedSooner() {
+        let words = LRCParser.parse(english)
+        let tenDaysAgo = Date(timeIntervalSinceNow: -10 * 24 * 60 * 60)
+        let yesterday = Date(timeIntervalSinceNow: -24 * 60 * 60)
+        #expect(LyricsService.isFresh(words, savedAt: tenDaysAgo, exactLookupFailed: false))
+        #expect(!LyricsService.isFresh(words, savedAt: tenDaysAgo, exactLookupFailed: true))
+        #expect(LyricsService.isFresh(words, savedAt: yesterday, exactLookupFailed: true))
+        #expect(!LyricsService.isFresh([.instrumental], savedAt: tenDaysAgo, exactLookupFailed: false))
+        #expect(!LyricsService.isFresh(words, savedAt: nil, exactLookupFailed: false))
+    }
+
+    /// A song saved before the app kept how its lyrics were found may be a romanized copy, unless
+    /// it isn't in Latin script.
+    @Test func olderSavedSongsInLatinScriptAreCheckedOnce() async throws {
+        let lrclib = LRCLIB()
+        defer { lrclib.cleanUp() }
+        let song = track()
+        try lrclib.save(LRCParser.parse(romanized), for: song, daysAgo: 10)
+        lrclib.stub.stub("GET", LRCLIB.get, json: json(record(synced: hangul)))
+        #expect(try await lrclib.service.lyrics(for: song).first?.text == "비가 내리는 밤")
+        #expect(await lrclib.store.savedLines(for: song.id)?.exactLookupFailed == false)
+
+        let korean = track()
+        try lrclib.save(LRCParser.parse(hangul), for: korean, daysAgo: 10)
+        #expect(try await lrclib.service.lyrics(for: korean).count == 2)
+        #expect(lrclib.stub.requests("GET", LRCLIB.get).count == 1)
+    }
+
+    @Test func savedLyricsStayWhenCheckingThemFails() async throws {
+        let lrclib = LRCLIB()
+        defer { lrclib.cleanUp() }
+        let song = track()
+        try lrclib.save(LRCParser.parse(english), for: song, daysAgo: 10, exactLookupFailed: true)
+        lrclib.stub.stub("GET", LRCLIB.get, .init(status: 503))
+        lrclib.stub.stub("GET", LRCLIB.search, .init(status: 503))
+        #expect(try await lrclib.service.lyrics(for: song).count == 2)
+    }
+
+    /// Entries from before `exactLookupFailed` still decode, translations and all.
+    @Test func olderSavedSongsStillDecode() async throws {
+        let lrclib = LRCLIB()
+        defer { lrclib.cleanUp() }
+        let old = #"{"lines":[{"id":0,"time":0,"text":"Instrumental","isSynced":false}],"linesSavedAt":700000000,"translations":{"es>en|fast":{"Hola":"Hello"}}}"#
+        try FileManager.default.createDirectory(at: lrclib.directory, withIntermediateDirectories: true)
+        try Data(old.utf8).write(to: lrclib.directory.appending(path: "oldsong.json"))
+        let saved = try #require(await lrclib.store.savedLines(for: "oldsong"))
+        #expect(saved.lines == [.instrumental])
+        #expect(saved.savedAt != nil)
+        #expect(saved.exactLookupFailed == nil)
+        #expect(await lrclib.store.translations(for: "oldsong", key: "es>en|fast") == ["Hola": "Hello"])
+        // The label saved by earlier versions is known for what it is.
+        #expect(Romanizer.lineLanguages(of: saved.lines).isEmpty)
+    }
+
+    // MARK: Files without an artist
+
+    @Test func aFileWithoutAnArtistDoesNotGetAnotherSongsLyrics() async throws {
+        let lrclib = LRCLIB()
+        defer { lrclib.cleanUp() }
+        lrclib.stub.stub("GET", LRCLIB.search, json: json([record("Home", artist: "One Band", synced: english), record("Home", artist: "Another Band", synced: hangul)]))
+        await #expect {
+            try await lrclib.service.lyrics(for: track("Home", artist: ""))
+        } throws: { error in
+            if case LyricsError.notFound = error { true } else { false }
+        }
+        // LRCLIB answers an exact lookup without an artist with an error, so it isn't asked.
+        #expect(lrclib.stub.requests("GET", LRCLIB.get).isEmpty)
+        let search = try #require(lrclib.stub.requests("GET", LRCLIB.search).first)
+        #expect(search.query["artist_name"] == nil)
+    }
+
+    @Test func aFileWithoutAnArtistGetsTheOnlySongWithItsTitle() async throws {
+        let lrclib = LRCLIB()
+        defer { lrclib.cleanUp() }
+        lrclib.stub.stub("GET", LRCLIB.search, json: json([
+            // Another title, and another length.
+            record("Home Again", artist: "Another Band", synced: hangul),
+            record("Home", artist: "Another Band", seconds: 150, synced: hangul),
+            record("home", artist: "One Band", synced: english),
+            record("Home", artist: "One band", synced: english),
+        ]))
+        let lines = try await lrclib.service.lyrics(for: track("Home", artist: " "))
+        #expect(lines.first?.text == "I left the porch light burning")
+    }
+
+    // MARK: Titles with a version
+
+    @Test(arguments: [
+        ("ALONE - 2012 Remaster", "ALONE"),
+        ("The Sound Of The Crowd - 12'' Version / 2012 Remaster", "The Sound Of The Crowd"),
+        ("Easterly - 2009 Remaster", "Easterly"),
+        ("Porch Light - Remastered", "Porch Light"),
+        ("Porch Light - Radio Edit", "Porch Light"),
+        ("Porch Light - Mono", "Porch Light"),
+        ("Porch Light - From \"The Long Road\"", "Porch Light"),
+        ("Porch Light (feat. Somebody)", "Porch Light"),
+        ("Porch Light [Ft. Somebody & Friends]", "Porch Light"),
+        ("Porch Light (feat. Somebody) - Radio Edit", "Porch Light"),
+        // Only the last part is about the version.
+        ("Porch - Light - 2009 Remaster", "Porch - Light"),
+    ])
+    func versionNotesAreCutFromTitles(title: String, expected: String) {
+        #expect(LyricsService.baseTitle(of: title) == expected)
+    }
+
+    @Test(arguments: [
+        "Porch Light",
+        "Porch - Light",
+        "Porch Light - Part II",
+        // Sung differently, or not at all.
+        "Porch Light - Live",
+        "Porch Light - Live / 2009 Remaster",
+        "Porch Light - Demo Version",
+        "Porch Light - Instrumental Version",
+        "Porch Light - Japanese Version",
+        "Porch Light - Somebody Remix",
+        // Not a note, though it has a word of one in it.
+        "Porch Light - Mixtape",
+        "Version (Of Me)",
+        "Featherweight (Feather)",
+    ])
+    func otherTitlesAreLeftAlone(title: String) {
+        #expect(LyricsService.baseTitle(of: title) == nil)
+    }
+
+    @Test func theBaseTitleIsSearchedWhenTheFullOneFindsNothing() async throws {
+        let lrclib = LRCLIB()
+        defer { lrclib.cleanUp() }
+        lrclib.stub.stub("GET", LRCLIB.get, .init(status: 404))
+        lrclib.stub.stub("GET", LRCLIB.search) { request in
+            request.query["track_name"] == "Porch Light"
+                // The one of another length is another version.
+                ? .json(json([record(seconds: 240, synced: hangul), record(synced: english)]))
+                : .json("[]")
+        }
+        let song = track("Porch Light - 2009 Remaster")
+        #expect(try await lrclib.service.lyrics(for: song).first?.text == "I left the porch light burning")
+        #expect(lrclib.searches == ["Porch Light - 2009 Remaster", "Porch Light"])
+        // LRCLIB answered that it doesn't have this version, so there's nothing to check sooner.
+        #expect(await lrclib.store.savedLines(for: song.id)?.exactLookupFailed == false)
+    }
+
+    @Test func theBaseTitleIsNotSearchedOtherwise() async throws {
+        // The first search found it.
+        let found = LRCLIB()
+        defer { found.cleanUp() }
+        found.stub.stub("GET", LRCLIB.get, .init(status: 404))
+        found.stub.stub("GET", LRCLIB.search, json: json([record(synced: english)]))
+        _ = try await found.service.lyrics(for: track("Porch Light - 2009 Remaster"))
+        #expect(found.searches.count == 1)
+
+        // The first search failed, so what LRCLIB has isn't known yet.
+        let failed = LRCLIB()
+        defer { failed.cleanUp() }
+        failed.stub.stub("GET", LRCLIB.get, .init(status: 404))
+        failed.stub.stub("GET", LRCLIB.search, .init(status: 503))
+        await #expect(throws: LyricsError.self) {
+            try await failed.service.lyrics(for: track("Porch Light - 2009 Remaster"))
+        }
+        #expect(failed.searches.count == 1)
+
+        // A plain title has nothing to cut.
+        let plain = LRCLIB()
+        defer { plain.cleanUp() }
+        plain.stub.stub("GET", LRCLIB.get, .init(status: 404))
+        plain.stub.stub("GET", LRCLIB.search, json: "[]")
+        await #expect(throws: LyricsError.self) { try await plain.service.lyrics(for: track()) }
+        #expect(plain.searches.count == 1)
+    }
+}

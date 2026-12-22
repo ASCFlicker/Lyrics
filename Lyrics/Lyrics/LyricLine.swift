@@ -11,3 +11,9 @@ struct LyricLine: Identifiable, Equatable, Hashable, Codable {
     /// the next line.
     var endTime: TimeInterval? = nil
 }
+
+extension LyricLine {
+    /// Shown alone for a track LRCLIB marks as having no words. A label rather than something
+    /// sung, so it has no language and isn't translated.
+    static let instrumental = LyricLine(id: 0, time: 0, text: "Instrumental", isSynced: false)
+}

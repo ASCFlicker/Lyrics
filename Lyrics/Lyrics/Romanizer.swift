@@ -9,6 +9,9 @@ enum Romanizer {
     /// judged as a whole, since a short line alone is easy to misjudge. Lines without letters,
     /// and lines whose language can't be told, are left out.
     static func lineLanguages(of lines: [LyricLine]) -> [Int: NLLanguage] {
+        // The app's own label for a track without words, which on its own reads as German.
+        guard lines != [.instrumental] else { return [:] }
+
         var groups: [Script: [LyricLine]] = [:]
         for line in lines {
             if let group = script(of: line.text) {
@@ -37,12 +40,24 @@ enum Romanizer {
                 assign(recognize(han, among: [.simplifiedChinese, .traditionalChinese]), to: .han)
             }
         }
-        for group in [Script.cyrillic, .other, .latin] {
+        for group in [Script.cyrillic, .other] {
             if let groupLines = groups[group] {
                 assign(recognize(groupLines), to: group)
             }
         }
+        if let latin = groups[.latin] {
+            assign(recognizeLineByLine(latin), to: .latin)
+        }
         return languages
+    }
+
+    /// `lineLanguages(of:)` and the romanization that goes with it, worked out off the main
+    /// actor: a long song takes long enough (around 100 ms) to hold up the screen.
+    static func reading(of lines: [LyricLine]) async -> (languages: [Int: NLLanguage], romanized: [Int: String]) {
+        await Task.detached(priority: .userInitiated) {
+            let languages = lineLanguages(of: lines)
+            return (languages, romanize(lines, languages: languages))
+        }.value
     }
 
     /// Romanized text keyed by line id, each line read in its own language from `languages`.
@@ -57,6 +72,13 @@ enum Romanizer {
             }
         }
         return result
+    }
+
+    /// Whether lyrics are written in a script other than Latin, English hooks and all. One line in
+    /// ten has to be: fewer can be credits, which some copies of English songs have in Chinese.
+    static func isInNonLatinScript(_ lines: [LyricLine]) -> Bool {
+        let count = lines.filter { containsNonLatinLetters($0.text) }.count
+        return count > 0 && count * 10 >= lines.count
     }
 
     /// The language a song is mostly in: the most common one among its non-Latin lines (so a
@@ -147,6 +169,26 @@ enum Romanizer {
         return language
     }
 
+    /// The language most of `lines` are in when each is read by itself; `nil` when it can't be
+    /// told. For Latin script, which most languages share: read as one text, a hook's repeated
+    /// "oh-oh-oh" or "la la la" outweighs the real words, and an English song comes out Hungarian
+    /// or Polish. Here a repeated line counts once, and a line counts for as many different words
+    /// as it has.
+    private static func recognizeLineByLine(_ lines: [LyricLine]) -> NLLanguage? {
+        let recognizer = NLLanguageRecognizer()
+        var scores: [NLLanguage: Double] = [:]
+        var seen: Set<String> = []
+        for line in lines where seen.insert(line.text).inserted {
+            let words = Set(line.text.lowercased().split { !$0.isLetter && $0 != "'" && $0 != "’" })
+            recognizer.reset()
+            recognizer.processString(line.text)
+            for (language, probability) in recognizer.languageHypotheses(withMaximum: 5) where language != .undetermined {
+                scores[language, default: 0] += probability * Double(words.count)
+            }
+        }
+        return scores.max { $0.value < $1.value }?.key
+    }
+
     // MARK: Transforms
 
     private static func romanize(_ text: String, language: NLLanguage?) -> String {
@@ -187,7 +229,9 @@ enum Romanizer {
     private static let japaneseParticles = ["は": "wa", "へ": "e", "を": "o"]
 
     /// Kanji have context-dependent readings, so tokenize with the Japanese tokenizer and use
-    /// each word's reading; a plain Any-Latin transform would read kanji as Chinese.
+    /// each word's reading; a plain Any-Latin transform would read kanji as Chinese. It splits
+    /// 待って into 待っ and て, and some small vowels from the kana they belong to, so those are
+    /// put back together.
     private static func japanese(_ text: String) -> String {
         let string = text as NSString
         let tokenizer = CFStringTokenizerCreate(
@@ -198,22 +242,77 @@ enum Romanizer {
             NSLocale(localeIdentifier: "ja") as CFLocale
         )
 
-        var parts: [String] = []
+        var words: [String] = []
+        var lastEnd = 0
         while !CFStringTokenizerAdvanceToNextToken(tokenizer).isEmpty {
             let range = CFStringTokenizerGetCurrentTokenRange(tokenizer)
             let token = string.substring(with: NSRange(location: range.location, length: range.length))
+            let reading: String
             if let particle = japaneseParticles[token] {
-                parts.append(particle)
-            } else if let reading = CFStringTokenizerCopyCurrentTokenAttribute(
+                reading = particle
+            } else if let transcription = CFStringTokenizerCopyCurrentTokenAttribute(
                 tokenizer,
                 kCFStringTokenizerAttributeLatinTranscription
             ) as? String {
-                parts.append(reading)
+                reading = transcription
             } else {
-                parts.append(token.applyingTransform(StringTransform("Any-Latin"), reverse: false) ?? token)
+                reading = token.applyingTransform(StringTransform("Any-Latin"), reverse: false) ?? token
             }
+            // Only kana with nothing in between: the っ of あっ 今日も or あっ今日も just ends the first
+            // word, as the tokenizer keeps words like 真っ赤 whole.
+            if let last = words.last, range.location == lastEnd,
+               token.unicodeScalars.first.map(isKana) == true, isOneWord(last, reading) {
+                words[words.count - 1] = last + reading
+            } else {
+                words.append(reading)
+            }
+            lastEnd = range.location + range.length
         }
-        return tidy(parts.joined(separator: " "))
+        return tidy(words.map(spellingSmallKana).joined(separator: " "))
+    }
+
+    /// Whether `next`, the reading of the kana right after the token read as `last`, belongs to the
+    /// same word: `last` ends in a っ that doubles its consonant, or it starts with a small kana.
+    private static func isOneWord(_ last: String, _ next: String) -> Bool {
+        if last.hasSuffix("~tsu"), let first = next.first, consonantsDoubled.contains(first) {
+            return true
+        }
+        return next.hasPrefix("~") && last.last?.isLetter == true
+    }
+
+    /// The first letters a っ before them doubles; before others it's only a short stop.
+    private static let consonantsDoubled = "bcdfghjkpstz"
+
+    /// The tokenizer writes small kana as "~" and the full-size one ("ma~tsute" for 待って,
+    /// "vu~aiorin" for ヴァイオリン). These patterns, replaced in order, spell them as they're said.
+    private static let smallKanaSpellings: [(pattern: String, spelling: String)] = [
+        // っ doubles the consonant after it, with a t before ch (itchatta for 行っちゃった), and
+        // isn't written anywhere else, such as at the end of a line.
+        ("(?:~ts[uū])+(?=ch)", "t"),
+        ("(?:~ts[uū])+([\(consonantsDoubled)])", "$1$1"),
+        ("~ts[uū]", ""),
+        // ヴァ is va, ツェ tse, スィ si and トゥ tu.
+        ("(v|f|ts)u~([aāiīeēoō])", "$1$2"),
+        ("([sz])u~([iī])", "$1$2"),
+        ("([td])o~([uū])", "$1$2"),
+        // クァ is kwa. ウィ is wi and イェ ye, when the ウ or イ doesn't end another kana (ku, ki).
+        ("([kg])u~w?([aāiīeēoō])", "$1w$2"),
+        ("(?<![bcdfghjkmprstvwyz])u~([aāiīeēoō])", "w$1"),
+        ("(?<![a-z])i~([eē])", "y$1"),
+        // デュ is dyu, フュ fyu, and ギョ gyo where the tokenizer splits it.
+        ("([td])e~y", "$1y"),
+        ("([fv])u~y", "$1y"),
+        ("(sh|ch|j)i~y", "$1"),
+        ("([bghkmnpr])i~y", "$1y"),
+        // Any other just draws the vowel out: saa for さぁ, nee for ねぇ.
+        ("~(?=\\p{L})", "")
+    ]
+
+    private static func spellingSmallKana(_ word: String) -> String {
+        guard word.contains("~") else { return word }
+        return smallKanaSpellings.reduce(word) { word, rule in
+            word.replacingOccurrences(of: rule.pattern, with: rule.spelling, options: .regularExpression)
+        }
     }
 
     // MARK: Korean
