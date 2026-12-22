@@ -9,9 +9,13 @@ extension SpotifyAPI {
     nonisolated static let playlistPageLimit = 50
     nonisolated static let playlistURIsPerRequest = 100
 
+    /// Asks for podcast episodes as they are. Without it, Spotify sends them dressed up as tracks,
+    /// with their show in `album`.
+    private static let withEpisodes = URLQueryItem(name: "additional_types", value: "track,episode")
+
     /// `GET /playlists/{id}`: the details, with the first page of songs when the user may see them.
     func playlist(id: String) async throws -> Playlist? {
-        try await get("playlists/\(id)")
+        try await get("playlists/\(id)", query: [Self.withEpisodes])
     }
 
     /// `GET /playlists/{id}/items` from `offset`. Paged by offset rather than by Spotify's `next`
@@ -20,6 +24,7 @@ extension SpotifyAPI {
         try await get("playlists/\(id)/items", query: [
             URLQueryItem(name: "offset", value: String(offset)),
             URLQueryItem(name: "limit", value: String(limit)),
+            Self.withEpisodes,
         ])
     }
 

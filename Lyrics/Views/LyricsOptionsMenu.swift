@@ -52,7 +52,7 @@ struct LyricsOptionsMenu: View {
                 } else {
                     Image(systemName: "textformat")
                         .font(.body.weight(.semibold))
-                        .frame(width: 24, height: 24)
+                        .frame(minWidth: 24, minHeight: 24)
                 }
             }
             .modifier(GlassCircle(applies: !inToolbar))

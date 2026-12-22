@@ -126,6 +126,7 @@ struct InterruptedLoadTests {
             api: spotify.api,
             playService: PlayService(api: spotify.api) {},
             store: LibraryStore(api: spotify.api, isDemo: false),
+            playlistService: spotify.playlistService(),
             isDemo: false
         )
 

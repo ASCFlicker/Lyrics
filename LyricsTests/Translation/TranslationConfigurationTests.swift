@@ -39,4 +39,16 @@ struct TranslationConfigurationTests {
         let next = LyricsTranslation.configuration(source: chinese, model: .appleIntelligence, after: first)
         #expect(next == LyricsTranslation.configuration(source: chinese, model: .appleIntelligence))
     }
+
+    /// A download that was declined isn't asked for with every song.
+    @Test func aLanguageThatIsntOnTheDeviceIsLeftOutFromThenOn() {
+        #expect(LyricsTranslation.recovery(isInstalled: false, restarts: 0) == .skipFromNowOn)
+    }
+
+    /// Whatever stopped it, the language works, so later songs still try it.
+    @Test func aLanguageOnTheDeviceIsTriedAgain() {
+        #expect(LyricsTranslation.recovery(isInstalled: true, restarts: 0) == .tryAgain)
+        #expect(LyricsTranslation.recovery(isInstalled: true, restarts: LyricsTranslation.maxRestarts - 1) == .tryAgain)
+        #expect(LyricsTranslation.recovery(isInstalled: true, restarts: LyricsTranslation.maxRestarts) == .skipForSong)
+    }
 }

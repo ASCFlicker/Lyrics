@@ -50,6 +50,11 @@ struct PlaylistSwipeTests {
         #expect(RowSwipes.song(song("local", uri: "spotify:local:Me:Memos:Demo:1")) == RowSwipes())
     }
 
+    @Test func theMenuOffersTheQueueOnlyForSongsSpotifyHas() {
+        #expect(TrackRow.offersQueue(song()))
+        #expect(!TrackRow.offersQueue(song("local", uri: "spotify:local:Me:Memos:Demo:1")))
+    }
+
     @Test func inEditModeTheRightEdgeKeepsOnlyRemove() throws {
         // Tapping a row's red (−) button in Edit mode opens its right edge, whose edge button
         // is where Delete sits in other lists: it mustn't like the song instead.

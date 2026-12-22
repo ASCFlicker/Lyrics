@@ -19,6 +19,12 @@ struct InstrumentalBreak: Equatable {
     let end: TimeInterval
 }
 
+/// What decides the order songs play in, besides the queue itself.
+private struct PlayingOrder: Equatable {
+    let shuffle: Bool
+    let contextURI: String?
+}
+
 /// The playback position, published on its own so only the progress bar redraws as it ticks.
 @MainActor
 final class PlaybackClock: ObservableObject {
@@ -46,6 +52,8 @@ final class PlaybackCoordinator: ObservableObject {
     @Published private(set) var canRetryLyrics = false
     /// Spotify polling error or idle message, shown when there is no track.
     @Published private(set) var playerStatus: String?
+    /// Spotify has answered since sign-in, so an idle `playerStatus` is what it said.
+    @Published private(set) var playerHasAnswered = false
     @Published private(set) var accountName: String?
     @Published private(set) var playbackError: String?
     /// The language most of the lyrics are in.
@@ -88,6 +96,28 @@ final class PlaybackCoordinator: ObservableObject {
             }
             .store(in: &cancellables)
 
+        // What's next depends on these too, whether changed here or in Spotify.
+        player.$options
+            .map { options in options.map { PlayingOrder(shuffle: $0.shuffle, contextURI: $0.context?.uri) } }
+            .removeDuplicates()
+            .scan((before: PlayingOrder?.none, now: PlayingOrder?.none)) { ($0.now, $1) }
+            .sink { change in
+                if change.before != nil, change.now != nil { PlayerQueue.shared.orderChanged() }
+            }
+            .store(in: &cancellables)
+        // Shuffle changed here is in `options` at the tap. What Spotify lists next is known only
+        // once it has been told, which can be much later on a slow network.
+        player.shuffleApplied
+            .sink { PlayerQueue.shared.orderChanged() }
+            .store(in: &cancellables)
+
+        player.$hasAnswered
+            .removeDuplicates()
+            .sink { [weak self] answered in
+                self?.playerHasAnswered = answered
+            }
+            .store(in: &cancellables)
+
         player.$accountName
             .sink { [weak self] name in
                 self?.accountName = name
@@ -111,13 +141,15 @@ final class PlaybackCoordinator: ObservableObject {
             }
             .store(in: &cancellables)
 
-        // Ensure revoked sessions (400/401 on token refresh) stop playback and clear caches just like manual logout.
+        // Revoked sessions (400/401 on token refresh) stop playback and clear caches just like a
+        // manual logout, except that the songs queued in the app wait for the same person to
+        // sign in again.
         SpotifyAuthService.shared.$isAuthenticated
             .removeDuplicates()
             .dropFirst()
             .sink { [weak self] authenticated in
                 if !authenticated {
-                    self?.stop()
+                    self?.stop(keepingUpNext: SpotifyAuthService.shared.sessionEnded)
                 }
             }
             .store(in: &cancellables)
@@ -149,7 +181,10 @@ final class PlaybackCoordinator: ObservableObject {
         }
     }
 
-    func stop() {
+    /// Stops following Spotify and forgets the account's things. `keepingUpNext` when the session
+    /// ended by itself: the songs queued in the app then wait to see who signs in next, and stay
+    /// if it's the same account.
+    func stop(keepingUpNext: Bool = false) {
         tickTask?.cancel()
         tickTask = nil
         upNextTask?.cancel()
@@ -158,8 +193,13 @@ final class PlaybackCoordinator: ObservableObject {
         loadTask = nil
         loadGeneration += 1
         player.stop()
-        // The next sign-in may be another account.
-        Self.resetAccountState()
+        // The next sign-in may be another account. Without a known account there'd be no telling.
+        let keepsUpNext = keepingUpNext && UpNext.shared.accountID != nil
+        if keepsUpNext {
+            UpNext.shared.accountMayHaveChanged()
+        }
+        Self.upNextAccountTask?.cancel()
+        Self.resetAccountState(keepingUpNext: keepsUpNext)
     }
 
     private static func resetAccountState(keepingUpNext: Bool = false) {
@@ -170,6 +210,8 @@ final class PlaybackCoordinator: ObservableObject {
         LikedTracks.shared.reset()
         LibraryStore.shared.clear()
         DeviceStore.shared.reset()
+        // The sheet goes with the app shell, but would come back with it after the next sign-in.
+        AddToPlaylistPresenter.shared.request = nil
     }
 
     /// Up Next keeps its songs for the account they were queued with; this tells it whose
@@ -277,11 +319,11 @@ final class PlaybackCoordinator: ObservableObject {
             do {
                 // Done here rather than when parsing, so lyrics saved before it get it too.
                 let fetched = try await LRCParser.markingNoteBreaks(LyricsService.shared.lyrics(for: track))
+                let (languages, romanized) = await Romanizer.reading(of: fetched)
                 guard generation == loadGeneration else { return }
-                let languages = Romanizer.lineLanguages(of: fetched)
                 lines = fetched
                 lineLanguages = languages
-                romanizedLines = Romanizer.romanize(fetched, languages: languages)
+                romanizedLines = romanized
                 lyricsLanguage = Romanizer.mainLanguage(of: fetched, languages: languages)
                 canRetryLyrics = false
                 lyricsStatus = fetched.isEmpty ? "No lyrics" : nil
@@ -360,9 +402,9 @@ final class PlaybackCoordinator: ObservableObject {
             return
         }
 
-        let languages = Romanizer.lineLanguages(of: lines)
+        let (languages, romanized) = await Romanizer.reading(of: lines)
         // Like the playing song, Latin-script titles aren't sent to NetEase.
-        if !Romanizer.romanize(lines, languages: languages).isEmpty {
+        if !romanized.isEmpty {
             _ = await NetEaseLyricsService.shared.romanization(for: next, lines: lines)
         }
         guard !Task.isCancelled, UserDefaults.standard.bool(forKey: "showTranslation") else { return }

@@ -68,6 +68,15 @@ private struct ArtistContent: View {
                     ProgressView()
                         .frame(maxWidth: .infinity)
                         .accessibilityLabel("Loading releases")
+                } else if model.visibleGroups.isEmpty, model.releasesFailed {
+                    VStack(spacing: 8) {
+                        Text("Couldn't load the releases")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                        Button("Try Again") { Task { await model.load() } }
+                            .buttonStyle(.glass)
+                    }
+                    .frame(maxWidth: .infinity)
                 } else if model.visibleGroups.isEmpty {
                     Text("No releases to show.")
                         .font(.subheadline)
@@ -185,6 +194,16 @@ private struct AlbumShelf: View {
                     if model.shelves[group]?.isLoadingMore == true {
                         ProgressView()
                             .frame(width: ArtistAlbumTile.side, height: ArtistAlbumTile.side)
+                    } else if model.shelves[group]?.loadingMoreFailed == true {
+                        VStack(spacing: 8) {
+                            Text("Couldn't load everything")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .multilineTextAlignment(.center)
+                            Button("Try Again") { Task { await model.loadMore(group) } }
+                                .buttonStyle(.glass)
+                        }
+                        .frame(minWidth: ArtistAlbumTile.side, minHeight: ArtistAlbumTile.side)
                     }
                 }
                 .padding(.horizontal)

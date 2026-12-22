@@ -37,6 +37,8 @@ struct LyricsScrollView: View {
     /// The latest scroll offset, kept in a box so scrolling doesn't redraw the view every frame.
     @State private var offset = Offset()
     @State private var resizeGeneration = 0
+    /// Bumped once a resize has settled, and once more a little later, to go back to the sung line.
+    @State private var settledResizes = 0
     /// The lines on screen, kept in a box so scrolling doesn't redraw the view.
     @State private var visibleLines = VisibleLyricLines()
 
@@ -82,6 +84,8 @@ struct LyricsScrollView: View {
                             )
                             .id(line.id)
                             .onScrollVisibilityChange(threshold: 0.5) { visibleLines.update(line.id, isVisible: $0) }
+                            // A row that a jump leaves behind goes away without a visibility change.
+                            .onDisappear { visibleLines.update(line.id, isVisible: false) }
                             .contentShape(.rect)
                             .onTapGesture { select(line) }
                             // One element per line, read with its romanization and translation.
@@ -124,6 +128,7 @@ struct LyricsScrollView: View {
                 // being read, which would otherwise scroll them back once it settles.
                 if LyricsResize.endsPendingResize(phase) {
                     resizeGeneration += 1
+                    visibleLines.releaseReadingLine()
                 }
                 switch phase {
                 case .interacting:
@@ -147,6 +152,8 @@ struct LyricsScrollView: View {
             .onChange(of: isBrowsing) {
                 if !isBrowsing { follow(proxy) }
             }
+            // Likewise, for the task that waits for a resize to settle.
+            .onChange(of: settledResizes) { follow(proxy) }
             .scrollPosition($position)
             .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { _, y in
                 offset.y = y
@@ -161,13 +168,14 @@ struct LyricsScrollView: View {
             // While the user reads, a new width (iPhone Duo folding or unfolding, which changes
             // the type size too) rewraps every line, and the shifted offset would land somewhere
             // unrelated, so the line they were reading goes back to the top instead, now and
-            // again once the resize has settled.
+            // again once the resize has settled. Further resizes put back the same one until they
+            // scroll again.
             .onGeometryChange(for: CGSize.self) { $0.size } action: { old, new in
                 guard old.height > 0, old != new, scrollPhase != .interacting else { return }
                 resizeGeneration += 1
                 let currentResize = resizeGeneration
                 if LyricsResize.keepsReadingLine(isBrowsing: isBrowsing, old: old, new: new),
-                   let line = visibleLines.topmost {
+                   let line = visibleLines.holdReadingLine() {
                     proxy.scrollTo(line, anchor: LyricsResize.readingAnchor)
                     Task {
                         try? await Task.sleep(for: LyricsResize.settleDelay)
@@ -183,9 +191,14 @@ struct LyricsScrollView: View {
                 }
                 withAnimation(.artworkResize) {
                     position.scrollTo(y: max(0, offset.y + Self.anchor.y * (old.height - new.height)))
-                } completion: {
-                    if resizeGeneration == currentResize {
-                        follow(proxy)
+                }
+                // Timed rather than in the animation's completion, which can come right away, before
+                // the shifted offset has taken hold and wins over the line.
+                Task {
+                    for _ in 0..<LyricsResize.followRepeats {
+                        try? await Task.sleep(for: LyricsResize.settleDelay)
+                        guard resizeGeneration == currentResize else { return }
+                        settledResizes += 1
                     }
                 }
             }
@@ -324,11 +337,30 @@ final class VisibleLyricLines {
 
     func clear() {
         ids.removeAll()
+        readingLine = nil
     }
 
     /// The highest line on screen. Line ids count up from the first line.
     var topmost: Int? {
         ids.min()
+    }
+
+    /// The line resizes put back at the top, while the user hasn't scrolled since the first one.
+    private(set) var readingLine: Int?
+
+    /// The line for a resize to put back: the topmost, held from then on. Put back below the top
+    /// fade, it has the line before it above it, so taking the topmost again at each step of a
+    /// window being resized would walk back through the song a line at a time.
+    func holdReadingLine() -> Int? {
+        if readingLine == nil {
+            readingLine = topmost
+        }
+        return readingLine
+    }
+
+    /// The user scrolled, so the next resize looks for the topmost line again.
+    func releaseReadingLine() {
+        readingLine = nil
     }
 }
 
@@ -336,6 +368,11 @@ enum LyricsResize {
     /// How long a resize's animation takes to settle, after which the line being read is put
     /// back once more at its final size.
     static let settleDelay: Duration = .milliseconds(600)
+
+    /// How many times, `settleDelay` apart, the view goes back to the sung line after a resize. One
+    /// that's part of a spring, like the album art growing, still moves a little at the first, and
+    /// the second puts right what that left off.
+    static let followRepeats = 2
 
     /// A resize while the user reads that changes the width rewraps every line, so the line
     /// they were reading is put back at the top, rather than the offset shifted. A change of
@@ -376,6 +413,12 @@ private struct LyricLineView: View {
     /// The user is scrolling through the lyrics, so every line is sharp and easy to read.
     let isBrowsing: Bool
 
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    private var look: LyricLineLook {
+        LyricLineLook(offset: offset, isBrowsing: isBrowsing, increasedContrast: contrast == .increased)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(text)
@@ -383,12 +426,12 @@ private struct LyricLineView: View {
             if let romanized {
                 Text(romanized)
                     .font(isLarge ? .title2.weight(.semibold) : .title3.weight(.semibold))
-                    .opacity(0.75)
+                    .opacity(look.romanizedOpacity)
             }
             if let translated {
                 Text(translated)
                     .font(isLarge ? .title2 : .title3)
-                    .opacity(0.65)
+                    .opacity(look.translatedOpacity)
                     .transition(.opacity.combined(with: .blurReplace))
             } else if isTranslating {
                 TranslationShimmer(font: isLarge ? .title2 : .title3, seed: seed)
@@ -397,23 +440,38 @@ private struct LyricLineView: View {
             }
         }
         .animation(.easeOut(duration: 0.35), value: translated)
-        .foregroundStyle(.white.opacity(opacity))
-        .blur(radius: blur)
+        .foregroundStyle(.white.opacity(look.opacity))
+        .blur(radius: look.blur)
         .scaleEffect(offset == 0 ? 1 : 0.94, anchor: .leading)
         .frame(maxWidth: .infinity, alignment: .leading)
         .animation(.spring(response: 0.5, dampingFraction: 0.85), value: offset)
     }
+}
 
-    private var opacity: Double {
-        switch offset {
+/// How far a lyric line steps back from the one being sung. With Increase Contrast, every line can
+/// be read, and the sung one still stands out by its size and its full white.
+struct LyricLineLook: Equatable {
+    /// 0 for the line being sung, negative for sung lines, positive for upcoming ones.
+    var offset: Int
+    var isBrowsing: Bool
+    var increasedContrast: Bool
+
+    /// The white text's opacity.
+    var opacity: Double {
+        let isReadable = isBrowsing || increasedContrast
+        return switch offset {
         case 0: 1
-        case ..<0: isBrowsing ? 0.6 : 0.28
-        default: isBrowsing ? 0.75 : 0.45
+        case ..<0: isReadable ? 0.6 : 0.28
+        default: isReadable ? 0.75 : 0.45
         }
     }
 
-    private var blur: CGFloat {
-        offset == 0 || isBrowsing ? 0 : min(CGFloat(abs(offset)) * 0.4, 1.6)
+    /// The romanization's and the translation's, on top of the line's own.
+    var romanizedOpacity: Double { BackdropShade.textOpacity(0.75, increasedContrast: increasedContrast) }
+    var translatedOpacity: Double { BackdropShade.textOpacity(0.65, increasedContrast: increasedContrast) }
+
+    var blur: CGFloat {
+        offset == 0 || isBrowsing || increasedContrast ? 0 : min(CGFloat(abs(offset)) * 0.4, 1.6)
     }
 }
 
@@ -493,7 +551,10 @@ private struct InstrumentalDots: View {
     }
 }
 
-/// Centered glass card for loading, empty, and error states.
+/// Centered glass card for loading, empty, and error states. Where the lyrics have less height,
+/// as under the enlarged art, or the text is large, it's the text in small type with its button,
+/// which scrolls if it has to. In a low place, as beside the enlarged art on an iPhone, it's a
+/// line or two with the button beside the text. It never covers the title and controls below.
 struct LyricsStatusView: View {
     /// `nil` shows a spinner.
     let symbol: String?
@@ -507,6 +568,32 @@ struct LyricsStatusView: View {
     }
 
     var body: some View {
+        ViewThatFits(in: .vertical) {
+            card
+            smallCard
+                .modifier(SmallCardGlass())
+            ScrollView {
+                smallCard
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            // Its own ideal height is all of the text, which is what didn't fit.
+            .frame(idealHeight: 100)
+            .modifier(SmallCardGlass())
+            row(lines: 2)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 5)
+                .glassEffect(.regular, in: .capsule)
+            // Not even a capsule fits between the buttons and a title of two lines.
+            row(lines: 1)
+        }
+        .foregroundStyle(.white.opacity(0.85))
+        .padding(.horizontal, 24)
+        // The place's size, even when nothing fits it, so the text can't spill over the title.
+        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+        .clipped()
+    }
+
+    private var card: some View {
         VStack(spacing: 14) {
             if let symbol {
                 Image(systemName: symbol)
@@ -527,12 +614,75 @@ struct LyricsStatusView: View {
                 .buttonStyle(.glass)
             }
         }
-        .foregroundStyle(.white.opacity(0.85))
         .padding(.horizontal, 28)
         .padding(.vertical, 24)
         .frame(maxWidth: 340)
         .glassEffect(.regular, in: .rect(cornerRadius: 28))
-        .padding(24)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // Room for the glass's edge.
+        .padding(.vertical, 8)
+    }
+
+    /// The card in small type, without its symbol.
+    private var smallCard: some View {
+        VStack(spacing: 8) {
+            Text(text)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+            if let action {
+                Button(action: action.perform) {
+                    Text(action.title)
+                }
+                .buttonStyle(.glass)
+            } else if symbol == nil {
+                ProgressView()
+                    .controlSize(.small)
+                    .tint(.white)
+            }
+        }
+        .font(.footnote.weight(.semibold))
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 18)
+        .padding(.vertical, 12)
+    }
+
+    private struct SmallCardGlass: ViewModifier {
+        func body(content: Content) -> some View {
+            content
+                .frame(maxWidth: 340)
+                .clipShape(.rect(cornerRadius: 22))
+                .glassEffect(.regular, in: .rect(cornerRadius: 22))
+                // Room for the glass's edge.
+                .padding(.vertical, 4)
+        }
+    }
+
+    /// The card's pieces side by side, in small type.
+    private func row(lines: Int) -> some View {
+        HStack(spacing: 10) {
+            if let symbol {
+                Image(systemName: symbol)
+            } else {
+                ProgressView()
+                    .controlSize(.small)
+                    .tint(.white)
+            }
+            Text(text)
+                .lineLimit(lines)
+            if let action {
+                Button(action: action.perform) {
+                    Text(action.title)
+                        .fixedSize()
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 2)
+                        .background(.white.opacity(0.2), in: .capsule)
+                        // Easier to hit than it looks, without making the row any taller.
+                        .padding(8)
+                        .contentShape(.rect)
+                        .padding(-8)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .font(.footnote.weight(.semibold))
     }
 }

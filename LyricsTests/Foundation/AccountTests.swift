@@ -93,6 +93,15 @@ struct DeviceButtonTintTests {
         #expect(DeviceButton.Tint(style: .glass, remote: remote) == .green)
     }
 
+    /// The mini player in a small Mac window: 216 points beside the sidebar, or 360.
+    @Test func theMiniPlayerNamesTheDeviceOnlyWithRoomForIt() {
+        #expect(!MiniPlayer.Room(width: 216).forDevices)
+        #expect(!MiniPlayer.Room(width: 216).forDeviceName)
+        #expect(MiniPlayer.Room(width: 320).forDevices)
+        #expect(!MiniPlayer.Room(width: 360).forDeviceName)
+        #expect(MiniPlayer.Room(width: 700).forDeviceName)
+    }
+
     @Test func iPadAndMacNameTheDevice() {
         #expect(DeviceButton.shownName(of: remote, isLargeLayout: true) == "Living Room")
         #expect(DeviceButton.shownName(of: nil, isLargeLayout: true) == nil)

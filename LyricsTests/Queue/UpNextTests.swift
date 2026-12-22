@@ -821,6 +821,7 @@ struct UpNextTests {
     @MainActor
     final class FakePlayer: UpNextPlayer {
         @Published var track: Track?
+        @Published var isPlayingEpisode = false
         @Published var isPlaying = false
         @Published var interpolatedProgressMs = 0
         @Published var isLive = true
@@ -932,7 +933,7 @@ struct UpNextTests {
         #expect(makeUpNext(defaults: defaults).songs.map(\.trackID) == ["b", "a"])
     }
 
-    @Test func holdingTellsTheMacToKeepPollingWhileASongIsLoaded() {
+    @Test func holdingTellsTheMacToKeepPollingUntilNothingIsHeld() {
         let upNext = makeUpNext()
         var needs: [Bool] = []
         upNext.onNeedsPlayerChanged = { needs.append($0) }
@@ -940,12 +941,127 @@ struct UpNextTests {
         upNext.update(Self.playing(current, left: 120))
         _ = upNext.hold(Self.song("a"))
 
-        // Spotify stops: no song ending to wait for, so no need to keep asking.
+        // Spotify stops: only a poll can tell when a song plays again.
         upNext.update(UpNextPlayerState())
+        #expect(upNext.needsPlayer)
         upNext.update(Self.playing(current, left: 120))
         upNext.remove(upNext.songs[0].id)
 
-        #expect(needs == [false, true, false, true, false])
+        #expect(needs == [true, false])
+    }
+
+    /// The hidden Mac app is told nothing while it doesn't poll, so it has to go on polling
+    /// through a stretch without a song to see the next one.
+    @Test func aHiddenMacPicksUpAgainAfterAStretchWithoutASong() async throws {
+        spotify.stub("POST", "me/player/queue", .noContent)
+        let upNext = makeUpNext()
+        let player = FakePlayer()
+        upNext.follow(player, queue: PlayerQueue(api: spotify.api))
+        let current = Self.song("now")
+        upNext.update(Self.playing(current, left: 120))
+        _ = upNext.hold(Self.song("a"))
+        /// What a poll finds, if the app still polls.
+        func poll(_ track: Track?, left: Int = 0) async throws {
+            guard player.keepsPollingForUpNext else { return }
+            player.track = track
+            player.isPlaying = track != nil
+            player.interpolatedProgressMs = track.map { $0.durationMs - left * 1000 } ?? 0
+            try await Task.sleep(for: .milliseconds(100))
+        }
+
+        try await poll(current, left: 60)
+        try await poll(nil)
+        try await poll(Self.song("next"), left: 15)
+
+        #expect(await waitUntil { queued == ["spotify:track:a"] })
+    }
+
+    // MARK: Podcasts
+
+    static let episode = UpNextPlayerState(isPlayingEpisode: true, isPlaying: true)
+
+    @Test func aPodcastGetsOneSongToPlayAfterIt() async {
+        spotify.stub("POST", "me/player/queue", .noContent)
+        let upNext = heldList(["a", "b"])
+
+        _ = await upNext.update(Self.episode)?.value
+        // The rest can still be moved, and wait for "a" to play.
+        #expect(upNext.update(Self.episode) == nil)
+        #expect(queued == ["spotify:track:a"])
+        #expect(upNext.songs.map(\.trackID) == ["b"])
+
+        upNext.update(Self.playing(Self.song("a"), left: 190))
+        _ = await upNext.update(Self.playing(Self.song("a"), left: 15))?.value
+        #expect(queued == ["spotify:track:a", "spotify:track:b"])
+    }
+
+    @Test func aSongQueuedDuringAPodcastGoesToSpotifyWithNothingHeld() {
+        let upNext = makeUpNext()
+        upNext.update(Self.episode)
+        #expect(upNext.hold(Self.song("a")) == false)
+    }
+
+    @Test func aPodcastQueuedDuringAnotherStillFollowsTheHeldSongs() async {
+        spotify.stub("POST", "me/player/queue", .noContent)
+        let upNext = heldList(["a", "b"])
+        upNext.update(Self.episode)
+
+        #expect(await upNext.handOffAll())
+        #expect(queued == ["spotify:track:a", "spotify:track:b"])
+    }
+
+    // MARK: Quitting
+
+    @Test func quittingTheMacAppGivesSpotifyTheNextSong() async {
+        spotify.stub("POST", "me/player/queue", .noContent)
+        let upNext = heldList(["a", "b"])
+        #expect(upNext.needsHandOffBeforeQuitting)
+
+        await upNext.handOffBeforeQuitting()
+
+        #expect(queued == ["spotify:track:a"])
+        #expect(upNext.songs.map(\.trackID) == ["b"])
+        // One waits there already.
+        #expect(!upNext.needsHandOffBeforeQuitting)
+        await upNext.handOffBeforeQuitting()
+        #expect(queued.count == 1)
+    }
+
+    @Test func quittingWithNothingToHandOverDoesntWait() {
+        #expect(!makeUpNext().needsHandOffBeforeQuitting)
+        // Nothing loaded, so Spotify would queue it nowhere.
+        let idle = heldList(["a"])
+        idle.update(UpNextPlayerState())
+        #expect(!idle.needsHandOffBeforeQuitting)
+    }
+
+    @Test func aSongThatCantGoBeforeQuittingStaysSaved() async throws {
+        let defaults = try #require(UserDefaults(suiteName: "UpNextTests-\(UUID().uuidString)"))
+        spotify.stub("POST", "me/player/queue", .failure(.notConnectedToInternet))
+        let upNext = makeUpNext(defaults: defaults)
+        upNext.update(Self.playing(Self.song("now"), left: 120))
+        _ = upNext.hold(Self.song("a"))
+
+        await upNext.handOffBeforeQuitting()
+
+        #expect(makeUpNext(defaults: defaults).songs.map(\.trackID) == ["a"])
+    }
+
+    @Test func quittingDoesntWaitLongForAStalledRequest() async throws {
+        let defaults = try #require(UserDefaults(suiteName: "UpNextTests-\(UUID().uuidString)"))
+        spotify.stub("POST", "me/player/queue", .noContent)
+        await spotify.tokens.hold()
+        let upNext = makeUpNext(defaults: defaults)
+        upNext.update(Self.playing(Self.song("now"), left: 120))
+        _ = upNext.hold(Self.song("a"))
+        _ = upNext.hold(Self.song("b"))
+
+        await upNext.handOffBeforeQuitting(within: .milliseconds(50))
+        #expect(makeUpNext(defaults: defaults).songs.map(\.trackID) == ["a", "b"])
+
+        // Not quitting after all, and it got there: it isn't sent twice.
+        await spotify.tokens.releaseAll()
+        #expect(await waitUntil { upNext.songs.map(\.trackID) == ["b"] })
     }
 
     @Test func signingOutForgetsTheList() throws {
@@ -1025,5 +1141,26 @@ struct UpNextTests {
         #expect(!SpotifyPlayerService.isLive(inBackground: true, keepsPollingInBackground: false, holdsUpNext: true, isMac: false))
         #expect(!SpotifyPlayerService.isLive(inBackground: true, keepsPollingInBackground: false, holdsUpNext: false, isMac: true))
         #expect(SpotifyPlayerService.isLive(inBackground: false, keepsPollingInBackground: false, holdsUpNext: false, isMac: false))
+    }
+
+    @Test func aSleepingMacDoesntCountOnTheSong() {
+        // Held songs would otherwise keep it "live", counting the sleep as playing time.
+        #expect(!SpotifyPlayerService.isLive(inBackground: true, keepsPollingInBackground: false, holdsUpNext: true, isAsleep: true, isMac: true))
+        #expect(!SpotifyPlayerService.isLive(inBackground: false, keepsPollingInBackground: false, holdsUpNext: false, isAsleep: true, isMac: true))
+    }
+
+    @Test func pollsSlowDownOutOfSight() {
+        func interval(background: Bool = true, seen: Bool = false, held: Bool = false, playing: Bool = true, quiet: TimeInterval = 0) -> TimeInterval {
+            SpotifyPlayerService.pollInterval(inBackground: background, isSeen: seen, holdsUpNext: held, isPlaying: playing, quietFor: quiet)
+        }
+        // Every second on screen, and in a floating window someone can see.
+        #expect(interval(background: false, playing: false, quiet: 5_000) == 0)
+        #expect(interval(seen: true) == 0)
+        #expect(interval(seen: true, playing: false) == 5)
+        // Locked, or a hidden Mac window: often enough to hand a held song over in time.
+        #expect(interval() == 15)
+        #expect(interval(held: true) * 2 < TimeInterval(UpNext.handOffLeadMs) / 1000)
+        #expect(interval(held: true, playing: false, quiet: 30) == 10)
+        #expect(interval(held: true, playing: false, quiet: 3_600) == 60)
     }
 }

@@ -326,4 +326,56 @@ struct SearchCategoryLoaderTests {
         }
         #expect(message.contains("503"))
     }
+
+    /// In a tall window every row is on the screen, so no scrolling asks for the page again.
+    @Test func aLaterPageThatFailsIsNotedUntilItLoads() async throws {
+        let first = try await overviewTracks()
+        let loader = SearchCategoryLoader(query: "night", type: .track, firstPage: first, api: spotify.api)
+        spotify.stub("GET", "search", .error(500), .fixture("search_tracks_page2"))
+
+        // The rows ask together as they come up, and only the first one's request goes out.
+        await withTaskGroup { group in
+            for index in 0..<2 { group.addTask { await loader.loadMore(after: index) } }
+        }
+        #expect(loader.stoppedShort == .failed)
+        #expect(loader.items.count == 2)
+
+        await loader.loadMore()
+        #expect(loader.stoppedShort == nil)
+        #expect(loader.items.count == 3)
+    }
+
+    @Test func pagesWithNothingNewStopWithAWayOn() async throws {
+        let first = try await overviewTracks()
+        let loader = SearchCategoryLoader(query: "night", type: .track, firstPage: first, api: spotify.api)
+        spotify.stub("GET", "search", .fixture("search_all"))
+
+        await loader.loadMore()
+
+        #expect(loader.stoppedShort == .nothingNew)
+        #expect(spotify.requests("GET", "search").count == 1 + SearchCategoryLoader.maxPagesWithoutNew)
+    }
+
+    @Test func aPageOfRepeatsGoesOnToTheNext() async throws {
+        let first = try await overviewTracks()
+        let loader = SearchCategoryLoader(query: "night", type: .track, firstPage: first, api: spotify.api)
+        // The overview's songs again, then something new.
+        spotify.stub("GET", "search", .fixture("search_all"), .fixture("search_tracks_last"))
+
+        await loader.loadMore(after: 1)
+
+        #expect(loader.items.last?.id == "spotify:track:tr21")
+    }
+
+    @Test func pagesOfRepeatsDontGoOnForever() async throws {
+        let first = try await overviewTracks()
+        let loader = SearchCategoryLoader(query: "night", type: .track, firstPage: first, api: spotify.api)
+        let before = spotify.requests.count
+
+        await loader.loadMore(after: 1)
+
+        #expect(loader.items.count == 2)
+        #expect(spotify.requests.count <= before + SearchCategoryLoader.maxPagesWithoutNew)
+        #expect(!loader.isLoadingMore)
+    }
 }

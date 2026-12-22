@@ -65,13 +65,9 @@ struct DevicePicker: View {
             List {
                 Section {
                     ForEach(store.devices) { device in
-                        Button {
-                            pick(device)
-                        } label: {
-                            DeviceRow(device: device, isTransferring: store.transferringTo == device.deviceID)
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(!device.canPlay || store.transferringTo != nil)
+                        DeviceRow(device: device, isTransferring: store.transferringTo == device.deviceID)
+                            .rowTap { pick(device) }
+                            .disabled(!device.canPlay || store.transferringTo != nil)
                     }
                 } header: {
                     if isChoosing {
@@ -99,6 +95,7 @@ struct DevicePicker: View {
     }
 
     private func pick(_ device: ConnectDevice) {
+        guard device.canPlay, store.transferringTo == nil else { return }
         if let onChoose {
             onChoose(device)
             return
@@ -249,6 +246,8 @@ struct DeviceButton: View {
     /// button. Now Playing does: its button moves between the header and the side toolbar as
     /// iPhone Duo turns, and a picker the button presented would close with the old button.
     var picker: Binding<Bool>? = nil
+    /// Whether there's room for the device's name here, in a layout large enough to show it.
+    var hasRoomForName = true
 
     @ObservedObject private var store = DeviceStore.shared
     @ObservedObject private var player = SpotifyPlayerService.shared
@@ -261,7 +260,7 @@ struct DeviceButton: View {
 
     var body: some View {
         let remote = store.remoteActiveDevice
-        let name = Self.shownName(of: remote, isLargeLayout: isLargeLayout)
+        let name = Self.shownName(of: remote, isLargeLayout: isLargeLayout && hasRoomForName)
         styled(button(remote: remote, name: name), hasName: name != nil)
             .accessibilityLabel("Devices")
             .accessibilityValue(remote.map { "Playing on \($0.name)" } ?? "")
@@ -272,15 +271,25 @@ struct DeviceButton: View {
                 DevicePicker(store: store, onClose: { isPickerShown = false })
                     .presentationDetents([.medium, .large])
             }
-            // A new song is a good moment to check, as playback may have moved with it.
-            .task(id: player.track?.id) {
-                while !Task.isCancelled {
-                    if Self.canAskSpotify {
-                        await store.refresh()
-                    }
+            // A new song is a good moment to check, as playback may have moved with it, and so is
+            // coming back on screen. A hidden window doesn't end this by itself.
+            .task(id: RefreshKey(trackID: player.track?.id, isOutOfSight: player.isOutOfSight)) {
+                while !Task.isCancelled, Self.refreshes(isSignedIn: Self.canAskSpotify, isOutOfSight: player.isOutOfSight) {
+                    await store.refresh()
                     try? await Task.sleep(for: Self.refreshInterval)
                 }
             }
+    }
+
+    private struct RefreshKey: Equatable {
+        let trackID: String?
+        let isOutOfSight: Bool
+    }
+
+    /// Whether to keep the list fresh: someone is signed in, and the button can be seen (the
+    /// app may be running unseen for the floating lyrics or Up Next).
+    nonisolated static func refreshes(isSignedIn: Bool, isOutOfSight: Bool) -> Bool {
+        isSignedIn && !isOutOfSight
     }
 
     /// The playing device's name, on iPad and in Mac windows with room for it. iPhones, narrow
@@ -322,8 +331,7 @@ struct DeviceButton: View {
                     Text(name)
                         .font(.caption.weight(.semibold))
                         .lineLimit(1)
-                        .frame(maxWidth: 120)
-                        .fixedSize(horizontal: false, vertical: true)
+                        .atMost(width: 120)
                 }
             }
             .foregroundStyle(Tint(style: style, remote: remote).shapeStyle)
@@ -404,7 +412,9 @@ final class DevicePickerPresenter: DeviceChooser {
 
             #if os(macOS)
             let host = NSHostingController(rootView: picker)
-            guard let window = NSApp.keyWindow ?? NSApp.mainWindow ?? NSApp.windows.first(where: \.isVisible),
+            // Not over the floating lyrics, which are a panel.
+            let windows = [NSApp.keyWindow, NSApp.mainWindow].compactMap { $0 } + NSApp.windows.filter(\.isVisible)
+            guard let window = windows.first(where: { !($0 is NSPanel) }),
                   let presenter = window.contentViewController
             else {
                 session.finish(nil)
@@ -460,5 +470,29 @@ final class DevicePickerPresenter: DeviceChooser {
             dismiss = nil
             continuation.resume(returning: device)
         }
+    }
+}
+
+extension View {
+    /// As wide as it needs to be, up to `width`. `frame(maxWidth:)` would take all of it, even for
+    /// a short text.
+    func atMost(width: CGFloat) -> some View {
+        AtMostWidth(width: width) { self }
+    }
+}
+
+private struct AtMostWidth: Layout {
+    let width: CGFloat
+
+    private func limited(_ proposal: ProposedViewSize) -> ProposedViewSize {
+        ProposedViewSize(width: min(proposal.width ?? width, width), height: proposal.height)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        subviews.first?.sizeThatFits(limited(proposal)) ?? .zero
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
     }
 }

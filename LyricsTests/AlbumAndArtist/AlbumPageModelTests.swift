@@ -29,6 +29,26 @@ struct AlbumPageModelTests {
         #expect(pageRequest?.query["offset"] == "2")
     }
 
+    /// Back at once, before the load that ended with the first visit has found out.
+    @Test func leftWhileItLoadsItLoadsOnTheNextVisit() async {
+        spotify.stub("GET", "albums/al1", fixture: "album")
+        spotify.stub("GET", "albums/al1/tracks", fixture: "album_tracks_page2")
+        let model = makeModel()
+        await spotify.tokens.hold()
+        let first = Task { await model.loadIfNeeded() }
+        #expect(await waitUntil { await spotify.tokens.waiting == 1 })
+
+        first.cancel()
+        let second = Task { await model.loadIfNeeded() }
+        try? await Task.sleep(for: .milliseconds(50))
+        await spotify.tokens.releaseAll()
+        await first.value
+        await second.value
+
+        #expect(model.state.value != nil)
+        #expect(model.tracks.count == 3)
+    }
+
     @Test func groupsTracksByDisc() async {
         spotify.stub("GET", "albums/al1", fixture: "album")
         spotify.stub("GET", "albums/al1/tracks", fixture: "album_tracks_page2")
@@ -185,5 +205,80 @@ struct AlbumPageModelTests {
         #expect(AlbumReleaseDate.text("2024-05-17", precision: "day").contains("2024"))
         // Something odd falls back to the year.
         #expect(AlbumReleaseDate.text("2024-xx", precision: "day") == "2024")
+    }
+
+    @Test func aFailedRefreshKeepsTheWayToTheMissingTracks() async {
+        spotify.stub("GET", "albums/al1", .fixture("album"), .error(500))
+        spotify.stub("GET", "albums/al1/tracks", .error(500), .fixture("album_tracks_page2"))
+        let model = makeModel()
+        await model.load()
+        #expect(model.canRetryMoreTracks)
+
+        await model.load()
+        #expect(model.canRetryMoreTracks)
+        #expect(model.tracks.count == 2)
+
+        await model.retryRemainingTracks()
+        #expect(model.tracks.map(\.id) == ["tr1", "tr2", "tr3"])
+        #expect(model.hasAllTracks)
+        #expect(!model.canRetryMoreTracks)
+    }
+
+    @Test func aRefreshThatFailsWhileTracksLoadOffersTheRest() async {
+        spotify.stub("GET", "albums/al1", .fixture("album"), .error(500))
+        spotify.stub("GET", "albums/al1/tracks", fixture: "album_tracks_page2")
+        let model = makeModel()
+        // The album comes, and its second page of tracks waits.
+        await spotify.tokens.hold(after: 1)
+        let first = Task { await model.load() }
+        #expect(await waitUntil { await spotify.tokens.waiting == 1 })
+        let refresh = Task { await model.load() }
+        #expect(await waitUntil { await spotify.tokens.waiting == 2 })
+        await spotify.tokens.releaseAll()
+        await first.value
+        await refresh.value
+
+        #expect(model.tracks.count == 2)
+        #expect(model.canRetryMoreTracks)
+        #expect(!model.isLoadingMoreTracks)
+    }
+
+    @Test func anInterruptedRefreshGoesOnLoadingNextTime() async {
+        spotify.stub("GET", "albums/al1", .fixture("album"), .failure(.cancelled))
+        spotify.stub("GET", "albums/al1/tracks", .error(500), .fixture("album_tracks_page2"))
+        let model = makeModel()
+        await model.load()
+
+        await model.load()
+        #expect(!model.canRetryMoreTracks)
+
+        await model.loadIfNeeded()
+        #expect(model.tracks.map(\.id) == ["tr1", "tr2", "tr3"])
+        #expect(spotify.requests("GET", "albums/al1").count == 2)
+    }
+
+    @Test func aFailedRefreshOfAWholeAlbumOffersNothing() async {
+        spotify.stub("GET", "albums/al1", .fixture("album"), .error(500))
+        spotify.stub("GET", "albums/al1/tracks", fixture: "album_tracks_page2")
+        let model = makeModel()
+        await model.load()
+
+        await model.load()
+
+        #expect(model.hasAllTracks)
+        #expect(!model.canRetryMoreTracks)
+        #expect(model.tracks.count == 3)
+    }
+
+    @Test(arguments: ["demo-al1", "demo-al2", "demo-al3"])
+    func theDemoAlbumsNeverCallSpotify(_ id: String) async {
+        let model = AlbumPageModel(id: id, api: spotify.api, playService: PlayService(api: spotify.api) {}, isDemo: true)
+
+        await model.loadIfNeeded()
+
+        #expect(model.album?.id == id)
+        #expect(!model.tracks.isEmpty)
+        #expect(model.hasAllTracks)
+        #expect(spotify.requests.isEmpty)
     }
 }

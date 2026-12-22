@@ -37,9 +37,17 @@ struct AppShell: View {
             .onAppear {
                 // Now Playing starts it too, but the app may open on another section one day.
                 coordinator.start()
+                #if os(iOS)
+                // The floating lyrics' return button goes back to the lyrics.
+                LyricsPiPController.shared.onRestore = { [navigation] in navigation.showNowPlaying() }
+                #endif
             }
-            .onChange(of: [coordinator.track?.id, coordinator.playerStatus], initial: true) {
-                navigation.settleLaunch(hasSong: coordinator.track != nil, playerStatus: coordinator.playerStatus)
+            .onChange(of: [coordinator.track?.id, coordinator.playerStatus, coordinator.playerHasAnswered.description], initial: true) {
+                navigation.settleLaunch(
+                    hasSong: coordinator.track != nil,
+                    playerStatus: coordinator.playerStatus,
+                    hasAnswered: coordinator.playerHasAnswered
+                )
             }
             #if os(iOS)
             .onChange(of: navigation.isNowPlayingExpanded) { _, expanded in
@@ -60,9 +68,10 @@ struct AppShell: View {
                 }
             }
             Tab("Library", systemImage: "square.stack", value: AppTab.library) {
-                BrowseStack(path: $navigation.libraryPath, coordinator: coordinator, auth: auth) {
-                    LibraryView()
-                }
+                // Starts over with a new sign-in: the lists, and the error a session without
+                // access to them left, were the old one's.
+                LibrarySection(path: $navigation.libraryPath, coordinator: coordinator, auth: auth)
+                    .id(auth.signInGeneration)
             }
             Tab("Account", systemImage: "person.crop.circle", value: AppTab.account) {
                 BrowseStack(path: .constant([]), coordinator: coordinator, auth: auth) {
@@ -171,7 +180,7 @@ struct BrowseStack<Root: View>: View {
     var body: some View {
         NavigationStack(path: $path) {
             root
-                .appRouteDestinations()
+                .appRouteDestinations(signIn: auth.signInGeneration)
         }
         .onPreferenceChange(ToastClearanceKey.self) { toastClearance = $0 }
         .safeAreaInset(edge: .top, spacing: 0) {
@@ -187,9 +196,9 @@ struct BrowseStack<Root: View>: View {
             }
         }
         .overlay(alignment: .top) {
-            if let message = playService.errorMessage ?? playService.confirmation {
+            if let message {
                 let page = ToastPlacement.leftPageWidth(creaseX: creaseX, span: span)
-                Toast(text: message, isError: playService.errorMessage != nil)
+                Toast(text: message.text, isError: message.isError)
                     .frame(maxWidth: page ?? .infinity)
                     .frame(maxWidth: .infinity, alignment: page == nil ? .center : .leading)
                     .padding(.top, 8 + ToastClearanceKey.inset(clearBelow: toastClearance, top: safeTop))
@@ -217,7 +226,45 @@ struct BrowseStack<Root: View>: View {
             isKeyboardUp = false
         }
         #endif
-        .animation(.easeInOut(duration: 0.25), value: playService.errorMessage ?? playService.confirmation)
+        .animation(.easeInOut(duration: 0.25), value: message)
+    }
+
+    private var message: ToastMessage? {
+        ToastMessage.shown(
+            error: playService.errorMessage,
+            playbackError: coordinator.playbackError,
+            confirmation: playService.confirmation
+        )
+    }
+}
+
+/// The Library, with the model its pages share.
+private struct LibrarySection: View {
+    @Binding var path: [AppRoute]
+    let coordinator: PlaybackCoordinator
+    let auth: SpotifyAuthService
+
+    @StateObject private var model = LibraryModel()
+
+    var body: some View {
+        BrowseStack(path: $path, coordinator: coordinator, auth: auth) {
+            LibraryView(model: model)
+        }
+        .environment(\.libraryModel, model)
+    }
+}
+
+/// What a browse section's toast says. Playback errors come from the player's controls, such as
+/// the mini player's or the Mac's Playback menu; Now Playing shows those by its own controls.
+struct ToastMessage: Equatable {
+    let text: String
+    let isError: Bool
+
+    static func shown(error: String?, playbackError: String?, confirmation: String?) -> ToastMessage? {
+        if let error = error ?? playbackError {
+            return ToastMessage(text: error, isError: true)
+        }
+        return confirmation.map { ToastMessage(text: $0, isError: false) }
     }
 }
 

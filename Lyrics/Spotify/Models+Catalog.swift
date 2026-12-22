@@ -37,6 +37,19 @@ struct Page<Item: Decodable>: Decodable {
         self.cursors = cursors
     }
 
+    /// The page with its next link starting `count` items later (or earlier), after some were
+    /// added or removed ahead of it. Links that go by cursor stay as they are.
+    func movingNext(by count: Int) -> Page {
+        guard count != 0, let next, var link = URLComponents(string: next),
+              let index = link.queryItems?.firstIndex(where: { $0.name == "offset" }),
+              let offset = link.queryItems?[index].value.flatMap(Int.init)
+        else { return self }
+        link.queryItems?[index].value = String(max(0, offset + count))
+        var page = self
+        page.next = link.string
+        return page
+    }
+
     private enum CodingKeys: String, CodingKey {
         case items, next, offset, limit, total, cursors
     }
@@ -390,7 +403,7 @@ struct Episode: Decodable, Hashable, Identifiable {
     var show: Show?
 
     private enum CodingKeys: String, CodingKey {
-        case id, uri, name, description, images, show
+        case id, uri, name, description, images, show, album
         case durationMs = "duration_ms"
         case releaseDate = "release_date"
     }
@@ -404,7 +417,9 @@ struct Episode: Decodable, Hashable, Identifiable {
         durationMs = c.lenient(Int.self, .durationMs) ?? 0
         releaseDate = c.lenient(String.self, .releaseDate)
         images = c.lenientArray(SpotifyImage.self, .images)
-        show = c.lenient(Show.self, .show)
+        // An episode dressed up as a track, as Spotify sends it to apps that don't ask for
+        // episodes, has its show in `album`.
+        show = c.lenient(Show.self, .show) ?? c.lenient(Show.self, .album)
     }
 }
 

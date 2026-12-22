@@ -1,11 +1,37 @@
 #if DEBUG
 import Foundation
+import Synchronization
 
 /// Made-up library contents for `-DemoSong` launches, so the library can be tried (and
 /// screenshotted) without Spotify. Shaped like Spotify's responses, without artwork.
 enum LibraryDemo {
     static var playlists: Page<SimplifiedPlaylist>? {
-        page(items: playlistEntries.map { playlist($0.0, $0.1, owner: $0.2, count: $0.3) })
+        guard var page: Page<SimplifiedPlaylist> = page(items: playlistEntries.map { playlist($0.0, $0.1, owner: $0.2, count: $0.3) }) else { return nil }
+        // Newest first, as Spotify lists them.
+        page.items = createdPlaylists.withLock { $0.reversed() } + page.items
+        page.total = page.items.count
+        return page
+    }
+
+    /// Playlists made with New Playlist in this launch, oldest first.
+    private static let createdPlaylists = Mutex<[SimplifiedPlaylist]>([])
+
+    /// Makes up a playlist of yours, without songs, which `playlists` and `playlist(id:)` know
+    /// until the app quits.
+    static func createPlaylist(_ details: PlaylistDetailsChange) throws -> SimplifiedPlaylist {
+        try createdPlaylists.withLock { created in
+            let id = "demo-new\(created.count + 1)"
+            guard var made = decode(SimplifiedPlaylist.self, from: playlist(id, "", owner: userID, count: 0)) else {
+                throw SpotifyAPIError.badResponse
+            }
+            // Set here rather than in the JSON, which what was typed could break.
+            made.name = details.name ?? ""
+            made.description = details.description.map(SimplifiedPlaylist.html(fromPlainText:))
+            made.isPublic = details.isPublic
+            made.snapshotID = "demo"
+            created.append(made)
+            return made
+        }
     }
 
     static var albums: Page<SavedAlbum>? {
@@ -45,6 +71,38 @@ enum LibraryDemo {
         return page?.items ?? []
     }
 
+    // MARK: Pages
+
+    /// The demo's albums, each holding the demo songs by its artist.
+    private static let albumEntries = [
+        ("demo-al1", "Night Drive", "album", "2025-06-01", "demo-ar1", "The Testers"),
+        ("demo-al2", "Paper Planes", "album", "2024", "demo-ar2", "Harbour Lights"),
+        ("demo-al3", "Chalk and Gasoline", "single", "2026-01-15", "demo-ar3", "Neon Avenue"),
+    ]
+
+    /// An album page for `-DemoSong` launches.
+    static func album(id: String) -> FullAlbum? {
+        guard let entry = albumEntries.first(where: { $0.0 == id }) else { return nil }
+        let tracks = songs.filter { $0.2 == entry.5 }.map { track($0.0, $0.1, artist: $0.2) }
+        let list = #"{"items": [\#(tracks.joined(separator: ","))], "offset": 0, "limit": 50, "total": \#(tracks.count), "next": null}"#
+        return decode(FullAlbum.self, from: album(entry, extra: #", "total_tracks": \#(tracks.count), "tracks": \#(list)"#))
+    }
+
+    /// An artist page for `-DemoSong` launches.
+    static func artist(id: String) -> FullArtist? {
+        artists?.items.first { $0.id == id }
+    }
+
+    static func artistAlbums(id: String) -> [ArtistAlbumGroup: [SimplifiedAlbum]] {
+        let albums = albumEntries.filter { $0.4 == id }.compactMap { decode(SimplifiedAlbum.self, from: album($0)) }
+        return Dictionary(grouping: albums) { ArtistAlbumGroup(rawValue: $0.albumType ?? "") ?? .album }
+    }
+
+    private static func album(_ entry: (String, String, String, String, String, String), extra: String = "") -> String {
+        let (id, name, type, date, artistID, artist) = entry
+        return #"{"id": "\#(id)", "name": "\#(name)", "album_type": "\#(type)", "release_date": "\#(date)", "release_date_precision": "\#(date.count > 4 ? "day" : "year")", "artists": [{"id": "\#(artistID)", "name": "\#(artist)"}], "images": []\#(extra)}"#
+    }
+
     /// The demo user's ID: the playlists "You" own can be edited.
     static let userID = "You"
 
@@ -52,6 +110,11 @@ enum LibraryDemo {
     /// podcast episode, a local file and a song Spotify no longer has, so every kind of row's
     /// swipes can be tried; "A Friend"'s comes without songs, as Spotify sends it.
     static func playlist(id: String) -> Playlist? {
+        if let made = createdPlaylists.withLock({ $0.first { $0.id == id } }) {
+            var playlist = decode(Playlist.self, from: #"{"id": "\#(id)", "items": {"items": [], "total": 0}}"#)
+            playlist?.playlist = made
+            return playlist
+        }
         guard let entry = playlistEntries.first(where: { $0.0 == id }) else { return nil }
         let (_, name, owner, count) = entry
         let items: String
@@ -111,7 +174,9 @@ enum LibraryDemo {
     ]
 
     private static func track(_ id: String, _ name: String, artist: String) -> String {
-        #"{"id": "\#(id)", "name": "\#(name)", "duration_ms": \#(150_000 + name.count * 7_000), "uri": "spotify:track:\#(id)", "artists": [{"name": "\#(artist)"}], "album": {"id": "demo-al1", "name": "Night Drive", "images": []}}"#
+        // On its artist's album, so Go to Album and Go to Artist open pages the demo has.
+        let album = albumEntries.first { $0.5 == artist } ?? albumEntries[0]
+        return #"{"id": "\#(id)", "name": "\#(name)", "duration_ms": \#(150_000 + name.count * 7_000), "uri": "spotify:track:\#(id)", "artists": [{"id": "\#(album.4)", "name": "\#(artist)"}], "album": {"id": "\#(album.0)", "name": "\#(album.1)", "images": []}}"#
     }
 
     private static func playlist(_ id: String, _ name: String, owner: String, count: Int) -> String {

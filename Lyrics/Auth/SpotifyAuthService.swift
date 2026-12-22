@@ -20,6 +20,9 @@ final class SpotifyAuthService: NSObject, ObservableObject {
     @Published private(set) var missingScopes: Set<String> = []
     /// Bumped on each completed sign-in, which may be a different account ("Not you?").
     @Published private(set) var signInGeneration = 0
+    /// Set before `isAuthenticated` goes false when the session ended by itself (Spotify revoked
+    /// it, or it expired) rather than with Log Out: the same person most likely signs in again.
+    private(set) var sessionEnded = false
 
     private var codeVerifier: String?
     /// The `state` sent with the sign-in; the callback must bring it back unchanged.
@@ -29,6 +32,15 @@ final class SpotifyAuthService: NSObject, ObservableObject {
     /// The refresh in flight, shared by everyone who needs a token meanwhile, so the refresh
     /// token isn't spent twice.
     private var refreshTask: Task<Void, Error>?
+    /// After Spotify's sign-in service failed to answer a refresh (a 429 or 5xx): when to ask it
+    /// again, and how many times in a row it failed. Until then a refresh fails here, as the
+    /// player asks for a token every second.
+    private var refreshBlockedUntil: Date?
+    private var failedRefreshes = 0
+
+    private let storage: any TokenStorage
+    private let session: URLSession
+    private let now: () -> Date
 
     /// Everything the app asks for. Browsing features don't add scopes of their own, so people
     /// only have to sign in again once (feature 7 adds `app-remote-control`).
@@ -60,10 +72,18 @@ final class SpotifyAuthService: NSObject, ObservableObject {
         static let scope = "scope"
     }
 
-    override init() {
+    override private convenience init() {
+        self.init(storage: KeychainStore.spotify)
+    }
+
+    /// Tests pass their own storage, session and clock; the app uses `shared`.
+    init(storage: any TokenStorage, session: URLSession = .shared, now: @escaping () -> Date = Date.init) {
+        self.storage = storage
+        self.session = session
+        self.now = now
         super.init()
-        isAuthenticated = KeychainStore.string(forKey: Keys.accessToken) != nil
-        applyGrantedScopes(KeychainStore.string(forKey: Keys.scope))
+        isAuthenticated = hasSavedSession
+        applyGrantedScopes(storage.string(forKey: Keys.scope))
         #if DEBUG
         if DemoSong.isActive {
             // The demo's controls act on its local clock, so no Spotify scope is needed.
@@ -71,6 +91,12 @@ final class SpotifyAuthService: NSObject, ObservableObject {
             missingScopes = []
         }
         #endif
+    }
+
+    /// Whether a session is saved. By the refresh token, which keeps one going: an access token
+    /// alone (what logging out used to leave behind on the Mac) lasts an hour at most.
+    private var hasSavedSession: Bool {
+        storage.string(forKey: Keys.refreshToken) != nil
     }
 
     func login() {
@@ -143,7 +169,21 @@ final class SpotifyAuthService: NSObject, ObservableObject {
     }
 
     func logout() {
-        KeychainStore.clearAll()
+        sessionEnded = false
+        signOut()
+    }
+
+    /// Signs out because Spotify won't renew the session, and says so on the login screen.
+    private func endSession() {
+        sessionEnded = true
+        signOut()
+        lastError = "Spotify ended the session. Connect again to continue."
+    }
+
+    private func signOut() {
+        storage.clearAll()
+        refreshBlockedUntil = nil
+        failedRefreshes = 0
         isAuthenticated = false
         canControlPlayback = false
         missingScopes = []
@@ -151,14 +191,14 @@ final class SpotifyAuthService: NSObject, ObservableObject {
     }
 
     func validAccessToken() async throws -> String {
-        if let token = KeychainStore.string(forKey: Keys.accessToken),
-           let expiresRaw = KeychainStore.string(forKey: Keys.expiresAt),
+        if let token = storage.string(forKey: Keys.accessToken),
+           let expiresRaw = storage.string(forKey: Keys.expiresAt),
            let expiresAt = TimeInterval(expiresRaw),
-           Date().timeIntervalSince1970 < expiresAt - 60 {
+           now().timeIntervalSince1970 < expiresAt - 60 {
             return token
         }
         try await refreshAccessToken()
-        guard let token = KeychainStore.string(forKey: Keys.accessToken) else {
+        guard let token = storage.string(forKey: Keys.accessToken) else {
             throw AuthError.missingToken
         }
         return token
@@ -166,8 +206,8 @@ final class SpotifyAuthService: NSObject, ObservableObject {
 
     /// Marks `token` expired after Spotify rejected it, so the next call refreshes it.
     func invalidateAccessToken(_ token: String) {
-        guard KeychainStore.string(forKey: Keys.accessToken) == token else { return }
-        KeychainStore.delete(forKey: Keys.expiresAt)
+        guard storage.string(forKey: Keys.accessToken) == token else { return }
+        storage.delete(forKey: Keys.expiresAt)
     }
 
     private func handleCallback(_ url: URL) async {
@@ -181,7 +221,7 @@ final class SpotifyAuthService: NSObject, ObservableObject {
             return
         }
         if let error = components.queryItems?.first(where: { $0.name == "error" })?.value {
-            lastError = error
+            lastError = Self.message(forCallbackError: error)
             return
         }
         guard let code = components.queryItems?.first(where: { $0.name == "code" })?.value else {
@@ -195,7 +235,17 @@ final class SpotifyAuthService: NSObject, ObservableObject {
         } catch {
             lastError = error.localizedDescription
             // Signing in again to add playback control keeps the session that's still saved.
-            isAuthenticated = KeychainStore.string(forKey: Keys.accessToken) != nil
+            isAuthenticated = hasSavedSession
+        }
+    }
+
+    /// What to show for the `error` Spotify's sign-in page came back with; `nil` for Cancel on
+    /// it, which means the same as closing the page.
+    nonisolated static func message(forCallbackError code: String) -> String? {
+        switch code {
+        case "access_denied": nil
+        case "server_error", "temporarily_unavailable": "Spotify couldn't sign you in just now. Try again in a moment."
+        default: "Spotify refused the sign-in (\(code))."
         }
     }
 
@@ -215,7 +265,7 @@ final class SpotifyAuthService: NSObject, ObservableObject {
         ]
         request.httpBody = formEncode(body).data(using: .utf8)
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await session.data(for: request)
         try storeTokens(data: data, response: response)
     }
 
@@ -230,9 +280,13 @@ final class SpotifyAuthService: NSObject, ObservableObject {
     }
 
     private func performRefresh() async throws {
-        guard let refresh = KeychainStore.string(forKey: Keys.refreshToken) else {
+        guard let refresh = storage.string(forKey: Keys.refreshToken) else {
+            sessionEnded = true
             isAuthenticated = false
             throw AuthError.missingToken
+        }
+        if let refreshBlockedUntil, now() < refreshBlockedUntil {
+            throw AuthError.unavailable
         }
 
         var request = URLRequest(url: URL(string: "https://accounts.spotify.com/api/token")!)
@@ -245,41 +299,59 @@ final class SpotifyAuthService: NSObject, ObservableObject {
             "client_id": Config.spotifyClientID
         ]
         request.httpBody = formEncode(body).data(using: .utf8)
+        // Everything waits for the token, so not the usual minute. Not much less either: Spotify
+        // may have replaced the refresh token before an answer that's only slow, and asking again
+        // with the old one signs out.
+        request.timeoutInterval = 30
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await session.data(for: request)
         // Logged out (or signed in again) while this was in flight; don't bring the old session back.
-        guard KeychainStore.string(forKey: Keys.refreshToken) == refresh else {
+        guard storage.string(forKey: Keys.refreshToken) == refresh else {
             throw AuthError.missingToken
         }
         if let http = response as? HTTPURLResponse, http.statusCode == 400 || http.statusCode == 401 {
             // The refresh token was revoked (e.g. the app's access was removed in Spotify's
             // settings) or has expired, so only signing in again helps.
-            logout()
-            lastError = "Spotify ended the session. Connect again to continue."
+            endSession()
             throw AuthError.missingToken
+        }
+        if let http = response as? HTTPURLResponse, http.statusCode == 429 || http.statusCode >= 500 {
+            failedRefreshes += 1
+            let asked = http.value(forHTTPHeaderField: "Retry-After").flatMap(TimeInterval.init)
+            refreshBlockedUntil = now().addingTimeInterval(asked ?? Self.refreshDelay(afterFailures: failedRefreshes))
+            throw AuthError.unavailable
         }
         try storeTokens(data: data, response: response, fallbackRefresh: refresh)
         isAuthenticated = true
     }
 
+    /// How long to leave Spotify's sign-in service alone after it failed `count` times in a row
+    /// without saying: 5 s, then longer, up to a minute.
+    nonisolated static func refreshDelay(afterFailures count: Int) -> TimeInterval {
+        min(60, 5 * pow(2, Double(max(0, min(count, 10) - 1))))
+    }
+
     private func storeTokens(data: Data, response: URLResponse, fallbackRefresh: String? = nil) throws {
         guard let http = response as? HTTPURLResponse else { throw AuthError.badResponse }
         guard (200..<300).contains(http.statusCode) else {
-            let message = String(data: data, encoding: .utf8) ?? "Token request failed"
-            throw AuthError.server(message)
+            guard http.statusCode != 429, http.statusCode < 500 else { throw AuthError.unavailable }
+            let reason = try? JSONDecoder().decode(TokenError.self, from: data).description
+            throw AuthError.server(http.statusCode, reason)
         }
+        refreshBlockedUntil = nil
+        failedRefreshes = 0
 
         let token = try JSONDecoder().decode(TokenResponse.self, from: data)
         // The refresh token first, since Spotify may have replaced the old one, and the expiry
         // last, since it vouches for the access token saved before it.
         if let refresh = token.refreshToken ?? fallbackRefresh {
-            guard KeychainStore.set(refresh, forKey: Keys.refreshToken) else { throw AuthError.keychain }
+            guard storage.set(refresh, forKey: Keys.refreshToken) else { throw AuthError.keychain }
         }
-        guard KeychainStore.set(token.accessToken, forKey: Keys.accessToken) else { throw AuthError.keychain }
-        let expiresAt = Date().timeIntervalSince1970 + Double(token.expiresIn)
-        guard KeychainStore.set(String(expiresAt), forKey: Keys.expiresAt) else { throw AuthError.keychain }
+        guard storage.set(token.accessToken, forKey: Keys.accessToken) else { throw AuthError.keychain }
+        let expiresAt = now().timeIntervalSince1970 + Double(token.expiresIn)
+        guard storage.set(String(expiresAt), forKey: Keys.expiresAt) else { throw AuthError.keychain }
         if let scope = token.scope {
-            KeychainStore.set(scope, forKey: Keys.scope)
+            storage.set(scope, forKey: Keys.scope)
             applyGrantedScopes(scope)
         }
     }
@@ -319,7 +391,10 @@ enum AuthError: LocalizedError {
     case missingVerifier
     case missingToken
     case badResponse
-    case server(String)
+    /// Spotify's sign-in service refused: the status, and why when it said.
+    case server(Int, String?)
+    /// Spotify's sign-in service is down or busy.
+    case unavailable
     /// The tokens couldn't be saved, so the sign-in wouldn't last.
     case keychain
 
@@ -328,7 +403,9 @@ enum AuthError: LocalizedError {
         case .missingVerifier: return "PKCE verifier missing"
         case .missingToken: return "Not signed in"
         case .badResponse: return "Invalid token response"
-        case .server(let message): return message
+        case .server(let status, let reason):
+            return "Spotify refused the sign-in: \(reason ?? "error \(status)")"
+        case .unavailable: return "Spotify's sign-in service isn't answering. Try again in a moment."
         case .keychain: return "Couldn't save the Spotify sign-in on this device"
         }
     }
@@ -345,6 +422,15 @@ private struct TokenResponse: Decodable {
         case expiresIn = "expires_in"
         case refreshToken = "refresh_token"
         case scope
+    }
+}
+
+/// The token endpoint's error body: `{"error": "invalid_grant", "error_description": "..."}`.
+private struct TokenError: Decodable {
+    let description: String
+
+    enum CodingKeys: String, CodingKey {
+        case description = "error_description"
     }
 }
 

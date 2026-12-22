@@ -53,18 +53,29 @@ struct LyricsMiniPanelTests {
         #expect(panel.frame.size == CGSize(width: 500, height: 600))
     }
 
+    private func visibleFrame(of panel: NSPanel) -> CGRect {
+        (panel.screen ?? NSScreen.main)?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1440, height: 875)
+    }
+
     /// The crash: a 500×1001 window. Resizing to tall sizes, near the top of the screen and
     /// animated, keeps every size it's given and the content follows.
+    ///
+    /// AppKit keeps the panel within the visible frame, and a Dock that hides itself takes some
+    /// of that while it's popped up. If that happened during a step, the step is done again.
     @Test func tallResizesKeepTheirSize() async throws {
         let controller = LyricsMiniWindowController()
         let panel = panel(showing: LyricsMiniWindowView(controller: controller))
         defer { panel.orderOut(nil) }
-        let visible = (panel.screen ?? NSScreen.main)?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1440, height: 875)
         for (index, height) in [1001, 640, 1001, 300, 1001].enumerated() {
-            let size = CGSize(width: 500, height: min(CGFloat(height), visible.height))
-            let frame = CGRect(x: visible.maxX - size.width, y: visible.maxY - size.height, width: size.width, height: size.height)
-            panel.setFrame(frame, display: true, animate: index.isMultiple(of: 2))
-            await settle()
+            var size = CGSize.zero
+            for _ in 0..<5 {
+                let visible = visibleFrame(of: panel)
+                size = CGSize(width: 500, height: min(CGFloat(height), visible.height))
+                let frame = CGRect(x: visible.maxX - size.width, y: visible.maxY - size.height, width: size.width, height: size.height)
+                panel.setFrame(frame, display: true, animate: index.isMultiple(of: 2))
+                await settle()
+                if visibleFrame(of: panel) == visible { break }
+            }
             #expect(panel.frame.size == size)
             let hosting = try #require(panel.contentView?.subviews.first)
             #expect(hosting.frame.size == size)

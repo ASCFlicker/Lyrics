@@ -69,6 +69,7 @@ struct SearchView: View {
                         LoadingStateView()
                     } else {
                         ContentUnavailableView.search(text: model.resultsQuery ?? model.trimmedQuery)
+                            .fillsPage()
                     }
                 } else {
                     SearchResultsList(results: results, model: model)
@@ -97,19 +98,12 @@ private struct SearchResultsList: View {
                         SearchResultRow(item: item, onUse: model.recordQuery)
                     }
                     if page.items.count > type.overviewCount || page.hasMore {
-                        NavigationLink {
-                            SearchCategoryView(
-                                loader: SearchCategoryLoader(
-                                    query: model.resultsQuery ?? model.trimmedQuery,
-                                    type: type,
-                                    firstPage: page,
-                                    api: model.api
-                                ),
-                                onUse: model.recordQuery
-                            )
-                        } label: {
-                            Text("See All \(type.title)")
-                        }
+                        NavigationLink("See All \(type.title)", value: AppRoute.searchCategory(SearchCategoryLoader(
+                            query: model.resultsQuery ?? model.trimmedQuery,
+                            type: type,
+                            firstPage: page,
+                            api: model.api
+                        )))
                         .accessibilityHint("Shows more \(type.title.lowercased())")
                     }
                 } header: {
@@ -136,8 +130,7 @@ private struct SearchResultsList: View {
 
 /// Every result of one type, loaded 10 at a time as you scroll.
 struct SearchCategoryView: View {
-    @State var loader: SearchCategoryLoader
-    var onUse: () -> Void = {}
+    let loader: SearchCategoryLoader
 
     var body: some View {
         Group {
@@ -164,14 +157,11 @@ struct SearchCategoryView: View {
     private var list: some View {
         List {
             ForEach(Array(loader.items.enumerated()), id: \.element.id) { index, item in
-                SearchResultRow(item: item, onUse: onUse)
+                SearchResultRow(item: item) { SearchHistory.shared.add(loader.query) }
                     .task { await loader.loadMore(after: index) }
             }
-            if loader.isLoadingMore {
-                ProgressView()
-                    .frame(maxWidth: .infinity)
-                    .listRowSeparator(.hidden)
-                    .accessibilityLabel("Loading more")
+            LibraryPagingRow(isLoading: loader.isLoadingMore, hasFailed: loader.stoppedShort == .failed, hasPaused: loader.stoppedShort == .nothingNew) {
+                Task { await loader.loadMore() }
             }
         }
         .listStyle(.plain)
@@ -194,10 +184,11 @@ struct SearchResultRow: View {
         case .track(let track):
             SwipeableTrackRow(track: track, onUse: onUse, onPlay: play)
         default:
-            Button(action: activate) {
-                SearchResultLabel(item: item, isPlayable: item.route == nil)
-            }
-            .buttonStyle(.plain)
+            SearchResultLabel(item: item, isPlayable: item.route == nil)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(item.title), \(item.subtitle)")
+            .accessibilityHint(item.route == nil ? "Plays" : "Opens")
+            .rowTap(perform: activate)
             .contextMenu {
                 Button("Play", systemImage: "play.fill") {
                     onUse()
@@ -210,10 +201,6 @@ struct SearchResultRow: View {
                     }
                 }
             }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("\(item.title), \(item.subtitle)")
-            .accessibilityAddTraits(.isButton)
-            .accessibilityHint(item.route == nil ? "Plays" : "Opens")
         }
     }
 
@@ -286,14 +273,12 @@ private struct SearchHistoryList: View {
             List {
                 Section {
                     ForEach(history.queries, id: \.self) { query in
-                        Button {
-                            onSelect(query)
-                        } label: {
-                            Label(query, systemImage: "clock.arrow.circlepath")
-                                .foregroundStyle(.primary)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityHint("Searches again")
+                        Label(query, systemImage: "clock.arrow.circlepath")
+                            .foregroundStyle(.primary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .accessibilityElement(children: .combine)
+                            .accessibilityHint("Searches again")
+                            .rowTap { onSelect(query) }
                         .swipeActions {
                             Button("Remove", role: .destructive) { history.remove(query) }
                         }

@@ -20,6 +20,8 @@ struct QueueView: View {
     @Environment(AppNavigation.self) private var navigation: AppNavigation?
     @Environment(\.isLargeLayout) private var isLarge
     @State private var errorMessage: String?
+    /// The queue's `orderCount` when it was last loaded.
+    @State private var loadedOrderCount: Int?
 
     /// How far the rows sit inside the queue's sides: as far as the lyrics' lines, since the
     /// queue takes their frame, which Now Playing makes that much wider than the column it
@@ -54,7 +56,18 @@ struct QueueView: View {
         // Loads when it opens, and again whenever the song changes while it's open, or the queue
         // was forgotten (signing in again does that).
         // And after a held song goes to Spotify, to show it in Spotify's queue.
-        .task(id: LoadKey(trackID: player.track?.id, resetCount: queue.resetCount, handOffCount: upNext.handOffCount)) {
+        // And once what comes next changed (shuffle), a moment later, so Spotify has applied it.
+        .task(id: LoadKey(
+            trackID: player.track?.id,
+            resetCount: queue.resetCount,
+            handOffCount: upNext.handOffCount,
+            orderCount: queue.orderCount
+        )) {
+            if let loadedOrderCount, queue.orderCount != loadedOrderCount, queue.loadedFor == player.track?.id, queue.hasLoaded {
+                try? await Task.sleep(for: .seconds(1))
+                guard !Task.isCancelled else { return }
+            }
+            loadedOrderCount = queue.orderCount
             await load(maxAge: 3)
             // Spotify may list a song it just took only a moment later; until then it shows
             // first, as on its way.
@@ -74,6 +87,7 @@ struct QueueView: View {
         let trackID: String?
         let resetCount: Int
         let handOffCount: Int
+        let orderCount: Int
     }
 
     private var header: some View {

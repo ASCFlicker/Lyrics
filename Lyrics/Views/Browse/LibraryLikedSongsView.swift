@@ -31,7 +31,7 @@ struct LibraryLikedSongsView: View {
                     .accessibilityLabel("Loading")
             case .failed(let message):
                 ErrorStateView(message: message) {
-                    Task { await pager.reload() }
+                    Task { await pager.loadIfNeeded() }
                 }
                 .listRowSeparator(.hidden)
             case .loaded:
@@ -49,11 +49,8 @@ struct LibraryLikedSongsView: View {
                             Task { await pager.loadMore(after: index) }
                         }
                     }
-                    if pager.isLoadingMore {
-                        ProgressView()
-                            .frame(maxWidth: .infinity)
-                            .listRowSeparator(.hidden)
-                            .accessibilityLabel("Loading more")
+                    LibraryPagingRow(isLoading: pager.isLoadingMore, hasFailed: pager.loadingMoreFailed) {
+                        Task { await pager.loadMore() }
                     }
                 }
             }
@@ -64,11 +61,17 @@ struct LibraryLikedSongsView: View {
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .task { await pager.loadIfNeeded() }
-        .refreshable { await pager.reload() }
+        .refreshable { await model.refreshLikedSongs() }
+        .toolbar {
+            #if os(macOS)
+            ToolbarItem { RefreshButton { await model.refreshLikedSongs() } }
+            #endif
+        }
+        // The model has the change already (`LibraryModel.apply`); this asks for new songs.
         .onChange(of: store.revision) {
-            pager.markStale()
             Task { await pager.loadIfNeeded() }
         }
+        .libraryMessage(model)
     }
 
     /// "1,234 songs", or a description until the count is known.

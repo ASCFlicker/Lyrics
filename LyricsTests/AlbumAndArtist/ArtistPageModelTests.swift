@@ -47,6 +47,49 @@ struct ArtistPageModelTests {
         #expect(!model.isLoadingShelves)
     }
 
+    /// A refresh that fails while the first load is still at the sections.
+    @Test func aFailedRefreshDoesntLeaveTheSectionsLoading() async {
+        stubArtist()
+        spotify.stub("GET", "artists/ar1", .fixture("artist"), .failure(.notConnectedToInternet))
+        // The follow check, which the sections wait for, goes through a Spotify of its own.
+        let library = StubSpotify()
+        library.stub("GET", "me/library/contains", json: "[false]")
+        await library.tokens.hold()
+        let store = LibraryStore(api: library.api, isDemo: false)
+        let model = ArtistPageModel(id: "ar1", api: spotify.api, playService: PlayService(api: spotify.api) {}, store: store, isDemo: false)
+        let first = Task { await model.load() }
+        #expect(await waitUntil { model.isLoadingShelves })
+
+        let refresh = Task { await model.load() }
+        #expect(await waitUntil { spotify.requests("GET", "artists/ar1").count == 2 })
+        await library.tokens.releaseAll()
+        await first.value
+        await refresh.value
+
+        #expect(model.state.value != nil)
+        #expect(!model.isLoadingShelves)
+        // It doesn't say the artist has none.
+        #expect(model.visibleGroups.isEmpty)
+        #expect(model.releasesFailed)
+
+        spotify.stub("GET", "artists/ar1", fixture: "artist")
+        await model.load()
+        #expect(!model.releasesFailed)
+        #expect(!model.visibleGroups.isEmpty)
+    }
+
+    @Test func sectionsThatAllFailArentMistakenForNoReleases() async {
+        stubArtist()
+        spotify.stub("GET", "artists/ar1/albums", .error(500))
+        let model = makeModel()
+
+        await model.load()
+
+        #expect(model.state.value != nil)
+        #expect(model.visibleGroups.isEmpty)
+        #expect(model.releasesFailed)
+    }
+
     @Test func neverAsksForTopTracks() async {
         stubArtist()
         let model = makeModel()
@@ -123,6 +166,21 @@ struct ArtistPageModelTests {
         let count = spotify.requests.count
         await model.loadMore(.album)
         #expect(spotify.requests.count == count)
+    }
+
+    @Test func aRowsNextPageThatFailsSaysSoUntilItsTriedAgain() async {
+        stubArtist()
+        let model = makeModel()
+        await model.load()
+        spotify.stub("GET", "artists/ar1/albums", .error(500), .fixture("artist_albums_album_page2"))
+
+        await model.loadMore(.album)
+        #expect(model.shelves[.album]?.loadingMoreFailed == true)
+        #expect(model.albums(in: .album).map(\.id) == ["al1", "al0"])
+
+        await model.loadMore(.album)
+        #expect(model.shelves[.album]?.loadingMoreFailed == false)
+        #expect(model.albums(in: .album).map(\.id) == ["al1", "al0", "alx"])
     }
 
     @Test func followStateComesFromTheLibrary() async throws {
@@ -247,6 +305,30 @@ struct ArtistPageModelTests {
         #expect(model.visibleGroups == [.album, .single])
     }
 
+    /// Left for Now Playing and straight back, while the follow check was still on its way: the
+    /// new visit is there before the old load has found out that it's over.
+    @Test func comingStraightBackLoadsTheSectionsAgain() async {
+        stubArtist()
+        let library = StubSpotify()
+        library.stub("GET", "me/library/contains", json: "[false]")
+        let store = LibraryStore(api: library.api, isDemo: false)
+        let model = ArtistPageModel(id: "ar1", api: spotify.api, playService: PlayService(api: spotify.api) {}, store: store)
+        await library.tokens.hold()
+        let first = Task { await model.loadIfNeeded() }
+        #expect(await waitUntil { model.artist != nil })
+        // Rather than "No releases to show."
+        #expect(model.isLoadingShelves)
+
+        first.cancel()
+        let second = Task { await model.loadIfNeeded() }
+        #expect(await waitUntil { spotify.requests("GET", "artists/ar1").count == 2 })
+        await library.tokens.releaseAll()
+        await first.value
+        await second.value
+
+        #expect(model.visibleGroups == [.album, .single, .appearsOn])
+    }
+
     @Test func toggleFollowSyncsWithLibraryStore() async {
         stubArtist()
         spotify.stub("PUT", "me/library", .noContent)
@@ -292,5 +374,76 @@ struct ArtistPageModelTests {
 
         await model.loadMore(.album)
         #expect(model.albums(in: .album).map(\.id) == ["al1", "al0", "alx"])
+    }
+
+    @Test func unfollowingElsewhereShowsHere() async throws {
+        stubArtist(following: "[true]")
+        spotify.stub("DELETE", "me/library", .noContent)
+        let store = LibraryStore(api: spotify.api, isDemo: false)
+        let model = ArtistPageModel(id: "ar1", api: spotify.api, playService: PlayService(api: spotify.api) {}, store: store)
+        await model.load()
+        #expect(model.isFollowing == true)
+
+        try await store.setSaved(false, uris: ["spotify:artist:ar1"])
+
+        #expect(model.isFollowing == false)
+    }
+
+    @Test func aLateFollowAnswerDoesntUndoATap() async {
+        stubArtist()
+        spotify.stub("PUT", "me/library", .noContent)
+        let model = makeModel()
+        await model.load()
+
+        // Pull to refresh asks again, and Follow is tapped before it answers "no".
+        await spotify.tokens.hold()
+        let refresh = Task { await model.load() }
+        #expect(await waitUntil { await spotify.tokens.waiting == 2 })
+        let follow = Task { await model.toggleFollow() }
+        #expect(await waitUntil { await spotify.tokens.waiting == 3 })
+        await spotify.tokens.releaseAll()
+        await refresh.value
+        await follow.value
+
+        #expect(model.isFollowing == true)
+    }
+
+    @Test func refreshingNoticesAFollowMadeInSpotify() async {
+        stubArtist()
+        let model = makeModel()
+        await model.load()
+        #expect(model.isFollowing == false)
+
+        spotify.stub("GET", "me/library/contains", json: "[true]")
+        await model.load()
+
+        #expect(model.isFollowing == true)
+    }
+
+    @Test func theFollowButtonStaysWhenTheStoreLetsItsAnswerGo() async {
+        stubArtist(following: "[true]")
+        let store = LibraryStore(api: spotify.api, isDemo: false)
+        let model = ArtistPageModel(id: "ar1", api: spotify.api, playService: PlayService(api: spotify.api) {}, store: store)
+        await model.load()
+
+        store.remember((0..<LibraryStore.cacheLimit).map { "spotify:track:\($0)" }, saved: false)
+
+        #expect(model.isFollowing == true)
+        // And it's asked about again.
+        #expect(await waitUntil { store.savedState(for: "spotify:artist:ar1") == true })
+        #expect(spotify.requests("GET", "me/library/contains").count == 2)
+    }
+
+    @Test func theDemoArtistNeverCallsSpotify() async throws {
+        let model = ArtistPageModel(id: "demo-ar1", api: spotify.api, playService: PlayService(api: spotify.api) {}, isDemo: true)
+
+        await model.loadIfNeeded()
+
+        #expect(model.artist?.name == "The Testers")
+        #expect(model.albums(in: .album).map(\.id) == ["demo-al1"])
+        #expect(await waitUntil { model.isFollowing == true })
+        await model.toggleFollow()
+        #expect(model.isFollowing == false)
+        #expect(spotify.requests.isEmpty)
     }
 }

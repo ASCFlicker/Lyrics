@@ -66,6 +66,31 @@ struct PlayerQueueTests {
         #expect(spotify.requests("GET", "me/player/queue").count == 2)
     }
 
+    @Test func aNewOrderReplacesTheOldAnswerEvenOneOnItsWay() async throws {
+        spotify.stub(
+            "GET", "me/player/queue",
+            .fixture("queue"),
+            .json(#"{"queue": []}"#)
+        )
+        let queue = makeQueue()
+        await spotify.tokens.hold()
+        // Asked before shuffle was turned on.
+        let old = Task { try? await queue.upcoming(after: "tr1", maxAge: 30) }
+        #expect(await waitUntil { await spotify.tokens.waiting == 1 })
+
+        queue.orderChanged()
+        #expect(queue.orderCount == 1)
+        await spotify.tokens.releaseAll()
+        #expect(await old.value == nil)
+        #expect(!queue.isLoading)
+
+        _ = try await queue.upcoming(after: "tr1", maxAge: 30)
+        queue.orderChanged()
+        let before = spotify.requests("GET", "me/player/queue").count
+        _ = try await queue.upcoming(after: "tr1", maxAge: 30)
+        #expect(spotify.requests("GET", "me/player/queue").count == before + 1)
+    }
+
     @Test func callersAskingTogetherShareOneRequest() async throws {
         spotify.stub("GET", "me/player/queue", fixture: "queue")
         let queue = makeQueue()

@@ -1,5 +1,12 @@
+import Combine
 import Foundation
 import OSLog
+
+/// Something this app saved to the library or removed from it.
+struct LibraryChange: Equatable {
+    let uris: [String]
+    let saved: Bool
+}
 
 /// "Is this in my library?" and "save / remove it", for any Spotify URI (songs, albums,
 /// podcasts, episodes, artists, playlists), through the generic `/me/library` calls. Answers
@@ -11,7 +18,7 @@ import OSLog
 ///     try await LibraryStore.shared.toggleSaved(uri)         // returns the new state
 ///
 /// Views can observe it: `savedStates` changes as answers come in, and `revision` goes up
-/// after every save or removal (the library lists reload on it).
+/// after every save or removal. `changes` says what each one was, for the library's lists.
 @MainActor
 final class LibraryStore: ObservableObject {
     static let shared = LibraryStore()
@@ -20,6 +27,8 @@ final class LibraryStore: ObservableObject {
     @Published private(set) var savedStates: [String: Bool] = [:]
     /// Goes up after each successful save or removal.
     @Published private(set) var revision = 0
+    /// Each successful save or removal, sent just before `revision` goes up.
+    let changes = PassthroughSubject<LibraryChange, Never>()
 
     /// How many answers to keep; the oldest go first.
     nonisolated static let cacheLimit = 500
@@ -37,6 +46,12 @@ final class LibraryStore: ObservableObject {
     private var writeStamps: [String: Int] = [:]
     /// How many saves or removals of each URI are on their way to Spotify.
     private var writesInFlight: [String: Int] = [:]
+    /// The last save or removal of each URI on its way, which the next one waits for, so they
+    /// reach Spotify in the order they were made.
+    private var lastWrites: [String: Task<Void, Error>] = [:]
+    /// What Spotify last had for each URI being changed (`nil` inside when that isn't known), to
+    /// go back to if the change fails.
+    private var confirmedStates: [String: Bool?] = [:]
     private let logger = Logger(subsystem: "lyrics.app", category: "LibraryStore")
 
     init(api: SpotifyAPI = .shared, isDemo: Bool? = nil) {
@@ -67,27 +82,25 @@ final class LibraryStore: ObservableObject {
     }
 
     /// Asks Spotify about every URI in `uris` that isn't cached or already being asked about,
-    /// 40 per request, and waits for all of them.
-    func refresh(_ uris: [String]) async throws {
+    /// 40 per request, and waits for all of them. `force` asks about the cached ones too, for
+    /// something that may have changed in Spotify.
+    func refresh(_ uris: [String], force: Bool = false) async throws {
         var seen = Set<String>()
         let unique = uris.filter { seen.insert($0).inserted }
-        let missing = unique.filter { savedStates[$0] == nil && pending[$0] == nil }
+        let missing = unique.filter { (force || savedStates[$0] == nil) && pending[$0] == nil }
 
         if !missing.isEmpty {
             if isDemo {
-                remember(missing, saved: false)
+                rememberDemo(missing.filter { savedStates[$0] == nil })
             } else {
-                let generation = self.generation
                 for chunk in missing.chunked(into: SpotifyAPI.libraryURIsPerRequest) {
-                    let stamps = chunk.map { writeStamps[$0, default: 0] }
+                    // A save or removal made while this is on its way is newer.
+                    let asked = snapshot()
                     let task = Task { [api] in
                         let answers = try await api.libraryContains(chunk)
                         await MainActor.run {
-                            guard generation == self.generation else { return }
-                            // A save or removal made while this was on its way is newer.
-                            let unchanged = zip(zip(chunk, stamps), answers)
-                                .filter { self.writeStamps[$0.0.0, default: 0] == $0.0.1 }
-                            self.remember(unchanged.map(\.0.0), answers: unchanged.map(\.1))
+                            let current = zip(chunk, answers).filter { self.isCurrent($0.0, asOf: asked) }
+                            self.remember(current.map(\.0), answers: current.map(\.1))
                         }
                     }
                     for uri in chunk { pending[uri] = task }
@@ -109,8 +122,29 @@ final class LibraryStore: ObservableObject {
     }
 
     /// Records answers learned some other way, such as songs that came back from Liked Songs.
-    func remember(_ uris: [String], saved: Bool) {
-        remember(uris, answers: Array(repeating: saved, count: uris.count))
+    /// `asked` is the `snapshot()` from when they were asked for: anything saved or removed
+    /// since then keeps its newer state.
+    func remember(_ uris: [String], saved: Bool, asOf asked: Snapshot? = nil) {
+        let current = asked.map { asked in uris.filter { isCurrent($0, asOf: asked) } } ?? uris
+        remember(current, answers: Array(repeating: saved, count: current.count))
+    }
+
+    /// Where saves and removals stand when a question goes out, to tell later whether its
+    /// answer is still current.
+    struct Snapshot {
+        fileprivate let generation: Int
+        fileprivate let stamps: [String: Int]
+        /// On their way right then, so the answer may be from before or after them.
+        fileprivate let changing: Set<String>
+    }
+
+    func snapshot() -> Snapshot {
+        Snapshot(generation: generation, stamps: writeStamps, changing: Set(writesInFlight.keys))
+    }
+
+    private func isCurrent(_ uri: String, asOf asked: Snapshot) -> Bool {
+        asked.generation == generation && !asked.changing.contains(uri)
+            && asked.stamps[uri, default: 0] == writeStamps[uri, default: 0]
     }
 
     // MARK: Changing
@@ -125,49 +159,80 @@ final class LibraryStore: ObservableObject {
     }
 
     /// Saves or removes `uris`, 40 per request, showing the change straight away and putting
-    /// back whatever Spotify refused.
+    /// back whatever Spotify refused. Waits for earlier changes to the same URIs first.
     func setSaved(_ saved: Bool, uris: [String]) async throws {
         guard !uris.isEmpty else { return }
-        let previous = uris.map { savedStates[$0] }
         for uri in uris {
+            if writesInFlight[uri] == nil { confirmedStates[uri] = .some(savedStates[uri]) }
             writeStamps[uri, default: 0] += 1
             writesInFlight[uri, default: 0] += 1
         }
-        defer {
-            for uri in uris {
-                let left = writesInFlight[uri, default: 1] - 1
-                writesInFlight[uri] = left > 0 ? left : nil
-            }
-        }
+        let generation = generation
+        let stamps = uris.map { writeStamps[$0, default: 0] }
         remember(uris, saved: saved)
         guard !isDemo else {
-            revision += 1
+            writesEnded(uris)
+            noteChange(LibraryChange(uris: uris, saved: saved))
             return
         }
-        var done = 0
-        do {
-            for chunk in uris.chunked(into: SpotifyAPI.libraryURIsPerRequest) {
-                if saved {
-                    try await api.saveToLibrary(chunk)
-                } else {
-                    try await api.removeFromLibrary(chunk)
+        let earlier = uris.compactMap { lastWrites[$0] }
+        // Not tied to the caller's task: a change made on a page that closes still goes out.
+        let write = Task {
+            for write in earlier { _ = try? await write.value }
+            var done = 0
+            do {
+                for chunk in uris.chunked(into: SpotifyAPI.libraryURIsPerRequest) {
+                    // Signed out meanwhile: this one was for the account before.
+                    guard generation == self.generation else { throw CancellationError() }
+                    if saved {
+                        try await api.saveToLibrary(chunk)
+                    } else {
+                        try await api.removeFromLibrary(chunk)
+                    }
+                    guard generation == self.generation else { return }
+                    done += chunk.count
+                    for uri in chunk { confirmedStates[uri] = .some(saved) }
                 }
-                done += chunk.count
-            }
-            revision += 1
-        } catch {
-            logger.error("Library \(saved ? "save" : "remove", privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
-            for (uri, state) in zip(uris, previous).dropFirst(done) {
-                if let state {
-                    savedStates[uri] = state
-                } else {
-                    savedStates[uri] = nil
-                    cacheOrder.removeAll { $0 == uri }
+            } catch {
+                logger.error("Library \(saved ? "save" : "remove", privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
+                guard generation == self.generation else { throw error }
+                for (uri, stamp) in zip(uris, stamps).dropFirst(done) where writeStamps[uri] == stamp {
+                    // A newer change to it isn't undone; that one is still to be answered.
+                    restoreConfirmed(uri)
                 }
+                writesEnded(uris)
+                if done > 0 { noteChange(LibraryChange(uris: Array(uris.prefix(done)), saved: saved)) }
+                throw error
             }
-            if done > 0 { revision += 1 }
-            throw error
+            writesEnded(uris)
+            noteChange(LibraryChange(uris: uris, saved: saved))
         }
+        for uri in uris { lastWrites[uri] = write }
+        try await write.value
+    }
+
+    private func restoreConfirmed(_ uri: String) {
+        if let state = confirmedStates[uri] ?? nil {
+            savedStates[uri] = state
+        } else {
+            savedStates[uri] = nil
+            cacheOrder.removeAll { $0 == uri }
+        }
+    }
+
+    private func writesEnded(_ uris: [String]) {
+        for uri in uris {
+            let left = writesInFlight[uri, default: 1] - 1
+            writesInFlight[uri] = left > 0 ? left : nil
+            guard left <= 0 else { continue }
+            lastWrites[uri] = nil
+            confirmedStates[uri] = nil
+        }
+    }
+
+    private func noteChange(_ change: LibraryChange) {
+        changes.send(change)
+        revision += 1
     }
 
     /// Forgets every answer, as after signing out.
@@ -178,9 +243,23 @@ final class LibraryStore: ObservableObject {
         savedStates = [:]
         cacheOrder = []
         writeStamps = [:]
+        writesInFlight = [:]
+        lastWrites = [:]
+        confirmedStates = [:]
     }
 
     // MARK: Cache
+
+    /// The demo's answers: the artists in its library are followed, and nothing else is saved,
+    /// so liking and saving can be tried.
+    private func rememberDemo(_ uris: [String]) {
+        #if DEBUG
+        let followed = Set(LibraryDemo.artists?.items.map(\.uri) ?? [])
+        #else
+        let followed = Set<String>()
+        #endif
+        remember(uris, answers: uris.map(followed.contains))
+    }
 
     private func remember(_ uris: [String], answers: [Bool]) {
         guard !uris.isEmpty else { return }

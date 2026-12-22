@@ -82,6 +82,7 @@ struct ErrorStateView: View {
                     .buttonStyle(.glass)
             }
         }
+        .fillsPage()
     }
 }
 
@@ -96,5 +97,14 @@ struct EmptyStateView: View {
         } description: {
             if let message { Text(message) }
         }
+        .fillsPage()
+    }
+}
+
+extension View {
+    /// Takes all the room there is. On the Mac a page shrinks to a message that doesn't, and
+    /// the mini player under it comes up to the middle of the window.
+    func fillsPage() -> some View {
+        frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }

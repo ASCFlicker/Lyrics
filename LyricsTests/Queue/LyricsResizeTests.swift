@@ -72,4 +72,44 @@ struct LyricsResizeTests {
         lines.clear()
         #expect(lines.topmost == nil)
     }
+
+    /// Dragging a window's edge resizes the lyrics many times over. The line put back at each
+    /// step has the one before it above it, which would be the topmost at the next.
+    @Test func furtherResizesPutBackTheSameLine() {
+        let lines = VisibleLyricLines()
+        #expect(lines.holdReadingLine() == nil)
+        lines.update(40, isVisible: true)
+        lines.update(41, isVisible: true)
+        let first = lines.holdReadingLine()
+        #expect(first == 40)
+        lines.update(39, isVisible: true)
+        let second = lines.holdReadingLine()
+        #expect(second == 40)
+
+        // Once the user scrolls, it's whatever they scrolled to.
+        lines.releaseReadingLine()
+        lines.update(39, isVisible: false)
+        lines.update(40, isVisible: false)
+        let afterScrolling = lines.holdReadingLine()
+        #expect(afterScrolling == 41)
+    }
+
+    @Test func aNewSongForgetsTheLineBeingRead() {
+        let lines = VisibleLyricLines()
+        lines.update(40, isVisible: true)
+        _ = lines.holdReadingLine()
+        lines.clear()
+        #expect(lines.readingLine == nil)
+        lines.update(0, isVisible: true)
+        let line = lines.holdReadingLine()
+        #expect(line == 0)
+    }
+
+    /// The app's spring takes about a second to come to rest, so the last scroll back to the sung
+    /// line has to come after that.
+    @Test func theLastScrollComesAfterTheSpringSettles() {
+        let last = LyricsResize.settleDelay * LyricsResize.followRepeats
+        #expect(last > .seconds(1))
+        #expect(LyricsResize.settleDelay < .seconds(1))
+    }
 }

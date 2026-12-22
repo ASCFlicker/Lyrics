@@ -49,15 +49,4 @@ extension SpotifyAPI {
         ])
         return page ?? Page(items: [])
     }
-
-    /// Whether the user follows the artist (`GET /me/library/contains`).
-    func isFollowing(artistURI: String) async throws -> Bool {
-        let answer: [Bool]? = try await get("me/library/contains", query: [URLQueryItem(name: "uris", value: artistURI)])
-        return answer?.first ?? false
-    }
-
-    /// Follows (`PUT /me/library`) or unfollows (`DELETE /me/library`) an artist.
-    func setFollowing(_ isFollowing: Bool, artistURI: String) async throws {
-        try await send(isFollowing ? "PUT" : "DELETE", "me/library", query: [URLQueryItem(name: "uris", value: artistURI)])
-    }
 }

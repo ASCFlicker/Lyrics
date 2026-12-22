@@ -1,6 +1,7 @@
 #if os(iOS)
 import AVFoundation
 import AVKit
+import Combine
 import OSLog
 import SwiftUI
 import UIKit
@@ -22,6 +23,9 @@ final class LyricsPiPController: NSObject, ObservableObject {
     @Published private(set) var isActive = false
     /// The system can show the window now.
     @Published private(set) var isPossible = false
+    /// Shows Now Playing as the window goes back into the app; set by the app shell, and gone
+    /// once nobody is signed in.
+    var onRestore: (() -> Void)?
 
     let displayLayer = AVSampleBufferDisplayLayer()
     private var pictureInPicture: AVPictureInPictureController?
@@ -35,6 +39,7 @@ final class LyricsPiPController: NSObject, ObservableObject {
     private var visibleSources = 0
     private var keepAlive: AVAudioPlayer?
     private var interruptionObserver: (any NSObjectProtocol)?
+    private var cancellables = Set<AnyCancellable>()
     private let coordinator = PlaybackCoordinator.shared
     /// Keeps the window's close button from pausing the song: see `LyricsPiPPauseHold`.
     private var pauseHold = LyricsPiPPauseHold()
@@ -62,6 +67,46 @@ final class LyricsPiPController: NSObject, ObservableObject {
                 self?.handleAudioInterruption(typeRaw: rawType, optionsRaw: rawOptions)
             }
         }
+
+        // Unlocked: draw the line being sung now, rather than at the next slow tick.
+        SpotifyPlayerService.shared.$isScreenLocked
+            .removeDuplicates()
+            .dropFirst()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] isLocked in
+                if !isLocked { self?.restartTicking() }
+            }
+            .store(in: &cancellables)
+
+        // Logged out, or Spotify ended the session.
+        SpotifyAuthService.shared.$isAuthenticated
+            .removeDuplicates()
+            .dropFirst()
+            .sink { [weak self] isAuthenticated in
+                guard !isAuthenticated, !Self.isDemo else { return }
+                // The shell it goes back to is on its way out.
+                self?.onRestore = nil
+                self?.closeIfSignedOut(isSignedIn: false, isAppActive: UIApplication.shared.applicationState == .active)
+            }
+            .store(in: &cancellables)
+        NotificationCenter.default.publisher(for: UIScene.didActivateNotification)
+            .sink { [weak self] _ in
+                self?.closeIfSignedOut(isSignedIn: Self.isSignedIn, isAppActive: true)
+            }
+            .store(in: &cancellables)
+    }
+
+    private static var isSignedIn: Bool {
+        SpotifyAuthService.shared.isAuthenticated || isDemo
+    }
+
+    /// The demo song plays without signing in.
+    private static var isDemo: Bool {
+        #if DEBUG
+        DemoSong.isActive
+        #else
+        false
+        #endif
     }
 
     // MARK: Starting and stopping
@@ -75,6 +120,25 @@ final class LyricsPiPController: NSObject, ObservableObject {
             tick()
             pictureInPicture.startPictureInPicture()
         }
+    }
+
+    /// Puts the window away once nobody is signed in, as soon as iOS lets the app: see
+    /// `LyricsPiPSignOut`.
+    private func closeIfSignedOut(isSignedIn: Bool, isAppActive: Bool) {
+        switch LyricsPiPSignOut.step(isWindowUp: isActive, isSignedIn: isSignedIn, isAppActive: isAppActive) {
+        case .nothing:
+            break
+        case .closeWindow:
+            pictureInPicture?.stopPictureInPicture()
+        case .stopKeepingAwake:
+            SpotifyPlayerService.shared.keepsPollingInBackground = false
+            stopKeepAlive()
+        }
+    }
+
+    /// Shows the lyrics the window was floating, for when its return button opens the app.
+    func restoreInterface() {
+        onRestore?()
     }
 
     /// A source view came on screen: get the window ready to start, from the button or when the
@@ -132,20 +196,43 @@ final class LyricsPiPController: NSObject, ObservableObject {
         animator.reset()
         tickTask = Task { [weak self] in
             while !Task.isCancelled {
-                let animating = self?.tick() ?? false
-                // 30 frames a second while lines move; otherwise the coordinator's own pace,
-                // with a frame drawn only when something changed.
-                try? await Task.sleep(for: .milliseconds(animating ? 33 : 200))
+                guard let self else { return }
+                let animating = self.tick()
+                try? await Task.sleep(for: self.pace.interval(isAnimating: animating))
             }
         }
+    }
+
+    /// Ticks now rather than when the loop next would, if it's running.
+    private func restartTicking() {
+        guard tickTask != nil else { return }
+        tickTask?.cancel()
+        tickTask = nil
+        startTicking()
+    }
+
+    private var pace: LyricsPiPPace {
+        let player = SpotifyPlayerService.shared
+        return .current(isWindowUp: isActive, isScreenLocked: player.isScreenLocked, isInBackground: player.isInBackground)
     }
 
     /// Draws whatever is due; true while a transition plays.
     @discardableResult
     private func tick() -> Bool {
         let now = Date()
+        let pace = self.pace
+        // Asked for behind the lock screen too, so a new song's background and translations are
+        // there once it's unlocked.
+        let target = source.target()
+        guard pace != .locked else {
+            // The line shown before is out of date by the time it's seen again.
+            animator.reset()
+            syncTimeline()
+            return false
+        }
+        animator.animates = pace == .full
         animator.reduceMotion = UIAccessibility.isReduceMotionEnabled
-        let step = animator.step(to: source.target(), at: now, force: forcesDraw)
+        let step = animator.step(to: target, at: now, force: forcesDraw)
         forcesDraw = false
 
         switch step {
@@ -311,7 +398,7 @@ final class LyricsPiPController: NSObject, ObservableObject {
 
     private func handleAudioInterruption(typeRaw: UInt?, optionsRaw: UInt?) {
         guard let typeRaw, let type = AVAudioSession.InterruptionType(rawValue: typeRaw) else { return }
-        if type == .ended, isActive {
+        if type == .ended, isActive, Self.isSignedIn {
             let options = optionsRaw.map(AVAudioSession.InterruptionOptions.init(rawValue:)) ?? []
             if options.contains(.shouldResume) || keepAlive?.isPlaying == false {
                 startKeepAlive()
@@ -399,6 +486,7 @@ extension LyricsPiPController: AVPictureInPictureControllerDelegate {
         _ controller: AVPictureInPictureController,
         restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void
     ) {
+        MainActor.assumeIsolated { restoreInterface() }
         completionHandler(true)
     }
 }
@@ -515,7 +603,7 @@ struct LyricsPiPButton: View {
             } label: {
                 Image(systemName: symbol)
                     .font(.body.weight(.semibold))
-                    .frame(width: 24, height: 24)
+                    .frame(minWidth: 24, minHeight: 24)
             }
             .buttonStyle(.glass)
             .buttonBorderShape(.circle)

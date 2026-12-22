@@ -18,6 +18,8 @@ final class PlayerQueue {
     private(set) var isLoading = false
     /// Goes up on each `reset`, so an open queue knows to load again.
     private(set) var resetCount = 0
+    /// Goes up when shuffle or what's playing from changed, so an open queue loads the new order.
+    private(set) var orderCount = 0
 
     /// Runs after each fetch with what it found and when it was asked for, so `UpNext` can tell
     /// whether a song it handed to Spotify has played.
@@ -95,6 +97,18 @@ final class PlayerQueue {
         fetchedAt = .distantPast
     }
 
+    /// Shuffle was turned on or off, or another album or playlist started: what's next changed,
+    /// also in an answer already on its way.
+    func orderChanged() {
+        orderCount += 1
+        fetchedAt = .distantPast
+        guard let inFlight else { return }
+        generation += 1
+        inFlight.task.cancel()
+        self.inFlight = nil
+        isLoading = false
+    }
+
     /// Forgets everything, as after logging out.
     func reset() {
         generation += 1
@@ -153,6 +167,6 @@ enum QueuePlayback: Equatable {
             return false
         }
         // Rate limiting says when it ends, so it's matched by its start.
-        return !message.hasPrefix("Spotify asked the app to slow down")
+        return !message.hasPrefix(SpotifyAPIError.rateLimitedPrefix)
     }
 }

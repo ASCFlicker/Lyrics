@@ -117,6 +117,26 @@ extension SimplifiedPlaylist {
         text = text.replacingOccurrences(of: "&amp;", with: "&")
         return text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
+
+    /// `text` escaped the way Spotify sends descriptions, for `plainText(fromHTML:)` to turn
+    /// back into what was typed.
+    static func html(fromPlainText text: String) -> String {
+        text
+            .replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+    }
+
+    /// The playlist once Spotify has `change`.
+    func applying(_ change: PlaylistDetailsChange) -> SimplifiedPlaylist {
+        var playlist = self
+        if let name = change.name { playlist.name = name }
+        if let description = change.description {
+            playlist.description = description.isEmpty ? nil : Self.html(fromPlainText: description)
+        }
+        if let isPublic = change.isPublic { playlist.isPublic = isPublic }
+        return playlist
+    }
 }
 
 extension PlaylistItem {

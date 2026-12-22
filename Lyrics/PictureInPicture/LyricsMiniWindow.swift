@@ -20,7 +20,7 @@ final class LyricsMiniWindowController: NSObject, ObservableObject {
     @Published private(set) var isShown = false
     /// What the window shows; nil until the first tick.
     @Published private(set) var scene: LyricsPiPScene?
-    /// Opens the main window when it's been closed; set by the main window.
+    /// Opens the main window when it's closed; set by the app's menus.
     var openMainWindow: (() -> Void)?
 
     private var panel: NSPanel?
@@ -43,6 +43,8 @@ final class LyricsMiniWindowController: NSObject, ObservableObject {
         }
         isShown = true
         UserDefaults.standard.set(true, forKey: Self.shownKey)
+        // It opens on the line being sung now, rather than fading to it from the one it closed on.
+        animator.reset()
         tick(force: true)
         panel.orderFrontRegardless()
         updateActivity()
@@ -135,6 +137,8 @@ final class LyricsMiniWindowController: NSObject, ObservableObject {
 
     private func startTicking() {
         guard tickTask == nil else { return }
+        // Back in sight, maybe after a while: straight to the line being sung now.
+        animator.reset()
         tickTask = Task { [weak self] in
             while !Task.isCancelled {
                 let animating = self?.tick() ?? false
@@ -149,7 +153,8 @@ final class LyricsMiniWindowController: NSObject, ObservableObject {
     @discardableResult
     private func tick(force: Bool = false) -> Bool {
         animator.reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        switch animator.step(to: source.target(laterLines: LyricsMiniWindowLayout.laterLines), at: Date(), force: force || scene == nil) {
+        let laterLines = LyricsMiniWindowLayout.laterLines(for: panel?.frame.size ?? .zero)
+        switch animator.step(to: source.target(laterLines: laterLines), at: Date(), force: force || scene == nil) {
         case .wait, .resend:
             // A live view keeps showing what it last drew.
             break
@@ -387,7 +392,7 @@ private struct LyricsMiniWindowControls: View {
                 .allowsHitTesting(false)
             VStack {
                 HStack(spacing: 6 * size) {
-                    roundButton("xmark", label: "Close Floating Lyrics", help: "Close (Esc)", size: size) { controller.hide() }
+                    roundButton("xmark", label: "Close Floating Lyrics", help: "Close", size: size) { controller.hide() }
                     roundButton("arrow.up.left.and.arrow.down.right", label: "Open Lyrics", help: "Open Lyrics", size: size) { controller.showMainWindow() }
                     Spacer()
                 }

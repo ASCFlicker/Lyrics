@@ -201,6 +201,43 @@ struct LyricsPiPTransitionTests {
         #expect(LyricsPiPTransition.kind(from: lyric("one", next: "two"), to: lyric("two", next: "three"), reduceMotion: true) == .crossfade)
     }
 
+    @Test func resizingTheWindowAddsAndDropsLinesAtOnce() {
+        var short = lyric("one", next: "two")
+        short.later = ["three", "four"]
+        var tall = short
+        tall.later = ["three", "four", "five", "six"]
+        #expect(LyricsPiPTransition.kind(from: short, to: tall) == .instant)
+        #expect(LyricsPiPTransition.kind(from: tall, to: short) == .instant)
+        #expect(LyricsPiPTransition.kind(from: short, to: tall, reduceMotion: true) == .instant)
+        // A new line that comes with a resize still moves up.
+        var advanced = lyric("two", next: "three")
+        advanced.later = ["four", "five", "six"]
+        #expect(LyricsPiPTransition.kind(from: short, to: advanced) == .advance)
+    }
+
+    /// The song's last lines are all the same, so there are fewer later ones each time, as there
+    /// are in a window made smaller. On the iPhone, which lists none, nothing else tells them apart.
+    @Test(arguments: [0, 2, 16]) func theLastOfARepeatedLineMoveUpToo(laterLines: Int) {
+        let lines = ["one", "la", "la", "la", "la"].enumerated().map { LyricLine(id: $0.offset, time: Double($0.offset), text: $0.element) }
+        func frame(_ current: Range<Int>) -> LyricsPiPFrame {
+            .make(track: LyricsPiPFrameTests().track, lines: lines, current: current, instrumentalBreak: nil, progressMs: 0, isPlaying: true, laterLines: laterLines)
+        }
+        for index in 1..<4 {
+            #expect(LyricsPiPTransition.kind(from: frame(index..<index + 1), to: frame(index + 1..<index + 2)) == .advance)
+            // The pause after a line isn't a new one.
+            #expect(frame(index..<index + 1) == frame(index + 1..<index + 1))
+        }
+    }
+
+    @Test func aRepeatedLineStillMovesUp() {
+        // The same line again and again: only the lines further down tell the frames apart.
+        var first = lyric("la", next: "la")
+        first.later = ["la", "five", "six"]
+        var second = lyric("la", next: "la")
+        second.later = ["five", "six", "seven"]
+        #expect(LyricsPiPTransition.kind(from: first, to: second) == .advance)
+    }
+
     @Test func progressEasesFromZeroToOne() {
         let start = Date(timeIntervalSinceReferenceDate: 0)
         let move = LyricsPiPTransition(from: lyric("one", next: "two"), to: lyric("two", next: "three"), kind: .advance, start: start)
@@ -308,6 +345,49 @@ struct LyricsPiPAnimatorTests {
         #expect(transition.kind == .advance)
     }
 
+    @Test func changesAreDrawnOnceWhileNobodyCanSeeTheWindow() {
+        var animator = LyricsPiPAnimator()
+        animator.animates = false
+        let art = URL(string: "https://i.scdn.co/a")!
+        _ = animator.step(to: lyric("one", next: "two"), at: start)
+        for reduceMotion in [false, true] {
+            animator.reduceMotion = reduceMotion
+            let line = lyric("line \(reduceMotion)", next: "three")
+            #expect(animator.step(to: line, at: start.addingTimeInterval(0.2)) == .draw(line))
+            #expect(!animator.isAnimating)
+            #expect(animator.step(to: line, at: start.addingTimeInterval(0.4)) == .wait)
+        }
+        // The art arriving doesn't fade in either.
+        let withArt = lyric("line true", next: "three", art: art)
+        #expect(animator.step(to: withArt, at: start.addingTimeInterval(0.6)) == .draw(withArt))
+        #expect(!animator.isAnimating)
+    }
+
+    @Test func aTransitionIsCutShortWhenTheWindowGoes() {
+        let one = lyric("one", next: "two")
+        let two = lyric("two", next: "three")
+        // Even back to the line it was moving from, as the last picture drawn is halfway between.
+        for target in [two, one] {
+            var animator = LyricsPiPAnimator()
+            _ = animator.step(to: one, at: start)
+            _ = animator.step(to: two, at: start.addingTimeInterval(0.1))
+            #expect(animator.isAnimating)
+            animator.animates = false
+            #expect(animator.step(to: target, at: start.addingTimeInterval(0.2)) == .draw(target))
+            #expect(!animator.isAnimating)
+        }
+    }
+
+    @Test func comingBackIntoSightDrawsTheLineSungNowAtOnce() {
+        var animator = LyricsPiPAnimator()
+        _ = animator.step(to: lyric("one", next: "two"), at: start)
+        // Closed or covered for a few minutes, then shown again.
+        animator.reset()
+        let now = lyric("nine", next: "ten")
+        #expect(animator.step(to: now, at: start.addingTimeInterval(180), force: true) == .draw(now))
+        #expect(!animator.isAnimating)
+    }
+
     @Test func dotsFillingNeverAnimate() {
         var animator = LyricsPiPAnimator()
         func dots(_ step: Int) -> Shown {
@@ -316,6 +396,53 @@ struct LyricsPiPAnimatorTests {
         _ = animator.step(to: dots(0), at: start)
         #expect(animator.step(to: dots(1), at: start.addingTimeInterval(0.2)) == .draw(dots(1)))
         #expect(!animator.isAnimating)
+    }
+}
+
+@Suite("Floating lyrics pace")
+struct LyricsPiPPaceTests {
+    @Test func linesOnlyMoveWhileTheWindowIsUp() {
+        #expect(LyricsPiPPace.current(isWindowUp: true, isScreenLocked: false, isInBackground: true) == .full)
+        #expect(LyricsPiPPace.current(isWindowUp: true, isScreenLocked: false, isInBackground: false) == .full)
+        // Browsing with a song playing and no window.
+        #expect(LyricsPiPPace.current(isWindowUp: false, isScreenLocked: false, isInBackground: false) == .still)
+    }
+
+    @Test func nothingIsDrawnBehindTheLockScreen() {
+        #expect(LyricsPiPPace.current(isWindowUp: true, isScreenLocked: true, isInBackground: true) == .locked)
+        #expect(LyricsPiPPace.current(isWindowUp: false, isScreenLocked: true, isInBackground: true) == .locked)
+    }
+
+    @Test func anAppOnScreenDrawsWhateverItLastHeardAboutTheLock() {
+        #expect(LyricsPiPPace.current(isWindowUp: true, isScreenLocked: true, isInBackground: false) == .full)
+        #expect(LyricsPiPPace.current(isWindowUp: false, isScreenLocked: true, isInBackground: false) == .still)
+    }
+
+    @Test func theLoopSlowsDownWhileLocked() {
+        #expect(LyricsPiPPace.full.interval(isAnimating: true) == .milliseconds(33))
+        #expect(LyricsPiPPace.full.interval(isAnimating: false) == .milliseconds(200))
+        // Still often enough that a window starting has a current line in it.
+        #expect(LyricsPiPPace.still.interval(isAnimating: false) == .milliseconds(200))
+        #expect(LyricsPiPPace.locked.interval(isAnimating: false) == .seconds(1))
+    }
+}
+
+@Suite("Floating lyrics after signing out")
+struct LyricsPiPSignOutTests {
+    @Test func signingOutInTheAppClosesTheWindow() {
+        #expect(LyricsPiPSignOut.step(isWindowUp: true, isSignedIn: false, isAppActive: true) == .closeWindow)
+    }
+
+    @Test func aSessionEndingBehindAnotherAppLetsTheAppSleep() {
+        // iOS doesn't let the app close the window from there.
+        #expect(LyricsPiPSignOut.step(isWindowUp: true, isSignedIn: false, isAppActive: false) == .stopKeepingAwake)
+    }
+
+    @Test func nothingHappensWhileSignedInOrWithoutAWindow() {
+        #expect(LyricsPiPSignOut.step(isWindowUp: true, isSignedIn: true, isAppActive: true) == .nothing)
+        #expect(LyricsPiPSignOut.step(isWindowUp: true, isSignedIn: true, isAppActive: false) == .nothing)
+        #expect(LyricsPiPSignOut.step(isWindowUp: false, isSignedIn: false, isAppActive: true) == .nothing)
+        #expect(LyricsPiPSignOut.step(isWindowUp: false, isSignedIn: false, isAppActive: false) == .nothing)
     }
 }
 

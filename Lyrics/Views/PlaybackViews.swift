@@ -15,6 +15,7 @@ struct PlaybackPanel: View {
             VStack(spacing: 14) {
                 PlaybackProgressView(
                     clock: coordinator.clock,
+                    trackID: track.id,
                     durationMs: track.durationMs,
                     isPlaying: coordinator.isPlaying,
                     onSeek: auth.canControlPlayback ? { coordinator.seek(to: $0) } : nil
@@ -92,7 +93,7 @@ struct PlayerOptionsBar: View {
         }
         // Asks again if the answer goes missing mid-song, which would otherwise grey out the heart.
         .task(id: LikeCheck(uri: track.playURI, isNeeded: liked.needsCheck(track.playURI))) {
-            await liked.check(track.playURI)
+            await liked.checkUntilKnown(track.playURI)
         }
     }
 
@@ -350,12 +351,32 @@ struct PlaybackControls: View {
 struct PlaybackProgressView: View {
     /// Observed here alone, so the rest of the screen doesn't redraw as the position ticks.
     @ObservedObject var clock: PlaybackClock
+    let trackID: String
     let durationMs: Int
     let isPlaying: Bool
     /// `nil` disables scrubbing.
     let onSeek: ((Int) -> Void)?
 
-    @State private var scrubFraction: Double?
+    /// A drag along the bar: where the finger is, and the song it started on.
+    struct Scrub: Equatable {
+        let trackID: String
+        var fraction: Double
+
+        /// Where letting go seeks; `nil` when another song has started since the drag did.
+        func seekTarget(trackID: String, durationMs: Int) -> Int? {
+            self.trackID == trackID ? Int(fraction * Double(durationMs)) : nil
+        }
+    }
+
+    @State private var scrub: Scrub?
+    /// Goes back to false however the drag ends. The system taking the touch (locking the phone,
+    /// a call) ends a gesture without telling it.
+    @GestureState private var isScrubbing = false
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    private var scrubFraction: Double? {
+        scrub.flatMap { $0.trackID == trackID ? $0.fraction : nil }
+    }
 
     /// How far each VoiceOver swipe up or down seeks.
     private static let adjustmentMs = 10_000
@@ -415,7 +436,10 @@ struct PlaybackProgressView: View {
                 }
             }
             .font(.caption2.weight(.semibold).monospacedDigit())
-            .foregroundStyle(.white.opacity(0.6))
+            .foregroundStyle(.white.opacity(BackdropShade.textOpacity(0.6, increasedContrast: contrast == .increased)))
+        }
+        .onChange(of: isScrubbing) { _, isScrubbing in
+            if !isScrubbing { scrub = nil }
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Playback position")
@@ -426,12 +450,17 @@ struct PlaybackProgressView: View {
     /// Drag or tap anywhere on the bar to seek there.
     private func scrubGesture(width: CGFloat) -> some Gesture {
         DragGesture(minimumDistance: 0)
+            .updating($isScrubbing) { _, isScrubbing, _ in isScrubbing = true }
             .onChanged { value in
-                scrubFraction = fraction(at: value.location.x, width: width)
+                let fraction = fraction(at: value.location.x, width: width)
+                scrub = Scrub(trackID: scrub?.trackID ?? trackID, fraction: fraction)
             }
             .onEnded { value in
-                onSeek?(Int(fraction(at: value.location.x, width: width) * Double(durationMs)))
-                scrubFraction = nil
+                scrub?.fraction = fraction(at: value.location.x, width: width)
+                if let target = scrub?.seekTarget(trackID: trackID, durationMs: durationMs) {
+                    onSeek?(target)
+                }
+                scrub = nil
             }
     }
 

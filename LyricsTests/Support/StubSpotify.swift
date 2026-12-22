@@ -12,6 +12,8 @@ import Foundation
 /// matching route gets a 404 with Spotify's error body.
 final class StubSpotify: @unchecked Sendable {
     let api: SpotifyAPI
+    /// For what talks to Spotify without `SpotifyAPI`, such as signing in.
+    let session: URLSession
     let tokens = StubTokens()
 
     private let id = UUID().uuidString
@@ -23,7 +25,8 @@ final class StubSpotify: @unchecked Sendable {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [StubURLProtocol.self]
         configuration.httpAdditionalHeaders = [StubURLProtocol.stubHeader: id]
-        api = SpotifyAPI(session: URLSession(configuration: configuration), tokens: tokens)
+        session = URLSession(configuration: configuration)
+        api = SpotifyAPI(session: session, tokens: tokens)
         StubURLProtocol.register(self, id: id)
     }
 
@@ -122,8 +125,10 @@ struct StubResponse: Sendable {
         return .json(#"{"error": {"status": \#(status), "message": "\#(message)"\#(reasonField)}}"#, status: status)
     }
 
-    static func rateLimited(retryAfter seconds: Int) -> StubResponse {
-        StubResponse(status: 429, headers: ["Retry-After": String(seconds)])
+    static func rateLimited(retryAfter seconds: Int, reason: String? = nil) -> StubResponse {
+        var response = reason == nil ? StubResponse(status: 429) : error(429, reason: reason)
+        response.headers = ["Retry-After": String(seconds)]
+        return response
     }
 }
 
@@ -136,6 +141,7 @@ struct RecordedRequest: Sendable {
     let query: [String: String]
     let headers: [String: String]
     let body: Data?
+    let timeout: TimeInterval
 
     init(_ request: URLRequest) {
         method = request.httpMethod ?? "GET"
@@ -145,6 +151,7 @@ struct RecordedRequest: Sendable {
         let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         query = Dictionary(items.map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { $1 })
         headers = request.allHTTPHeaderFields ?? [:]
+        timeout = request.timeoutInterval
         body = request.httpBody ?? request.httpBodyStream.map(Self.read)
     }
 

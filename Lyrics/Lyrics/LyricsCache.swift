@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import OSLog
 
@@ -11,6 +12,9 @@ actor LyricsCache {
         var lines: [LyricLine]?
         /// When `lines` were saved; nil for songs saved before dates were kept.
         var linesSavedAt: Date?
+        /// `lines` came from LRCLIB's search alone, as looking up exactly this song failed; nil for
+        /// songs saved before this was kept.
+        var exactLookupFailed: Bool?
         /// NetEase's romanized lines; empty when NetEase has none, `nil` when not looked up yet.
         var netEase: [NetEaseLyricsService.RomanizedLine]?
         /// When `netEase` was saved; nil for songs saved before dates were kept.
@@ -23,16 +27,22 @@ actor LyricsCache {
     private static let maxEntries = 500
 
     private let logger = Logger(subsystem: "lyrics.app", category: "Cache")
-    private let directory = URL.cachesDirectory.appending(path: "Songs", directoryHint: .isDirectory)
+    private let directory: URL
     private var entries: [String: Entry] = [:]
     private var didPrune = false
 
+    /// Tests pass a `directory` of their own.
+    init(directory: URL = URL.cachesDirectory.appending(path: "Songs", directoryHint: .isDirectory)) {
+        self.directory = directory
+    }
+
     // MARK: Reading
 
-    /// Saved lyrics, with when they were saved (nil for songs saved before dates were kept).
-    func savedLines(for trackID: String) -> (lines: [LyricLine], savedAt: Date?)? {
+    /// Saved lyrics, with when they were saved (nil for songs saved before dates were kept) and
+    /// whether the exact lookup had failed (nil likewise).
+    func savedLines(for trackID: String) -> (lines: [LyricLine], savedAt: Date?, exactLookupFailed: Bool?)? {
         guard let entry = entry(for: trackID), let lines = entry.lines else { return nil }
-        return (lines, entry.linesSavedAt)
+        return (lines, entry.linesSavedAt, entry.exactLookupFailed)
     }
 
     /// Saved NetEase romanized lines, with when they were saved, as for `savedLines(for:)`.
@@ -47,10 +57,11 @@ actor LyricsCache {
 
     // MARK: Writing
 
-    func setLines(_ lines: [LyricLine], for trackID: String) {
+    func setLines(_ lines: [LyricLine], for trackID: String, exactLookupFailed: Bool? = false) {
         update(trackID) {
             $0.lines = lines
             $0.linesSavedAt = Date()
+            $0.exactLookupFailed = exactLookupFailed
         }
     }
 
@@ -99,12 +110,15 @@ actor LyricsCache {
         pruneOnce()
     }
 
-    /// Spotify ids are base62; anything else is refused rather than used as a file name.
+    /// Spotify ids are base62. One of the user's own files goes by its whole address instead,
+    /// which doesn't fit in a file name, so that is saved under its hash.
     private func fileURL(for trackID: String) -> URL? {
-        guard !trackID.isEmpty, trackID.unicodeScalars.allSatisfy({ $0.isASCII && CharacterSet.alphanumerics.contains($0) }) else {
-            return nil
+        guard !trackID.isEmpty else { return nil }
+        if trackID.unicodeScalars.allSatisfy({ $0.isASCII && CharacterSet.alphanumerics.contains($0) }) {
+            return directory.appending(path: "\(trackID).json")
         }
-        return directory.appending(path: "\(trackID).json")
+        let hash = SHA256.hash(data: Data(trackID.utf8)).map { String(format: "%02x", $0) }.joined()
+        return directory.appending(path: "file-\(hash).json")
     }
 
     /// Once per launch, drops the least recently used songs beyond `maxEntries`.

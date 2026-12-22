@@ -1,4 +1,11 @@
+import Combine
 import Foundation
+
+/// A playlist this app created, or whose name, description or visibility it changed.
+enum PlaylistUpdate: Equatable {
+    case created(SimplifiedPlaylist)
+    case changed(SimplifiedPlaylist)
+}
 
 /// Shared playlist state: who the signed-in user is (to tell which playlists they can edit),
 /// and creating playlists and adding songs to them. The playlist page, the "Add to Playlist"
@@ -9,23 +16,45 @@ final class PlaylistService: ObservableObject {
 
     /// Bumped whenever this app changes a playlist's songs, so an open playlist page can reload.
     @Published private(set) var changes: [String: Int] = [:]
+    /// The playlists' snapshot IDs after songs were last added to them here.
+    private(set) var addedSnapshots: [String: String] = [:]
+    /// Playlists created and changed in this app, so the Library can show them straight away.
+    let updates = PassthroughSubject<PlaylistUpdate, Never>()
 
     let api: SpotifyAPI
+    /// `-DemoSong` launches use made-up playlists (`LibraryDemo`) and leave the account alone.
+    private let isDemo: Bool
     private let signInGeneration: @MainActor () -> Int
     private var cachedUserID: (id: String, generation: Int)?
     /// The `/me` request on its way, and the sign-in it was asked for.
     private var userIDTask: (task: Task<String?, Never>, generation: Int)?
 
+    private struct OpenPage {
+        weak var model: PlaylistPageModel?
+        let signIn: Int
+    }
+
+    private var openPages: [String: OpenPage] = [:]
+
     init(
         api: SpotifyAPI = .shared,
-        signInGeneration: @escaping @MainActor () -> Int = { SpotifyAuthService.shared.signInGeneration }
+        signInGeneration: @escaping @MainActor () -> Int = { SpotifyAuthService.shared.signInGeneration },
+        isDemo: Bool? = nil
     ) {
         self.api = api
         self.signInGeneration = signInGeneration
+        #if DEBUG
+        self.isDemo = isDemo ?? DemoSong.isActive
+        #else
+        self.isDemo = isDemo ?? false
+        #endif
     }
 
     /// The signed-in user's ID, fetched once per sign-in; `nil` when Spotify won't say.
     func currentUserID() async -> String? {
+        #if DEBUG
+        if isDemo { return LibraryDemo.userID }
+        #endif
         let generation = signInGeneration()
         if let cachedUserID, cachedUserID.generation == generation {
             return cachedUserID.id
@@ -47,22 +76,63 @@ final class PlaylistService: ObservableObject {
         return id
     }
 
+    /// A page of the user's playlists, as Spotify lists them.
+    func playlists(offset: Int) async throws -> Page<SimplifiedPlaylist>? {
+        #if DEBUG
+        if isDemo { return LibraryDemo.playlists }
+        #endif
+        return try await api.playlistsOfCurrentUser(offset: offset)
+    }
+
     func create(name: String, description: String?, isPublic: Bool) async throws -> SimplifiedPlaylist {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let description = description?.trimmingCharacters(in: .whitespacesAndNewlines)
-        return try await api.createPlaylist(PlaylistDetailsChange(
+        let details = PlaylistDetailsChange(
             name: trimmed.isEmpty ? "New Playlist" : trimmed,
             description: description?.isEmpty == false ? description : nil,
             isPublic: isPublic
-        ))
+        )
+        let playlist = try await create(details)
+        updates.send(.created(playlist))
+        return playlist
+    }
+
+    private func create(_ details: PlaylistDetailsChange) async throws -> SimplifiedPlaylist {
+        #if DEBUG
+        if isDemo { return try LibraryDemo.createPlaylist(details) }
+        #endif
+        return try await api.createPlaylist(details)
     }
 
     func add(uris: [String], to playlistID: String) async throws {
-        try await api.addToPlaylist(id: playlistID, uris: uris)
+        // The demo has no Spotify to tell.
+        if !isDemo {
+            addedSnapshots[playlistID] = try await api.addToPlaylist(id: playlistID, uris: uris)
+        }
         noteChange(to: playlistID)
+    }
+
+    /// What a playlist's page shows. A page of the same playlist that's open already (the Library
+    /// and Search can each have one), or that was closed with edits still on their way, shares
+    /// its model, so an edit made in one shows in both.
+    func page(for id: String) -> PlaylistPageModel {
+        openPages = openPages.filter { $0.value.model != nil }
+        let signIn = signInGeneration()
+        if let open = openPages[id], open.signIn == signIn, let model = open.model,
+           model.state.value != nil || model.state.isLoading {
+            return model
+        }
+        let model = PlaylistPageModel(id: id, service: self, isDemo: isDemo)
+        openPages[id] = OpenPage(model: model, signIn: signIn)
+        return model
     }
 
     func noteChange(to playlistID: String) {
         changes[playlistID, default: 0] += 1
+    }
+
+    /// The playlist page renamed `playlist`, or changed its description or visibility.
+    func noteDetailsChange(of playlist: SimplifiedPlaylist) {
+        updates.send(.changed(playlist))
     }
 }

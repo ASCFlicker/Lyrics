@@ -32,6 +32,36 @@ struct AppNavigationTests {
         #expect(navigation.searchPath == [.playlist(id: "pl1")])
     }
 
+    @Test func openingThePageOnTopAgainDoesntStackACopy() {
+        let navigation = AppNavigation(nowPlayingIsTab: true)
+        navigation.open(.album(id: "al1"))
+        navigation.showNowPlaying()
+        navigation.open(.album(id: "al1"))
+        #expect(navigation.selection == .library)
+        #expect(navigation.libraryPath == [.album(id: "al1")])
+
+        // Another page in between makes it a new visit.
+        navigation.open(.artist(id: "ar1"))
+        navigation.open(.album(id: "al1"))
+        #expect(navigation.libraryPath == [.album(id: "al1"), .artist(id: "ar1"), .album(id: "al1")])
+    }
+
+    /// Liked Songs and See All are pages like the others, so opening an album from them goes on
+    /// top, and Back returns to them.
+    @Test func pagesOpenOnTopOfLikedSongsAndSeeAll() {
+        let navigation = AppNavigation(nowPlayingIsTab: false)
+        navigation.selection = .library
+        navigation.libraryPath = [.likedSongs]
+        navigation.open(.album(id: "al1"))
+        #expect(navigation.libraryPath == [.likedSongs, .album(id: "al1")])
+
+        let songs = AppRoute.searchCategory(SearchCategoryLoader(query: "night", type: .track))
+        navigation.selection = .search
+        navigation.searchPath = [songs]
+        navigation.open(.artist(id: "ar1"))
+        #expect(navigation.searchPath == [songs, .artist(id: "ar1")])
+    }
+
     @Test func sidebarNowPlayingNeverUsesThePlayer() {
         let navigation = AppNavigation(nowPlayingIsTab: true)
         #expect(!navigation.isNowPlayingExpanded)
@@ -111,6 +141,21 @@ struct PhonePlayerNavigationTests {
         navigation.settleLaunch(hasSong: false, playerStatus: "Nothing playing on Spotify")
         #expect(!navigation.isNowPlayingExpanded)
         #expect(navigation.selection == .library)
+    }
+
+    @Test func aFailedFirstPollLeavesThePlayerUp() {
+        let navigation = phone()
+        navigation.settleLaunch(hasSong: false, playerStatus: "The Internet connection appears to be offline.", hasAnswered: false)
+        #expect(navigation.isNowPlayingExpanded)
+
+        // The next poll finds the song.
+        navigation.settleLaunch(hasSong: true, playerStatus: nil, hasAnswered: true)
+        #expect(navigation.isNowPlayingExpanded)
+
+        let idle = phone()
+        idle.settleLaunch(hasSong: false, playerStatus: "Offline", hasAnswered: false)
+        idle.settleLaunch(hasSong: false, playerStatus: "Nothing playing on Spotify", hasAnswered: true)
+        #expect(!idle.isNowPlayingExpanded)
     }
 
     @Test func launchWithASongKeepsThePlayerUp() {

@@ -65,8 +65,10 @@ struct TrackRow: View {
         .accessibilityLabel(accessibilityLabel)
         .accessibilityAddTraits(.isButton)
         .accessibilityAction(.default, onPlay)
-        .accessibilityAction(named: "Add to Queue", addToQueue)
         .accessibilityActions {
+            if Self.offersQueue(track) {
+                Button("Add to Queue", action: addToQueue)
+            }
             if let onLike {
                 Button("Add to Liked Songs", action: onLike)
             }
@@ -104,11 +106,12 @@ struct TrackRow: View {
         if let moveDown = queueEditing?.moveDown {
             Button("Move Down", systemImage: "arrow.down", action: moveDown)
         }
-        Button("Add to Queue", systemImage: "text.line.last.and.arrowtriangle.forward", action: addToQueue)
+        if Self.offersQueue(track) {
+            Button("Add to Queue", systemImage: "text.line.last.and.arrowtriangle.forward", action: addToQueue)
+        }
         if let onLike {
             Button("Add to Liked Songs", systemImage: "heart", action: onLike)
         }
-        // Feature 4 (Playlists) fills this in; it shows nothing until then.
         AddToPlaylistMenuItem(uri: track.playURI)
         Divider()
         if let albumID = track.album.id {
@@ -135,6 +138,12 @@ struct TrackRow: View {
         navigation?.open(route)
     }
 
+    /// Whether the menu and VoiceOver offer Add to Queue. Not for local files, which Spotify's
+    /// queue doesn't take.
+    static func offersQueue(_ track: Track) -> Bool {
+        SongQuickActions.canLike(track)
+    }
+
     private func addToQueue() {
         if let onQueue {
             onQueue()
@@ -144,7 +153,8 @@ struct TrackRow: View {
     }
 
     private var accessibilityLabel: String {
-        var parts = [track.name, track.artistNames, Self.spokenDuration(ms: track.durationMs)]
+        // A local file may come without an artist.
+        var parts = [track.name, track.artistNames, Self.spokenDuration(ms: track.durationMs)].filter { !$0.isEmpty }
         if let number { parts.insert("Track \(number)", at: 0) }
         if isPlaying { parts.append("Playing") }
         return parts.joined(separator: ", ")

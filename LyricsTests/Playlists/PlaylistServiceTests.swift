@@ -85,14 +85,37 @@ struct PlaylistServiceTests {
         #expect(!picker.hasMore)
     }
 
+    @Test func aPickerPageThatFailsSaysSoUntilItsTriedAgain() async throws {
+        spotify.stub("GET", "me", json: PlaylistJSON.me)
+        let first = (0..<PlaylistPickerModel.screenful).map { PlaylistJSON.simplified(id: "mine\($0)", owner: "me") }
+        spotify.stub(
+            "GET", "me/playlists",
+            .json(PlaylistJSON.playlistsPage(first, offset: 0, next: true)),
+            .error(500),
+            .json(PlaylistJSON.playlistsPage([PlaylistJSON.simplified(id: "last", owner: "me")], offset: 20, next: false))
+        )
+        let picker = PlaylistPickerModel(service: spotify.playlistService())
+        await picker.loadIfNeeded()
+
+        await picker.loadMore(after: 19)
+        #expect(picker.loadingMoreFailed)
+        #expect(picker.playlists.count == 20)
+
+        await picker.loadMore()
+        #expect(!picker.loadingMoreFailed)
+        #expect(picker.playlists.last?.id == "last")
+        #expect(spotify.requests("GET", "me/playlists").map { $0.query["offset"] } == ["0", "20", "20"])
+    }
+
     @Test func aNewPlaylistGoesToTheTop() async throws {
         spotify.stub("GET", "me", json: PlaylistJSON.me)
         spotify.stub("GET", "me/playlists", json: PlaylistJSON.playlistsPage([PlaylistJSON.simplified(id: "mine", owner: "me")], offset: 0, next: false))
-        let picker = PlaylistPickerModel(service: spotify.playlistService())
+        let service = spotify.playlistService()
+        let picker = PlaylistPickerModel(service: service)
         await picker.loadIfNeeded()
         let created = try JSONDecoder().decode(SimplifiedPlaylist.self, from: Data(PlaylistJSON.simplified(id: "new1", owner: "me").utf8))
 
-        picker.insert(created)
+        service.updates.send(.created(created))
 
         #expect(picker.playlists.map(\.id) == ["new1", "mine"])
     }
@@ -132,5 +155,111 @@ struct PlaylistServiceTests {
         #expect(presenter.request == nil)
         presenter.present(uris: ["spotify:track:a"])
         #expect(presenter.request?.uris == ["spotify:track:a"])
+    }
+
+    @Test func pickerDoesntPassOffNotKnowingTheUserAsHavingNoPlaylists() async throws {
+        spotify.stub("GET", "me", .error(500), .json(PlaylistJSON.me))
+        let page = PlaylistJSON.playlistsPage([PlaylistJSON.simplified(id: "mine", owner: "me")], offset: 0, next: false)
+        spotify.stub("GET", "me/playlists", json: page)
+        let picker = PlaylistPickerModel(service: spotify.playlistService())
+
+        await picker.loadIfNeeded()
+        #expect(picker.state.failure == PlaylistPickerModel.unknownUserMessage)
+
+        await picker.reload()
+        #expect(picker.state.value != nil)
+        #expect(picker.playlists.map(\.id) == ["mine"])
+    }
+
+    @Test func aPickerClosedBeforeTheUserIsKnownStartsOver() async throws {
+        spotify.stub("GET", "me", .error(500))
+        let picker = PlaylistPickerModel(service: spotify.playlistService())
+        await spotify.tokens.hold()
+
+        let loading = Task { await picker.loadIfNeeded() }
+        #expect(await waitUntil { await spotify.tokens.waiting == 1 })
+        loading.cancel()
+        await spotify.tokens.releaseAll()
+        await loading.value
+
+        #expect(picker.state.isIdle)
+    }
+
+    @Test func createdPlaylistsAreAnnouncedForTheLibrary() async throws {
+        spotify.stub("POST", "me/playlists", .json(PlaylistJSON.playlist(id: "new1", items: nil), status: 201), .error(500))
+        let service = spotify.playlistService()
+        var updates: [PlaylistUpdate] = []
+        let listening = service.updates.sink { updates.append($0) }
+        defer { listening.cancel() }
+
+        let playlist = try await service.create(name: "Mix", description: nil, isPublic: false)
+        _ = try? await service.create(name: "Refused", description: nil, isPublic: false)
+
+        #expect(updates == [.created(playlist)])
+    }
+
+    @Test func aCreateCancelledWithItsFormGivesNoPlaylistToActOn() async throws {
+        spotify.stub("POST", "me/playlists", json: PlaylistJSON.playlist(id: "new1", items: nil), status: 201)
+        let service = spotify.playlistService()
+        var updates = 0
+        let listening = service.updates.sink { _ in updates += 1 }
+        defer { listening.cancel() }
+        PlaylistDetailsForm.lastError = nil
+        await spotify.tokens.hold()
+
+        let creating = Task { await PlaylistDetailsForm.create(name: "Mix", description: "", isPublic: false, service: service) }
+        #expect(await waitUntil { await spotify.tokens.waiting == 1 })
+        creating.cancel()
+        await spotify.tokens.releaseAll()
+        #expect(await creating.value == nil)
+        // But Spotify has it, so the Library shows it.
+        #expect(updates == 1)
+        // Cancelling isn't a failure to show the next time the form opens.
+        #expect(PlaylistDetailsForm.lastError == nil)
+
+        // Not cancelled, it gives the playlist, or says why there's none.
+        #expect(await PlaylistDetailsForm.create(name: "Mix", description: "", isPublic: false, service: service)?.id == "new1")
+        spotify.stub("POST", "me/playlists", .error(500, message: "Nope"))
+        #expect(await PlaylistDetailsForm.create(name: "Mix", description: "", isPublic: false, service: service) == nil)
+        #expect(PlaylistDetailsForm.lastError?.contains("Nope") == true)
+        PlaylistDetailsForm.lastError = nil
+    }
+
+    // MARK: Demo
+
+    @Test func theDemoMakesUpPlaylistsWithoutSpotify() async throws {
+        let service = PlaylistService(api: spotify.api, signInGeneration: { 0 }, isDemo: true)
+
+        // A name that would break JSON put together by hand.
+        let made = try await service.create(name: #" My "Mix" "#, description: "Songs I <3 -> for driving", isPublic: true)
+        try await service.add(uris: ["spotify:track:demo-tr1"], to: made.id)
+
+        #expect(await service.currentUserID() == LibraryDemo.userID)
+        #expect(service.changes[made.id] == 1)
+        #expect(made.name == #"My "Mix""#)
+        #expect(made.plainDescription == "Songs I <3 -> for driving")
+        #expect(made.isOwned(byUserID: LibraryDemo.userID))
+        // The Library lists it, and its page opens.
+        #expect(LibraryDemo.playlists?.items.contains(made) == true)
+        let page = PlaylistPageModel(id: made.id, service: service, playService: PlayService(api: spotify.api) {}, isDemo: true)
+        await page.loadIfNeeded()
+        #expect(page.state == .loaded(.visible))
+        #expect(page.playlist == made)
+        #expect(page.entries.isEmpty)
+        #expect(spotify.requests.isEmpty)
+    }
+
+    @Test func theDemosPickerListsTheDemosPlaylists() async throws {
+        let service = PlaylistService(api: spotify.api, signInGeneration: { 0 }, isDemo: true)
+        let picker = PlaylistPickerModel(service: service)
+
+        await picker.loadIfNeeded()
+
+        #expect(picker.state.value != nil)
+        #expect(picker.playlists.contains { $0.id == "demo-pl1" })
+        // "A Friend"'s can't be added to.
+        #expect(!picker.playlists.contains { $0.id == "demo-pl3" })
+        #expect(!picker.hasMore)
+        #expect(spotify.requests.isEmpty)
     }
 }
