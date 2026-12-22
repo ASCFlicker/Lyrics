@@ -79,7 +79,6 @@ struct AddToPlaylistSheet: View {
         .sheet(isPresented: $isCreating, onDismiss: addToCreated) {
             PlaylistDetailsForm(title: "New Playlist", confirmTitle: "Create") { name, description, isPublic in
                 guard let playlist = await PlaylistDetailsForm.create(name: name, description: description, isPublic: isPublic) else { return false }
-                model.insert(playlist)
                 created = playlist
                 return true
             }
@@ -315,14 +314,17 @@ struct PlaylistDetailsForm: View {
 
     /// Creates a playlist from what was typed, for whoever opened the form. `nil` when Spotify
     /// refused, which `lastError` then explains, or when the form was cancelled meanwhile, so
-    /// that nothing is done with the playlist later.
+    /// that nothing is done with the playlist later. The request goes on then, as Spotify may
+    /// have it already, and the Library shows the playlist if it's made.
     @MainActor
     static func create(name: String, description: String, isPublic: Bool, service: PlaylistService? = nil) async -> SimplifiedPlaylist? {
+        let service = service ?? .shared
+        let request = Task { try await service.create(name: name, description: description, isPublic: isPublic) }
         do {
-            let playlist = try await (service ?? .shared).create(name: name, description: description, isPublic: isPublic)
+            let playlist = try await request.value
             return Task.isCancelled ? nil : playlist
         } catch {
-            if !error.isCancellation { lastError = error.localizedDescription }
+            if !error.isCancellation, !Task.isCancelled { lastError = error.localizedDescription }
             return nil
         }
     }

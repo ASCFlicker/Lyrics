@@ -88,11 +88,12 @@ struct PlaylistServiceTests {
     @Test func aNewPlaylistGoesToTheTop() async throws {
         spotify.stub("GET", "me", json: PlaylistJSON.me)
         spotify.stub("GET", "me/playlists", json: PlaylistJSON.playlistsPage([PlaylistJSON.simplified(id: "mine", owner: "me")], offset: 0, next: false))
-        let picker = PlaylistPickerModel(service: spotify.playlistService())
+        let service = spotify.playlistService()
+        let picker = PlaylistPickerModel(service: service)
         await picker.loadIfNeeded()
         let created = try JSONDecoder().decode(SimplifiedPlaylist.self, from: Data(PlaylistJSON.simplified(id: "new1", owner: "me").utf8))
 
-        picker.insert(created)
+        service.updates.send(.created(created))
 
         #expect(picker.playlists.map(\.id) == ["new1", "mine"])
     }
@@ -178,6 +179,9 @@ struct PlaylistServiceTests {
     @Test func aCreateCancelledWithItsFormGivesNoPlaylistToActOn() async throws {
         spotify.stub("POST", "me/playlists", json: PlaylistJSON.playlist(id: "new1", items: nil), status: 201)
         let service = spotify.playlistService()
+        var updates = 0
+        let listening = service.updates.sink { _ in updates += 1 }
+        defer { listening.cancel() }
         PlaylistDetailsForm.lastError = nil
         await spotify.tokens.hold()
 
@@ -186,6 +190,8 @@ struct PlaylistServiceTests {
         creating.cancel()
         await spotify.tokens.releaseAll()
         #expect(await creating.value == nil)
+        // But Spotify has it, so the Library shows it.
+        #expect(updates == 1)
         // Cancelling isn't a failure to show the next time the form opens.
         #expect(PlaylistDetailsForm.lastError == nil)
 

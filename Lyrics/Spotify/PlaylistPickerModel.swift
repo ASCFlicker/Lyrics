@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 
 /// The playlists a song can be added to, for the "Add to Playlist" sheet: the user's own and
@@ -19,8 +20,13 @@ final class PlaylistPickerModel: ObservableObject {
     /// Without the user's ID, their own playlists can't be told from the ones they only follow.
     static let unknownUserMessage = "Spotify didn't say which playlists are yours. Check your connection and try again."
 
+    private var newPlaylists: AnyCancellable?
+
     init(service: PlaylistService? = nil) {
         self.service = service ?? .shared
+        newPlaylists = self.service.updates.sink { [weak self] update in
+            if case .created(let playlist) = update { self?.insert(playlist) }
+        }
     }
 
     var hasMore: Bool { hasMorePages }
@@ -60,7 +66,7 @@ final class PlaylistPickerModel: ObservableObject {
     }
 
     /// Puts a playlist just created at the top.
-    func insert(_ playlist: SimplifiedPlaylist) {
+    private func insert(_ playlist: SimplifiedPlaylist) {
         playlists.removeAll { $0.id == playlist.id }
         playlists.insert(playlist, at: 0)
     }

@@ -12,17 +12,24 @@ struct PlaylistView: View {
     let id: String
 
     @StateObject private var model: PlaylistPageModel
-    @ObservedObject private var service = PlaylistService.shared
+    @ObservedObject private var service: PlaylistService
     @State private var isEditingDetails = false
+    /// Tells this page from another one of the same playlist, which shares the model.
+    @State private var viewID = UUID()
+    @State private var isVisible = false
+    @State private var hasOpened = false
+    #if os(iOS)
     @Environment(\.scenePhase) private var scenePhase
     /// The app has been in the background since the page last looked for changes.
     @State private var wasInBackground = false
+    #endif
     /// Asks which songs are in Liked Songs as their rows show, so Like says Like or Liked.
     @State private var likeChecks = LikeCheckBatcher()
 
-    init(id: String) {
+    init(id: String, service: PlaylistService = .shared) {
         self.id = id
-        _model = StateObject(wrappedValue: PlaylistPageModel(id: id))
+        self.service = service
+        _model = StateObject(wrappedValue: service.page(for: id))
     }
 
     var body: some View {
@@ -32,21 +39,38 @@ struct PlaylistView: View {
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar { toolbar }
-            .task { await model.loadIfNeeded() }
-            .onAppear { model.isOnScreen = true }
-            .onDisappear { model.isOnScreen = false }
-            .onChange(of: service.changes[id]) {
-                Task { await model.reload() }
+            .task {
+                let isOpening = !hasOpened
+                hasOpened = true
+                await model.loadIfNeeded(isOpening: isOpening)
             }
+            .onAppear {
+                isVisible = true
+                model.appeared(viewID)
+            }
+            .onDisappear {
+                isVisible = false
+                model.disappeared(viewID)
+            }
+            .onChange(of: service.changes[id, default: 0]) { _, count in
+                Task { await model.reload(forChange: count) }
+            }
+            // The playlist may have been changed in the Spotify app meanwhile.
+            #if os(macOS)
+            // The scene stays active here while another app is in front.
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                Task { await model.cameBack(isVisible: isVisible) }
+            }
+            #else
             .onChange(of: scenePhase) {
                 if scenePhase == .background {
                     wasInBackground = true
                 } else if scenePhase == .active, wasInBackground {
-                    // The playlist may have been changed in the Spotify app meanwhile.
                     wasInBackground = false
-                    Task { await model.refreshIfChanged() }
+                    Task { await model.cameBack(isVisible: isVisible) }
                 }
             }
+            #endif
             .sheet(isPresented: $isEditingDetails) {
                 if let playlist = model.playlist {
                     PlaylistDetailsForm(
@@ -68,7 +92,8 @@ struct PlaylistView: View {
                 }
             }
             .alert("Couldn't Change the Playlist", isPresented: Binding(
-                get: { model.editError != nil },
+                // The other page of this playlist would show it too.
+                get: { isVisible && model.editError != nil },
                 set: { if !$0 { model.editError = nil } }
             )) {
                 Button("OK", role: .cancel) {}
@@ -245,6 +270,11 @@ struct PlaylistView: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     EditButton()
                 }
+            }
+            #endif
+            #if os(macOS)
+            ToolbarItem(placement: .primaryAction) {
+                RefreshButton { await model.reload() }
             }
             #endif
             ToolbarItem(placement: .primaryAction) {

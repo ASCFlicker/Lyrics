@@ -27,6 +27,13 @@ final class PlaylistService: ObservableObject {
     /// The `/me` request on its way, and the sign-in it was asked for.
     private var userIDTask: (task: Task<String?, Never>, generation: Int)?
 
+    private struct OpenPage {
+        weak var model: PlaylistPageModel?
+        let signIn: Int
+    }
+
+    private var openPages: [String: OpenPage] = [:]
+
     init(
         api: SpotifyAPI = .shared,
         signInGeneration: @escaping @MainActor () -> Int = { SpotifyAuthService.shared.signInGeneration },
@@ -101,6 +108,20 @@ final class PlaylistService: ObservableObject {
             try await api.addToPlaylist(id: playlistID, uris: uris)
         }
         noteChange(to: playlistID)
+    }
+
+    /// What a playlist's page shows. A page of the same playlist that's open already (the Library
+    /// and Search can each have one), or that was closed with edits still on their way, shares
+    /// its model, so an edit made in one shows in both.
+    func page(for id: String) -> PlaylistPageModel {
+        openPages = openPages.filter { $0.value.model != nil }
+        let signIn = signInGeneration()
+        if let open = openPages[id], open.signIn == signIn, let model = open.model, model.state.value != nil {
+            return model
+        }
+        let model = PlaylistPageModel(id: id, service: self, isDemo: isDemo)
+        openPages[id] = OpenPage(model: model, signIn: signIn)
+        return model
     }
 
     func noteChange(to playlistID: String) {

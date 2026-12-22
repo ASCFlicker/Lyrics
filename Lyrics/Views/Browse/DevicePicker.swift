@@ -65,13 +65,9 @@ struct DevicePicker: View {
             List {
                 Section {
                     ForEach(store.devices) { device in
-                        Button {
-                            pick(device)
-                        } label: {
-                            DeviceRow(device: device, isTransferring: store.transferringTo == device.deviceID)
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(!device.canPlay || store.transferringTo != nil)
+                        DeviceRow(device: device, isTransferring: store.transferringTo == device.deviceID)
+                            .rowTap { pick(device) }
+                            .disabled(!device.canPlay || store.transferringTo != nil)
                     }
                 } header: {
                     if isChoosing {
@@ -99,6 +95,7 @@ struct DevicePicker: View {
     }
 
     private func pick(_ device: ConnectDevice) {
+        guard device.canPlay, store.transferringTo == nil else { return }
         if let onChoose {
             onChoose(device)
             return

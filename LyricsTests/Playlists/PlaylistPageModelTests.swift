@@ -1,6 +1,9 @@
 import Foundation
 import Testing
 @testable import Lyrics
+#if os(macOS)
+import AppKit
+#endif
 
 @MainActor
 @Suite("Playlist page")
@@ -112,7 +115,7 @@ struct PlaylistPageModelTests {
     @Test func pagingAfterARemovalCountsWhatsLeft() async throws {
         spotify.stub("GET", "playlists/pl1", json: PlaylistJSON.playlist(items: PlaylistJSON.page(["a", "b", "c"], total: 5)))
         spotify.stub("DELETE", "playlists/pl1/items", .json(#"{"snapshot_id": "snap2"}"#))
-        spotify.stub("GET", "playlists/pl1/items", json: PlaylistJSON.page(["d", "e"], offset: 2, total: 4))
+        spotify.stub("GET", "playlists/pl1/items", json: PlaylistJSON.page(["c", "d", "e"], offset: 1, total: 4))
         let model = spotify.playlistPage()
         await model.loadIfNeeded()
 
@@ -120,8 +123,9 @@ struct PlaylistPageModelTests {
         await model.finishEdits()
         await model.loadMore()
 
-        // Spotify's positions shifted by one, and so did the next page's offset.
-        #expect(spotify.requests("GET", "playlists/pl1/items").first?.query["offset"] == "2")
+        // Spotify's positions shifted by one, and so did the next page's offset, which starts at
+        // the last song there is right after an edit.
+        #expect(spotify.requests("GET", "playlists/pl1/items").first?.query["offset"] == "1")
         #expect(model.entries.compactMap(\.item.track?.id) == ["b", "c", "d", "e"])
     }
 
@@ -426,7 +430,7 @@ struct PlaylistPageModelTests {
 
         let sent = spotify.requests.filter { $0.path == "playlists/pl1/items" }
         #expect(sent.map(\.method) == ["DELETE", "GET"])
-        #expect(sent.last?.query["offset"] == "5")
+        #expect(sent.last?.query["offset"] == "4")
         #expect(model.songIDs == playlist.songs)
         #expect(!model.isLoadingMore)
     }
@@ -593,8 +597,10 @@ struct PlaylistPageModelTests {
         await model.loadIfNeeded()
         spotify.stub("DELETE", "playlists/pl1/items", .error(500, message: "Nope"))
 
+        let view = UUID()
+        model.appeared(view)
         model.remove(at: [0])
-        model.isOnScreen = false
+        model.disappeared(view)
         await model.finishEdits()
 
         #expect(playService.errorMessage?.contains("Playlist pl1") == true)
@@ -634,8 +640,9 @@ struct PlaylistPageModelTests {
         await model.finishEdits()
 
         let check = try #require(spotify.requests("GET", "playlists/pl1/items").first)
-        #expect(check.query["offset"] == "2")
-        #expect(check.query["limit"] == "2")
+        // And the ones around them.
+        #expect(check.query["offset"] == "0")
+        #expect(check.query["limit"] == "8")
         #expect(model.editError == nil)
         #expect(playlist.songs == ["s0", "s1", "s4", "s5", "s6", "s2", "s3", "s7"])
         #expect(model.songIDs == playlist.songs)
@@ -656,6 +663,236 @@ struct PlaylistPageModelTests {
         #expect(playlist.songs == ["s2", "s5", "s0", "s1", "s3", "s4", "s6", "s7"])
         #expect(model.songIDs == playlist.songs)
     }
+
+    /// Just before the drag, the page was edited, which doesn't say its list is up to date.
+    @Test(arguments: [0, 1, 2]) func aMoveRightAfterAnEditIsStillChecked(change: Int) async throws {
+        let playlist = StubPlaylist(spotify, songs: songs(8))
+        let model = spotify.playlistPage()
+        await model.loadIfNeeded()
+        switch change {
+        case 0:
+            playlist.changeElsewhere { $0.removeFirst() }
+            model.remove(at: [7])
+        case 1:
+            model.move(from: [2], to: 0)
+            await model.finishEdits()
+            playlist.changeElsewhere { $0.insert("x", at: 0) }
+        default:
+            // One gone and one new cancel out: at the dragged song's place is the one that was
+            // there before the removal.
+            model.remove(at: [0])
+            await model.finishEdits()
+            playlist.changeElsewhere { $0.insert("x", at: 0) }
+        }
+        await model.finishEdits()
+        let moves = spotify.requests("PUT", "playlists/pl1/items").count
+
+        model.move(from: [5], to: 0)
+        await model.finishEdits()
+
+        #expect(spotify.requests("PUT", "playlists/pl1/items").count == moves)
+        #expect(model.editError == PlaylistChangedElsewhere().errorDescription)
+        #expect(model.songIDs == playlist.songs)
+    }
+
+    @Test func aLongListsMoveChecksAWindowAroundIt() async throws {
+        let playlist = StubPlaylist(spotify, songs: songs(300))
+        let model = spotify.playlistPage()
+        await model.loadIfNeeded()
+        playlist.fallBehind()
+
+        // The page after it loads from before the first move, too.
+        model.move(from: [60], to: 0)
+        await model.finishEdits()
+        await model.loadMore()
+        #expect(model.songIDs == Array(playlist.songs.prefix(model.entries.count)))
+        model.move(from: [120], to: 2)
+        model.move(from: [99], to: 98)
+        await model.finishEdits()
+
+        #expect(model.editError == nil)
+        #expect(spotify.requests("GET", "playlists/pl1/items").suffix(2).map { $0.query["offset"] } == ["96", "75"])
+        #expect(model.songIDs == Array(playlist.songs.prefix(model.entries.count)))
+    }
+
+    /// The edit's answer brings Spotify's newest snapshot ID, which covers the change too.
+    @Test func comingBackFindsAChangeFromBeforeAnEditMadeHere() async throws {
+        let playlist = StubPlaylist(spotify, songs: songs(8))
+        let model = spotify.playlistPage()
+        await model.loadIfNeeded()
+        playlist.changeElsewhere { $0.removeFirst() }
+        model.remove(at: [7])
+        await model.finishEdits()
+        #expect(model.songIDs != playlist.songs)
+
+        await model.refreshIfChanged()
+
+        #expect(model.songIDs == playlist.songs)
+        // Which it needn't do again.
+        let rows = model.entries
+        await model.refreshIfChanged()
+        #expect(model.entries == rows)
+    }
+
+    @Test func aPageBehindAnotherLooksForChangesWhenItShows() async throws {
+        let playlist = StubPlaylist(spotify, songs: songs(4))
+        let model = spotify.playlistPage()
+        await model.loadIfNeeded()
+        playlist.changeElsewhere { $0.append("new") }
+
+        await model.cameBack(isVisible: false)
+        #expect(spotify.requests("GET", "playlists/pl1").count == 1)
+        await model.loadIfNeeded()
+
+        #expect(model.songIDs == playlist.songs)
+        await model.loadIfNeeded()
+        #expect(spotify.requests("GET", "playlists/pl1").count == 2)
+    }
+
+    // MARK: Answers from before an edit
+
+    @Test func theNextPageFromBeforeARemovalRepeatsNothing() async throws {
+        let playlist = StubPlaylist(spotify, songs: songs(12), firstPage: 6)
+        let model = spotify.playlistPage()
+        await model.loadIfNeeded()
+        playlist.fallBehind()
+
+        model.remove(at: [0])
+        await model.finishEdits()
+        await model.loadMore()
+
+        #expect(model.songIDs == playlist.songs)
+        #expect(model.total == 11)
+        #expect(!model.hasMore)
+    }
+
+    @Test func aSongAddedElsewhereAfterARemovalLeavesNoGap() async throws {
+        let playlist = StubPlaylist(spotify, songs: songs(12), firstPage: 6)
+        let model = spotify.playlistPage()
+        await model.loadIfNeeded()
+        model.remove(at: [0])
+        await model.finishEdits()
+        playlist.changeElsewhere { $0.append("new") }
+
+        await model.loadMore()
+
+        #expect(model.songIDs == playlist.songs)
+        #expect(model.total == 12)
+    }
+
+    @Test func aRenameOutlivesARefreshWithTheOldName() async throws {
+        _ = StubPlaylist(spotify, songs: ["a"])
+        spotify.stub("PUT", "playlists/pl1", .noContent)
+        let model = spotify.playlistPage()
+        await model.loadIfNeeded()
+        for name in ["Second", "Third"] {
+            _ = await model.updateDetails(name: name, description: "Songs", isPublic: false)
+        }
+
+        await model.reload()
+        #expect(model.playlist?.name == "Third")
+
+        // Renamed once more, somewhere else.
+        spotify.stub("GET", "playlists/pl1", json: PlaylistJSON.playlist(items: PlaylistJSON.page(["a"])).replacingOccurrences(of: "Playlist pl1", with: "Fourth"))
+        await model.reload()
+        #expect(model.playlist?.name == "Fourth")
+    }
+
+    // MARK: One playlist open twice
+
+    @Test func aPlaylistOpenedAgainWhileItsEditsGoOutShowsThem() async throws {
+        let playlist = StubPlaylist(spotify, songs: songs(6))
+        let service = spotify.playlistService()
+        var closed: PlaylistPageModel? = service.page(for: "pl1")
+        await closed?.loadIfNeeded(isOpening: true)
+        await spotify.tokens.hold()
+        for _ in 0..<3 { closed?.remove(at: [0]) }
+        #expect(await waitUntil { await spotify.tokens.waiting == 1 })
+        closed = nil
+
+        let reopened = service.page(for: "pl1")
+        await reopened.loadIfNeeded(isOpening: true)
+        #expect(reopened.songIDs == ["s3", "s4", "s5"])
+        await spotify.tokens.releaseAll()
+        await reopened.finishEdits()
+
+        #expect(playlist.songs == ["s3", "s4", "s5"])
+        #expect(reopened.songIDs == playlist.songs)
+    }
+
+    @Test func pagesOfOnePlaylistShareItsSongs() async throws {
+        let playlist = StubPlaylist(spotify, songs: songs(6))
+        let service = spotify.playlistService()
+        let library = service.page(for: "pl1")
+        await library.loadIfNeeded(isOpening: true)
+
+        // Opened from Search too, a while later.
+        playlist.changeElsewhere { $0.append("new") }
+        let search = service.page(for: "pl1")
+        await search.loadIfNeeded(isOpening: true)
+        #expect(search === library)
+        #expect(library.songIDs == playlist.songs)
+
+        // A song added with the sheet loads it once, not once for each page.
+        let loads = spotify.requests("GET", "playlists/pl1").count
+        await library.reload(forChange: 1)
+        await search.reload(forChange: 1)
+        #expect(spotify.requests("GET", "playlists/pl1").count == loads + 1)
+    }
+
+    @Test func aPageFromAnotherSignInOrThatDidntLoadIsntShared() async throws {
+        _ = StubPlaylist(spotify, songs: songs(2))
+        var signIn = 1
+        let service = spotify.playlistService(generation: { signIn })
+        let unloaded = service.page(for: "pl1")
+        let model = service.page(for: "pl1")
+        #expect(model !== unloaded)
+        await model.loadIfNeeded()
+        #expect(service.page(for: "pl1") === model)
+
+        signIn = 2
+        #expect(service.page(for: "pl1") !== model)
+    }
+
+    @Test func onlyWhenNoPageShowsIsAFailureToldInTheToast() async throws {
+        _ = StubPlaylist(spotify, songs: songs(3))
+        let playService = PlayService(api: spotify.api, onPlaybackChanged: {})
+        let model = spotify.playlistPage(playService: playService)
+        await model.loadIfNeeded()
+        spotify.stub("DELETE", "playlists/pl1/items", .error(500, message: "Nope"))
+        let library = UUID(), search = UUID()
+        model.appeared(library)
+        model.appeared(search)
+        model.disappeared(library)
+
+        model.remove(at: [0])
+        await model.finishEdits()
+
+        #expect(model.editError != nil)
+        #expect(playService.errorMessage == nil)
+    }
+
+    #if os(macOS)
+    /// Coming back from the Spotify app, which may never have covered this one.
+    @Test func theMacLooksForChangesWhenItsInFrontAgain() async throws {
+        let playlist = StubPlaylist(spotify, songs: songs(3))
+        let service = spotify.playlistService()
+        let window = await HostedWindow(size: CGSize(width: 500, height: 600)) {
+            PlaylistView(id: "pl1", service: service)
+        }
+        defer { window.close() }
+        #expect(await waitUntil { spotify.requests("GET", "playlists/pl1").count == 1 })
+        await window.settle()
+        // The one the view shows.
+        let model = service.page(for: "pl1")
+        #expect(model.songIDs == playlist.songs)
+        playlist.changeElsewhere { $0.append("new") }
+
+        NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: nil)
+
+        #expect(await waitUntil { model.songIDs == playlist.songs })
+    }
+    #endif
 
     @Test func anAnswerFromBeforeAnEditLeavesTheListAlone() async throws {
         let playlist = StubPlaylist(spotify, songs: songs(8))
@@ -881,6 +1118,25 @@ struct PlaylistPageModelTests {
         #expect(model.editError == nil)
         #expect(model.playlist?.name == "Playlist pl1")
         #expect(spotify.requests("GET", "playlists/pl1").count == 2)
+    }
+
+    @Test func aCancelledDetailsChangeThatWentThroughIsAnnounced() async throws {
+        _ = StubPlaylist(spotify, songs: ["a"])
+        spotify.stub("PUT", "playlists/pl1", .failure(.cancelled))
+        let service = spotify.playlistService()
+        var updates: [PlaylistUpdate] = []
+        let listening = service.updates.sink { updates.append($0) }
+        defer { listening.cancel() }
+        let model = spotify.playlistPage(service: service)
+        await model.loadIfNeeded()
+        spotify.stub("GET", "playlists/pl1", json: PlaylistJSON.playlist(items: PlaylistJSON.page(["a"])).replacingOccurrences(of: "Playlist pl1", with: "Renamed"))
+
+        _ = await model.updateDetails(name: "Renamed", description: "Songs", isPublic: false)
+        await model.finishEdits()
+
+        let playlist = try #require(model.playlist)
+        #expect(playlist.name == "Renamed")
+        #expect(updates == [.changed(playlist)])
     }
 
     @Test func changedDetailsAreAnnouncedForTheLibrary() async throws {

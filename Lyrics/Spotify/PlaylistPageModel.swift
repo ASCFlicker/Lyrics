@@ -31,9 +31,11 @@ final class PlaylistPageModel: ObservableObject {
     /// The last edit that failed, for an alert.
     @Published var editError: String?
     @Published private(set) var userID: String?
-    /// Whether the page is showing. While it isn't (closed, or behind another page), a failed
-    /// edit is told in the toast, since nobody would see the page's alert.
-    var isOnScreen = true
+    /// The views showing this playlist now: the Library and Search can each have it open, and
+    /// share this model (`PlaylistService.page(for:)`). While there are none (they're closed, or
+    /// behind another page), a failed edit is told in the toast, since nobody would see an alert.
+    private var viewers: Set<UUID>?
+    private var isOnScreen: Bool { viewers?.isEmpty != true }
 
     private let service: PlaylistService
     private let playService: PlayService
@@ -53,15 +55,35 @@ final class PlaylistPageModel: ObservableObject {
     private var editCount = 0
     /// Edits of the list Spotify hasn't answered yet.
     private var pendingEdits = 0
-    /// When Spotify last accepted an edit of this list. What it says about the playlist can lag
-    /// behind that by up to a minute.
-    private var lastEditAccepted: ContinuousClock.Instant?
+    /// An edit of this list Spotify has accepted.
+    private struct PastEdit {
+        /// The songs' URIs before it.
+        var list: [String?]
+        /// What it removed.
+        let removed: Set<String>
+        let accepted: ContinuousClock.Instant
+    }
+
+    /// The edits accepted since the list was loaded, for as long as Spotify's answers may not
+    /// include them.
+    private var pastEdits: [PastEdit] = []
+    /// The names, descriptions and visibilities changed here, with the playlist before each, for
+    /// the same reason.
+    private var pastDetails: [(before: SimplifiedPlaylist, change: PlaylistDetailsChange, accepted: ContinuousClock.Instant)] = []
+    /// The rows are the ones Spotify sent with the playlist's snapshot ID. An edit's answer
+    /// brings a newer ID that also covers what was changed elsewhere before it, which the rows
+    /// don't show.
+    private var rowsMatchSnapshot = false
     /// The snapshots before this page's own edits. An answer with one of them is out of date.
     private var pastSnapshots: Set<String> = []
     /// The load that follows a failed edit.
     private var recovery: Task<Void, Never>?
     /// Set when an edit failed with the page out of sight: it loads again if it's shown again.
     private var needsReload = false
+    /// Changes made elsewhere are still to be looked for, once the page shows.
+    private var needsLook = false
+    /// The last `PlaylistService.changes` count this has loaded the playlist for.
+    private var changesSeen = 0
     /// Bumped when an edit fails, so the edits queued behind it, made against the list it had
     /// changed, are dropped.
     private var editGeneration = 0
@@ -106,12 +128,31 @@ final class PlaylistPageModel: ObservableObject {
 
     // MARK: Loading
 
-    func loadIfNeeded() async {
+    /// `isOpening` is for a page just opened, whose playlist may have been loaded for another
+    /// one a while ago.
+    func loadIfNeeded(isOpening: Bool = false) async {
         if case .idle = state {
             await reload()
         } else if needsReload {
             await load(tellsFailure: false)
+        } else if needsLook || isOpening {
+            await refreshIfChanged()
         }
+    }
+
+    func appeared(_ viewer: UUID) {
+        viewers = (viewers ?? []).union([viewer])
+    }
+
+    func disappeared(_ viewer: UUID) {
+        viewers?.remove(viewer)
+    }
+
+    /// The app changed the playlist's songs from outside its page (`PlaylistService.changes`).
+    func reload(forChange count: Int) async {
+        guard count != changesSeen else { return }
+        changesSeen = count
+        await reload()
     }
 
     /// Loads the playlist again, replacing the list with its first page.
@@ -119,12 +160,24 @@ final class PlaylistPageModel: ObservableObject {
         await load()
     }
 
-    /// Looks for changes made elsewhere while the app was in the background, since tapping and
+    /// Looks for changes made elsewhere while another app was in front, since tapping and
     /// dragging a row go by its place in the list. The list only changes if the playlist did,
     /// and then loads as many songs as it had, so it stays where it was scrolled to.
     func refreshIfChanged() async {
-        guard state.value != nil, pendingEdits == 0 else { return }
+        guard state.value != nil else { return }
+        // Until it has worked out.
+        needsLook = true
+        guard pendingEdits == 0 else { return }
         await load(keepsPlace: true, tellsFailure: false)
+    }
+
+    /// The app is in front again. A page behind another one only looks for changes when it shows.
+    func cameBack(isVisible: Bool) async {
+        if isVisible {
+            await refreshIfChanged()
+        } else {
+            needsLook = true
+        }
     }
 
     /// With songs already on screen, a load that fails leaves them there and says so in the
@@ -145,7 +198,10 @@ final class PlaylistPageModel: ObservableObject {
                 if edits == editCount, state.value != nil, let snapshot = loaded.playlist.snapshotID {
                     // Spotify hasn't caught up with an edit made here: the list on screen is newer.
                     if pastSnapshots.contains(snapshot) { return }
-                    if keepsPlace, snapshot == playlist?.snapshotID { return }
+                    if keepsPlace, rowsMatchSnapshot, snapshot == playlist?.snapshotID {
+                        needsLook = false
+                        return
+                    }
                 }
 
                 // Without access to the songs, Spotify leaves them out or sends only their count.
@@ -167,7 +223,7 @@ final class PlaylistPageModel: ObservableObject {
                 guard edits == editCount else { continue }
 
                 let wasLoadingMore = isLoadingMore
-                show(loaded.playlist, songs: page, userID: user, keepsRows: keepsPlace)
+                show(withPastDetails(loaded.playlist), songs: page, userID: user, keepsRows: keepsPlace)
                 // Rows that stay won't ask again for the page this dropped.
                 if keepsPlace, wasLoadingMore { await loadMore() }
                 return
@@ -196,7 +252,9 @@ final class PlaylistPageModel: ObservableObject {
         generation += 1
         isLoadingMore = false
         needsReload = false
-        lastEditAccepted = nil
+        needsLook = false
+        pastEdits = []
+        rowsMatchSnapshot = true
         self.userID = userID
         self.playlist = playlist
         if let songs {
@@ -208,6 +266,23 @@ final class PlaylistPageModel: ObservableObject {
             total = playlist.itemCount
             state = .loaded(.hiddenBySpotify)
         }
+    }
+
+    /// `loaded`, with the details changed here where Spotify still answers with the old ones.
+    private func withPastDetails(_ loaded: SimplifiedPlaylist) -> SimplifiedPlaylist {
+        pastDetails.removeAll { !Self.maySpotifyLag(since: $0.accepted) }
+        return pastDetails.reduce(loaded) { playlist, past in
+            var change = past.change
+            if playlist.name != past.before.name { change.name = nil }
+            if playlist.description != past.before.description { change.description = nil }
+            if playlist.isPublic != past.before.isPublic { change.isPublic = nil }
+            return playlist.applying(change)
+        }
+    }
+
+    /// Whether Spotify's answers may not include an edit it accepted then.
+    private static func maySpotifyLag(since accepted: ContinuousClock.Instant) -> Bool {
+        accepted.duration(to: .now) < answerLag
     }
 
     /// Rows for `items`. A song that was in `old` keeps its row, so the list stays where it's
@@ -255,15 +330,34 @@ final class PlaylistPageModel: ObservableObject {
                 await waitForEdits()
                 guard generation == self.generation, hasMore else { return }
                 let edits = editCount
+                // Right after an edit, Spotify may still answer with the list before it. Then this
+                // starts at the last song that's loaded, which says where the answer goes on.
+                pastEdits.removeAll { !Self.maySpotifyLag(since: $0.accepted) }
+                let lastURI = pastEdits.isEmpty ? nil : entries.last?.item.item?.uri
+                let overlap = lastURI == nil ? 0 : 1
                 // By what's loaded rather than Spotify's `next` link, which removals would throw off.
-                guard let page = try await api.playlistItems(id: id, offset: entries.count),
+                guard let page = try await api.playlistItems(id: id, offset: entries.count - overlap),
                       generation == self.generation else { return }
                 // An edit made meanwhile moved the songs along, so this page may repeat one or
                 // miss one. The row that asked won't ask again, so do it here.
                 guard edits == editCount else { continue }
-                entries += page.items.map { PlaylistEntry(item: $0) }
-                total = page.total ?? total
-                if page.items.isEmpty { total = entries.count }
+                var items = page.items
+                var isBehind = false
+                if let lastURI {
+                    let place = items.firstIndex { $0.item?.uri == lastURI } ?? 0
+                    isBehind = place > 0
+                    items.removeFirst(min(place + 1, items.count))
+                }
+                if isBehind {
+                    let removed = pastEdits.reduce(into: Set<String>()) { $0.formUnion($1.removed) }
+                    items.removeAll { $0.removableURI.map(removed.contains) ?? false }
+                } else {
+                    total = page.total ?? total
+                }
+                entries += items.map { PlaylistEntry(item: $0) }
+                // They go on the same way.
+                for index in pastEdits.indices { pastEdits[index].list += items.map { $0.item?.uri } }
+                if !isBehind, page.items.count <= overlap { total = entries.count }
                 return
             }
         } catch {
@@ -332,12 +426,9 @@ final class PlaylistPageModel: ObservableObject {
                 // A load on its way may bring the old details.
                 editCount += 1
                 // From the playlist as it is now: an edit may have changed its snapshot meanwhile.
-                var updated = self.playlist ?? playlist
-                if let name = change.name { updated.name = name }
-                if let description = change.description {
-                    updated.description = description.isEmpty ? nil : SimplifiedPlaylist.html(fromPlainText: description)
-                }
-                if let isPublic = change.isPublic { updated.isPublic = isPublic }
+                let before = self.playlist ?? playlist
+                let updated = before.applying(change)
+                pastDetails.append((before, change, .now))
                 self.playlist = updated
                 service.noteDetailsChange(of: updated)
             }
@@ -347,7 +438,13 @@ final class PlaylistPageModel: ObservableObject {
             return !keptDescription
         } catch where error.isCancellation {
             // The form was cancelled, but Spotify may have the change already: show what it has.
-            recovery = Task { await load(tellsFailure: false) }
+            recovery = Task {
+                await load(tellsFailure: false)
+                if let now = self.playlist,
+                   now.name != playlist.name || now.description != playlist.description || now.isPublic != playlist.isPublic {
+                    service.noteDetailsChange(of: now)
+                }
+            }
             return false
         } catch {
             editError = error.localizedDescription
@@ -370,7 +467,7 @@ final class PlaylistPageModel: ObservableObject {
         total = total.map { $0 - (before.0.count - entries.count) }
         let ordered = before.0.compactMap(\.item.removableURI).filter(uris.contains)
         let uniqueURIs = NSOrderedSet(array: ordered).array as! [String]
-        enqueueEdit(restoring: before) { [api, id] snapshot in
+        enqueueEdit(restoring: before, removing: uris) { [api, id] snapshot in
             try await api.removeFromPlaylist(id: id, uris: uniqueURIs, snapshotID: snapshot)
         }
     }
@@ -380,29 +477,33 @@ final class PlaylistPageModel: ObservableObject {
     ///
     /// Spotify reads the positions from the playlist as it is now, whatever snapshot is sent with
     /// them. If it was changed elsewhere, a different song would move, so this first checks that
-    /// the ones dragged are still there, once Spotify has the edits before this one.
+    /// the ones dragged are still there, once Spotify has the edits before this one. It compares
+    /// the songs around them too: with one removed here and another added elsewhere, a repeated
+    /// or a neighboring song could be in the right place by chance.
     func move(from source: IndexSet, to destination: Int) {
         guard canEditSongs, let first = source.first, let last = source.last,
               last - first + 1 == source.count,
               destination < first || destination > last + 1,
               destination <= entries.count else { return }
         let before = (entries, total)
-        let checked = min(source.count, SpotifyAPI.playlistPageLimit)
-        let dragged = entries[first..<(first + checked)].map { $0.item.item?.uri }
+        let list = entries.map { $0.item.item?.uri }
+        let limit = min(list.count, SpotifyAPI.playlistPageLimit)
+        let offset = max(0, min(first - (limit - min(source.count, limit)) / 2, list.count - limit))
         entries.move(fromOffsets: source, toOffset: destination)
         enqueueEdit(restoring: before) { [api, id] snapshot in
-            // Right after an edit made here, Spotify may still answer with the list before it,
-            // and the songs were just seen to be in place.
-            if await !self.justEdited {
-                let there = try await api.playlistItems(id: id, offset: first, limit: checked)
-                guard there?.items.map({ $0.item?.uri }) == dragged else { throw PlaylistChangedElsewhere() }
+            let there = try await api.playlistItems(id: id, offset: offset, limit: limit)?.items.map { $0.item?.uri }
+            guard let there, await self.isKnown(there, at: offset, limit: limit, in: list) else {
+                throw PlaylistChangedElsewhere()
             }
             return try await api.reorderPlaylist(id: id, rangeStart: first, rangeLength: source.count, insertBefore: destination, snapshotID: snapshot)
         }
     }
 
-    private var justEdited: Bool {
-        lastEditAccepted.map { $0.duration(to: .now) < Self.answerLag } ?? false
+    /// Whether `there`, what Spotify says it has from `offset` on, is from `list` or from the
+    /// list before one of the last edits, which its answers may not include yet.
+    private func isKnown(_ there: [String?], at offset: Int, limit: Int, in list: [String?]) -> Bool {
+        let past = pastEdits.filter { Self.maySpotifyLag(since: $0.accepted) }.map(\.list)
+        return ([list] + past).contains { there.elementsEqual($0.dropFirst(offset).prefix(limit)) }
     }
 
     /// Waits for every edit made so far, and for the load after one that failed, for tests.
@@ -424,6 +525,7 @@ final class PlaylistPageModel: ObservableObject {
     /// part of it.
     private func enqueueEdit(
         restoring before: ([PlaylistEntry], Int?),
+        removing removed: Set<String> = [],
         _ edit: @escaping @Sendable (_ snapshotID: String?) async throws -> String?
     ) {
         // The demo's list has already changed, and there's no Spotify to tell.
@@ -440,7 +542,8 @@ final class PlaylistPageModel: ObservableObject {
             guard expectedEditGeneration == editGeneration else { return }
             do {
                 let snapshot = try await edit(playlist?.snapshotID)
-                lastEditAccepted = .now
+                pastEdits.append(PastEdit(list: before.0.map { $0.item.item?.uri }, removed: removed, accepted: .now))
+                rowsMatchSnapshot = false
                 if let snapshot, snapshot != playlist?.snapshotID {
                     if let past = playlist?.snapshotID { pastSnapshots.insert(past) }
                     playlist?.snapshotID = snapshot
