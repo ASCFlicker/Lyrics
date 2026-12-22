@@ -126,7 +126,7 @@ struct LibraryPagerTests {
         let pager = makePager()
         await pager.loadIfNeeded()
 
-        pager.remove { $0.track.id == "t3" }
+        pager.remove(1) { $0.track.id == "t3" }
         #expect(pager.total == 99)
         await pager.loadMore()
 
@@ -143,7 +143,7 @@ struct LibraryPagerTests {
         await spotify.tokens.hold()
         let more = Task { await pager.loadMore() }
         #expect(await waitUntil { await spotify.tokens.waiting == 1 })
-        pager.remove { $0.track.id == "t0" }
+        pager.remove(1) { $0.track.id == "t0" }
         await spotify.tokens.releaseAll()
         _ = await more.value
 
@@ -215,12 +215,98 @@ struct LibraryPagerTests {
         let refresh = Task { await pager.reload() }
         #expect(await waitUntil { await spotify.tokens.waiting == 1 })
 
-        pager.remove { $0.track.id == "t0" }
+        pager.remove(1) { $0.track.id == "t0" }
         await spotify.tokens.releaseAll()
         _ = await refresh.value
         await pager.loadIfNeeded()
 
         #expect(pager.items.map(\.track.id) == ids(1..<3))
+    }
+
+    /// Unliked from Now Playing, say, before the list got that far down.
+    @Test func removingASongFurtherDownChangesTheTotal() async {
+        spotify.stub("GET", "me/tracks", page(1..<51, of: 119), page(51..<101, of: 119))
+        let pager = makePager()
+        await pager.loadIfNeeded()
+        await pager.loadMore()
+
+        pager.remove(1) { $0.track.id == "t110" }
+        #expect(pager.total == 118)
+
+        // So the next like still fits on top of what's loaded.
+        spotify.stub("GET", "me/tracks", page(0..<50, of: 119))
+        pager.markStale()
+        await pager.loadIfNeeded()
+        #expect(pager.items.map(\.track.id) == ids(0..<101))
+        #expect(pager.total == 119)
+    }
+
+    @Test func aLikeUndoneDuringTheReloadForItAsksOnceMore() async {
+        spotify.stub("GET", "me/tracks", page(1..<51, of: 119))
+        let pager = makePager()
+        await pager.loadIfNeeded()
+        // Song 0 is liked, and unliked again while the list is on its way with it on top.
+        spotify.stub("GET", "me/tracks", page(0..<50, of: 120), page(1..<51, of: 119))
+        pager.markStale()
+        await spotify.tokens.hold()
+        let reload = Task { await pager.loadIfNeeded() }
+        #expect(await waitUntil { await spotify.tokens.waiting == 1 })
+
+        pager.remove(1) { $0.track.id == "t0" }
+        await spotify.tokens.releaseAll()
+        await reload.value
+        await pager.loadIfNeeded()
+
+        #expect(pager.items.map(\.track.id) == ids(1..<51))
+        #expect(pager.total == 119)
+    }
+
+    @Test func aLikeWhileTheNextPageLoadsGoesOnToThatPage() async {
+        spotify.stub("GET", "me/tracks", page(1..<51, of: 200), page(51..<101, of: 200))
+        let pager = makePager()
+        await pager.loadIfNeeded()
+        await pager.loadMore()
+        spotify.stub("GET", "me/tracks") { request in
+            let page = request.query["offset"] == nil
+                ? LibraryTestData.savedTracksPage(0..<50, total: 201, hasNext: true)
+                : LibraryTestData.savedTracksPage(101..<151, total: 201, hasNext: true)
+            return .json(page)
+        }
+
+        await spotify.tokens.hold()
+        let more = Task { await pager.loadMore(after: 99) }
+        #expect(await waitUntil { await spotify.tokens.waiting == 1 })
+        pager.markStale()
+        let reload = Task { await pager.loadIfNeeded() }
+        #expect(await waitUntil { await spotify.tokens.waiting == 2 })
+        await spotify.tokens.releaseAll()
+        await reload.value
+        await more.value
+
+        // The last rows are on the screen already, and don't ask twice.
+        #expect(await waitUntil { pager.items.count == 151 })
+        #expect(pager.items.map(\.track.id) == ids(0..<151))
+        #expect(offsets.last == "102")
+    }
+
+    @Test func pickingAnotherOrderDuringAReloadStillGetsWhatsNew() async {
+        spotify.stub("GET", "me/tracks", page(1..<4, of: 3, hasNext: false))
+        let pager = makePager()
+        await pager.loadIfNeeded()
+        spotify.stub("GET", "me/tracks", page(0..<4, of: 4, hasNext: false))
+        pager.markStale()
+        await spotify.tokens.hold()
+        let recents = Task { await pager.loadIfNeeded() }
+        #expect(await waitUntil { await spotify.tokens.waiting == 1 })
+
+        recents.cancel()
+        let alphabetical = Task { await pager.loadAll(upTo: 1000) }
+        for _ in 0..<5 { await Task.yield() }
+        await spotify.tokens.releaseAll()
+        await recents.value
+        await alphabetical.value
+
+        #expect(pager.items.map(\.track.id) == ids(0..<4))
     }
 
     @Test func movingANextLinkKeepsTheRestOfIt() {

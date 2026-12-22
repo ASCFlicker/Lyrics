@@ -247,6 +247,28 @@ struct ArtistPageModelTests {
         #expect(model.visibleGroups == [.album, .single])
     }
 
+    /// Left for Now Playing and straight back, while the follow check was still on its way: the
+    /// new visit is there before the old load has found out that it's over.
+    @Test func comingStraightBackLoadsTheSectionsAgain() async {
+        stubArtist()
+        let library = StubSpotify()
+        library.stub("GET", "me/library/contains", json: "[false]")
+        let store = LibraryStore(api: library.api, isDemo: false)
+        let model = ArtistPageModel(id: "ar1", api: spotify.api, playService: PlayService(api: spotify.api) {}, store: store)
+        await library.tokens.hold()
+        let first = Task { await model.loadIfNeeded() }
+        #expect(await waitUntil { model.artist != nil })
+
+        first.cancel()
+        let second = Task { await model.loadIfNeeded() }
+        #expect(await waitUntil { spotify.requests("GET", "artists/ar1").count == 2 })
+        await library.tokens.releaseAll()
+        await first.value
+        await second.value
+
+        #expect(model.visibleGroups == [.album, .single, .appearsOn])
+    }
+
     @Test func toggleFollowSyncsWithLibraryStore() async {
         stubArtist()
         spotify.stub("PUT", "me/library", .noContent)

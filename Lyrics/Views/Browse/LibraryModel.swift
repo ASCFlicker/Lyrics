@@ -235,11 +235,12 @@ final class LibraryModel: ObservableObject {
     func apply(_ change: LibraryChange) {
         let uris = Set(change.uris)
         func apply<Item>(to pager: LibraryPager<Item>, kind: String, uri: (Item) -> String) {
-            guard uris.contains(where: { $0.hasPrefix("spotify:\(kind):") }) else { return }
+            let count = uris.count(where: { $0.hasPrefix("spotify:\(kind):") })
+            guard count > 0 else { return }
             if change.saved {
                 pager.markStale()
             } else {
-                pager.remove { uris.contains(uri($0)) }
+                pager.remove(count) { uris.contains(uri($0)) }
             }
         }
         apply(to: playlists, kind: "playlist", uri: \.uri)

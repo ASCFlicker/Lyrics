@@ -106,12 +106,13 @@ struct AddToPlaylistSheet: View {
                         .frame(minHeight: 44)
                 }
                 ForEach(Array(model.playlists.enumerated()), id: \.element.id) { index, playlist in
-                    Button {
+                    PlaylistPickerRow(playlist: playlist, isAdding: addingTo == playlist.id)
+                    .rowTap {
+                        // A second tap before the list is disabled.
+                        guard addingTo == nil, added == nil else { return }
+                        addingTo = playlist.id
                         Task { await add(to: playlist) }
-                    } label: {
-                        PlaylistPickerRow(playlist: playlist, isAdding: addingTo == playlist.id)
                     }
-                    .buttonStyle(.plain)
                     .onAppear { Task { await model.loadMore(after: index) } }
                 }
                 if model.isLoadingMore {

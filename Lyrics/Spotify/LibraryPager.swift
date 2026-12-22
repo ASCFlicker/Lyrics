@@ -31,6 +31,11 @@ final class LibraryPager<Item: Decodable & Sendable>: ObservableObject {
     /// The first page is loading, and what waits for it: a page asked for meanwhile would
     /// follow the old list.
     private var isReloading = false
+    /// The first page is loading because the list was out of date.
+    private var isReloadingStale = false
+    /// A later page was loading when the first page's load stopped it, so it's asked for again
+    /// if the rows that wanted it are still up.
+    private var stoppedLoadingMore = false
     private var reloadWaiters: [CheckedContinuation<Void, Never>] = []
     /// Bumped when an item is put in or taken out here, which shifts where the next page starts.
     private var localChanges = 0
@@ -66,7 +71,8 @@ final class LibraryPager<Item: Decodable & Sendable>: ObservableObject {
             // was picked), and their load ends with them.
             await loadFirstPage(keepingPlace: false)
         case .loaded:
-            if isStale { await loadFirstPage(keepingPlace: true) }
+            // Also while it reloads for that, for the same reason.
+            if isStale || isReloadingStale { await loadFirstPage(keepingPlace: true) }
         }
     }
 
@@ -89,10 +95,12 @@ final class LibraryPager<Item: Decodable & Sendable>: ObservableObject {
     private func loadFirstPage(keepingPlace: Bool) async -> String? {
         generation += 1
         let generation = generation
-        let wasStale = isStale
+        let wasStale = isStale || isReloadingStale
         isStale = false
         isReloading = true
+        isReloadingStale = wasStale
         defer { if generation == self.generation { reloadEnded() } }
+        if moreTask != nil { stoppedLoadingMore = true }
         moreTask?.cancel()
         moreTask = nil
         isLoadingMore = false
@@ -107,6 +115,7 @@ final class LibraryPager<Item: Decodable & Sendable>: ObservableObject {
                 lastPage = lastPage?.movingNext(by: merged.count - items.count)
                 items = merged
             } else {
+                stoppedLoadingMore = false
                 lastPage = page
                 items = page?.items ?? []
             }
@@ -124,6 +133,7 @@ final class LibraryPager<Item: Decodable & Sendable>: ObservableObject {
                 // isn't a failure: the next `loadIfNeeded` starts over.
                 if state.isLoading { state = .idle }
                 isStale = isStale || wasStale
+                stoppedLoadingMore = false
                 return nil
             }
             if state.value == nil {
@@ -138,9 +148,15 @@ final class LibraryPager<Item: Decodable & Sendable>: ObservableObject {
 
     private func reloadEnded() {
         isReloading = false
+        isReloadingStale = false
         let waiters = reloadWaiters
         reloadWaiters = []
         for waiter in waiters { waiter.resume() }
+        // The rows at the end are up already, so none of them would ask for the page again.
+        if stoppedLoadingMore {
+            stoppedLoadingMore = false
+            Task { await loadMore() }
+        }
     }
 
     /// Waits out a load of the first page, and any that replaces it.
@@ -229,13 +245,26 @@ final class LibraryPager<Item: Decodable & Sendable>: ObservableObject {
 
     // MARK: Changes made here
 
-    /// Takes out what was removed from the library, without asking for the list again.
-    func remove(where isRemoved: (Item) -> Bool) {
+    /// Takes out what was removed from the library, without asking for the list again. `count`
+    /// is how many things were removed: those that aren't here are further down than the list
+    /// has loaded, and only change its total.
+    func remove(_ count: Int, where isRemoved: (Item) -> Bool) {
         let kept = items.filter { !isRemoved($0) }
-        let count = items.count - kept.count
-        guard count > 0 else { return }
-        items = kept
-        shift(by: -count)
+        let found = items.count - kept.count
+        if found > 0 {
+            items = kept
+            shift(by: -found)
+        }
+        guard count > found else { return }
+        // A page on its way may still have them.
+        localChanges += 1
+        if isReloading {
+            isStale = true
+        } else if !isStale, hasMore {
+            // An out-of-date list gets its total from Spotify soon, and may never have counted
+            // these: a song liked and unliked again.
+            total = total.map { max(kept.count, $0 - (count - found)) }
+        }
     }
 
     /// Shows an item just added at the top, where Spotify lists the newest.

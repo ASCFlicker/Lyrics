@@ -17,6 +17,9 @@ final class SearchCategoryLoader {
     private(set) var state = LoadState<Void>.idle
     /// A later page is loading (the first uses `state`).
     private(set) var isLoadingMore = false
+    /// Loading a later page stopped before the end, as it failed or kept finding nothing new, so
+    /// the list stops short until it's tried again.
+    private(set) var stoppedShort = false
     private(set) var total: Int?
 
     @ObservationIgnored private let api: SpotifyAPI
@@ -53,6 +56,7 @@ final class SearchCategoryLoader {
         do {
             let page = try await fetch(offset: 0)
             guard generation == self.generation else { return }
+            stoppedShort = false
             apply(page, replacing: true)
             state = .loaded(())
         } catch {
@@ -78,6 +82,7 @@ final class SearchCategoryLoader {
         guard hasMore, !isLoadingMore, state.value != nil else { return }
         let generation = generation
         isLoadingMore = true
+        stoppedShort = false
         defer { if generation == self.generation { isLoadingMore = false } }
         let count = items.count
         for _ in 0..<Self.maxPagesWithoutNew {
@@ -87,10 +92,13 @@ final class SearchCategoryLoader {
                 guard generation == self.generation else { return }
                 apply(page, replacing: false)
             } catch {
-                // Leaves the list as it is; scrolling to the end tries again.
+                // Leaves the list as it is; scrolling to the end or Try Again asks again.
+                if generation == self.generation, !error.isCancellation { stoppedShort = true }
                 return
             }
         }
+        // With every row on the screen, there'd be no scrolling to ask for the rest.
+        stoppedShort = items.count == count && hasMore
     }
 
     private func fetch(offset: Int) async throws -> SearchPage {

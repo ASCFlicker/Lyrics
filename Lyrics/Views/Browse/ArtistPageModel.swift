@@ -38,8 +38,10 @@ final class ArtistPageModel: ObservableObject {
     private var followUpdates: AnyCancellable?
     /// Bumped by `load`, so an earlier load still filling in the page stops.
     private var generation = 0
-    /// The page went away before every section loaded, so the next visit loads it again.
-    private var wasInterrupted = false
+    /// Not every section has loaded, so the next visit loads the page again: a load ends with
+    /// the visit that asked for it. Set for as long as one runs, since someone who's quickly
+    /// back may be there before the old load has found out that it's over.
+    private var isIncomplete = false
 
     init(
         id: String,
@@ -80,7 +82,7 @@ final class ArtistPageModel: ObservableObject {
     func loadIfNeeded() async {
         if case .idle = state {
             await load()
-        } else if wasInterrupted {
+        } else if isIncomplete {
             await load()
         }
     }
@@ -101,11 +103,14 @@ final class ArtistPageModel: ObservableObject {
                 return shelf
             }
         }
-        let hadInterrupted = wasInterrupted
-        wasInterrupted = false
+        let wasIncomplete = isIncomplete
+        isIncomplete = true
         if artist == nil { state = .loading }
         #if DEBUG
-        if isDemo { return loadDemo() }
+        if isDemo {
+            isIncomplete = false
+            return loadDemo()
+        }
         #endif
         async let following: Void = checkFollowing()
         do {
@@ -115,16 +120,16 @@ final class ArtistPageModel: ObservableObject {
             state = .loaded(())
         } catch {
             guard generation == self.generation else { return }
-            if error.isCancellation {
+            if artist != nil {
+                // A refresh that didn't work out. What's shown stays, and is as complete as it was.
+                isIncomplete = wasIncomplete
+            } else if error.isCancellation {
                 // The page went away before the artist came. That isn't a failure: the next
-                // `loadIfNeeded` starts over (and preserves an earlier shelf interruption if any).
-                if artist == nil {
-                    state = .idle
-                } else if hadInterrupted {
-                    wasInterrupted = true
-                }
-            } else if artist == nil {
+                // `loadIfNeeded` starts over.
+                state = .idle
+            } else {
                 state = .failed(error.localizedDescription)
+                isIncomplete = false
             }
             return
         }
@@ -143,10 +148,10 @@ final class ArtistPageModel: ObservableObject {
                     shelves[group] = shelf
                 }
             }
+            isIncomplete = false
         } catch {
             // Only an interruption gets here: what loaded stays, and the next visit fills in
-            // the rest.
-            if generation == self.generation { wasInterrupted = true }
+            // the rest, as the page is still incomplete.
         }
     }
 

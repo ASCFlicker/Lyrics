@@ -160,11 +160,8 @@ struct SearchCategoryView: View {
                 SearchResultRow(item: item) { SearchHistory.shared.add(loader.query) }
                     .task { await loader.loadMore(after: index) }
             }
-            if loader.isLoadingMore {
-                ProgressView()
-                    .frame(maxWidth: .infinity)
-                    .listRowSeparator(.hidden)
-                    .accessibilityLabel("Loading more")
+            LibraryPagingRow(isLoading: loader.isLoadingMore, hasFailed: loader.stoppedShort) {
+                Task { await loader.loadMore() }
             }
         }
         .listStyle(.plain)
