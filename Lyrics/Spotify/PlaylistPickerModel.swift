@@ -16,6 +16,8 @@ final class PlaylistPickerModel: ObservableObject {
 
     /// Keeps loading pages until at least this many playlists are found or none are left.
     static let screenful = 20
+    /// Without the user's ID, their own playlists can't be told from the ones they only follow.
+    static let unknownUserMessage = "Spotify didn't say which playlists are yours. Check your connection and try again."
 
     init(service: PlaylistService? = nil) {
         self.service = service ?? .shared
@@ -27,6 +29,10 @@ final class PlaylistPickerModel: ObservableObject {
         guard case .idle = state else { return }
         state = .loading
         userID = await service.currentUserID()
+        guard userID != nil else {
+            state = Task.isCancelled ? .idle : .failed(Self.unknownUserMessage)
+            return
+        }
         do {
             try await fill(upTo: Self.screenful)
             state = .loaded(())
@@ -61,7 +67,7 @@ final class PlaylistPickerModel: ObservableObject {
 
     private func fill(upTo count: Int) async throws {
         while playlists.count < count, hasMorePages {
-            guard let page = try await service.api.playlistsOfCurrentUser(offset: nextOffset) else {
+            guard let page = try await service.playlists(offset: nextOffset) else {
                 hasMorePages = false
                 break
             }

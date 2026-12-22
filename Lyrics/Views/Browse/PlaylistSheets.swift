@@ -78,7 +78,10 @@ struct AddToPlaylistSheet: View {
         .task { await model.loadIfNeeded() }
         .sheet(isPresented: $isCreating, onDismiss: addToCreated) {
             PlaylistDetailsForm(title: "New Playlist", confirmTitle: "Create") { name, description, isPublic in
-                await create(name: name, description: description, isPublic: isPublic)
+                guard let playlist = await PlaylistDetailsForm.create(name: name, description: description, isPublic: isPublic) else { return false }
+                model.insert(playlist)
+                created = playlist
+                return true
             }
         }
         #if os(macOS)
@@ -96,6 +99,7 @@ struct AddToPlaylistSheet: View {
         case .loaded:
             List {
                 Button {
+                    created = nil
                     isCreating = true
                 } label: {
                     Label("New Playlist…", systemImage: "plus")
@@ -127,18 +131,6 @@ struct AddToPlaylistSheet: View {
             await confirmAndDismiss("Added to \(playlist.name)")
         } catch {
             self.error = error.localizedDescription
-        }
-    }
-
-    private func create(name: String, description: String, isPublic: Bool) async -> Bool {
-        do {
-            let playlist = try await PlaylistService.shared.create(name: name, description: description, isPublic: isPublic)
-            model.insert(playlist)
-            created = playlist
-            return true
-        } catch {
-            PlaylistDetailsForm.lastError = error.localizedDescription
-            return false
         }
     }
 
@@ -198,24 +190,19 @@ struct NewPlaylistButton: View {
     @Environment(AppNavigation.self) private var navigation: AppNavigation?
     @State private var isCreating = false
     @State private var created: SimplifiedPlaylist?
-    /// Called with the new playlist, for a list that shows it straight away.
-    var onCreate: ((SimplifiedPlaylist) -> Void)? = nil
 
     var body: some View {
-        Button("New Playlist", systemImage: "plus") { isCreating = true }
-            .sheet(isPresented: $isCreating, onDismiss: openCreated) {
-                PlaylistDetailsForm(title: "New Playlist", confirmTitle: "Create") { name, description, isPublic in
-                    do {
-                        let playlist = try await PlaylistService.shared.create(name: name, description: description, isPublic: isPublic)
-                        onCreate?(playlist)
-                        created = playlist
-                        return true
-                    } catch {
-                        PlaylistDetailsForm.lastError = error.localizedDescription
-                        return false
-                    }
-                }
+        Button("New Playlist", systemImage: "plus") {
+            created = nil
+            isCreating = true
+        }
+        .sheet(isPresented: $isCreating, onDismiss: openCreated) {
+            PlaylistDetailsForm(title: "New Playlist", confirmTitle: "Create") { name, description, isPublic in
+                guard let playlist = await PlaylistDetailsForm.create(name: name, description: description, isPublic: isPublic) else { return false }
+                created = playlist
+                return true
             }
+        }
     }
 
     private func openCreated() {
@@ -243,7 +230,9 @@ struct PlaylistDetailsForm: View {
     @MainActor static var lastError: String?
 
     @Environment(\.dismiss) private var dismiss
-    @State private var isSaving = false
+    /// The save on its way. The form stays up until it's done or cancelled, so its result
+    /// can't come after the form has closed.
+    @State private var saving: Task<Void, Never>?
     @State private var error: String?
     @FocusState private var nameFocused: Bool
 
@@ -264,6 +253,8 @@ struct PlaylistDetailsForm: View {
         self.allowsPublic = allowsPublic
         self.onSave = onSave
     }
+
+    private var isSaving: Bool { saving != nil }
 
     var body: some View {
         NavigationStack {
@@ -290,37 +281,58 @@ struct PlaylistDetailsForm: View {
                 }
             }
             .formStyle(.grouped)
+            // Only the fields, before the toolbar: Cancel has to work while a save hangs.
+            .disabled(isSaving)
             .navigationTitle(title)
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+                    Button("Cancel") {
+                        saving?.cancel()
+                        dismiss()
+                    }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     if isSaving {
                         ProgressView()
                     } else {
-                        Button(confirmTitle) { Task { await save() } }
+                        Button(confirmTitle) { saving = Task { await save() } }
                             .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                 }
             }
-            .disabled(isSaving)
             .onAppear { nameFocused = name.isEmpty }
         }
+        // Swiped away, it would leave the save going with nobody to act on what comes of it.
+        .interactiveDismissDisabled(isSaving)
         #if os(macOS)
         .frame(minWidth: 360, minHeight: 300)
         #endif
     }
 
+    /// Creates a playlist from what was typed, for whoever opened the form. `nil` when Spotify
+    /// refused, which `lastError` then explains, or when the form was cancelled meanwhile, so
+    /// that nothing is done with the playlist later.
+    @MainActor
+    static func create(name: String, description: String, isPublic: Bool, service: PlaylistService? = nil) async -> SimplifiedPlaylist? {
+        do {
+            let playlist = try await (service ?? .shared).create(name: name, description: description, isPublic: isPublic)
+            return Task.isCancelled ? nil : playlist
+        } catch {
+            if !error.isCancellation { lastError = error.localizedDescription }
+            return nil
+        }
+    }
+
     private func save() async {
-        isSaving = true
         error = nil
         Self.lastError = nil
         let saved = await onSave(name, description, isPublic)
-        isSaving = false
+        // Cancelled: the form is closing.
+        guard !Task.isCancelled else { return }
+        saving = nil
         if saved {
             dismiss()
         } else {

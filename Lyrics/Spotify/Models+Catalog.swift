@@ -403,7 +403,7 @@ struct Episode: Decodable, Hashable, Identifiable {
     var show: Show?
 
     private enum CodingKeys: String, CodingKey {
-        case id, uri, name, description, images, show
+        case id, uri, name, description, images, show, album
         case durationMs = "duration_ms"
         case releaseDate = "release_date"
     }
@@ -417,7 +417,9 @@ struct Episode: Decodable, Hashable, Identifiable {
         durationMs = c.lenient(Int.self, .durationMs) ?? 0
         releaseDate = c.lenient(String.self, .releaseDate)
         images = c.lenientArray(SpotifyImage.self, .images)
-        show = c.lenient(Show.self, .show)
+        // An episode dressed up as a track, as Spotify sends it to apps that don't ask for
+        // episodes, has its show in `album`.
+        show = c.lenient(Show.self, .show) ?? c.lenient(Show.self, .album)
     }
 }
 

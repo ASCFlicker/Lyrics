@@ -42,14 +42,118 @@ enum PlaylistJSON {
 @MainActor
 extension StubSpotify {
     func playlistService(generation: @escaping @MainActor () -> Int = { 0 }) -> PlaylistService {
-        PlaylistService(api: api, signInGeneration: generation)
+        PlaylistService(api: api, signInGeneration: generation, isDemo: false)
     }
 
-    func playlistPage(_ id: String = "pl1") -> PlaylistPageModel {
+    func playlistPage(
+        _ id: String = "pl1",
+        service: PlaylistService? = nil,
+        playService: PlayService? = nil
+    ) -> PlaylistPageModel {
         PlaylistPageModel(
             id: id,
-            service: playlistService(),
-            playService: PlayService(api: api, onPlaybackChanged: {})
+            service: service ?? playlistService(),
+            playService: playService ?? PlayService(api: api, onPlaybackChanged: {}),
+            isDemo: false
         )
     }
+}
+
+/// The user's playlist as Spotify keeps it. It answers with the songs it has when a request
+/// comes in and carries out removals and moves, so a test can compare the page with it.
+///
+///     let playlist = StubPlaylist(spotify, songs: ["a", "b", "c"])
+///     ...
+///     #expect(model.songIDs == playlist.songs)
+final class StubPlaylist: @unchecked Sendable {
+    private let id: String
+    private let firstPage: Int
+    private let lock = NSLock()
+    private var current: [String]
+    private var version = 1
+    private var frozen: [String]?
+    private var lagging: (songs: [String], version: Int)?
+
+    init(_ spotify: StubSpotify, id: String = "pl1", songs: [String], firstPage: Int = 100) {
+        self.id = id
+        self.firstPage = firstPage
+        current = songs
+        spotify.stub("GET", "playlists/\(id)") { _ in self.details() }
+        spotify.stub("GET", "playlists/\(id)/items") { self.items($0) }
+        spotify.stub("DELETE", "playlists/\(id)/items") { self.remove($0) }
+        spotify.stub("PUT", "playlists/\(id)/items") { self.move($0) }
+    }
+
+    var songs: [String] { lock.withLock { current } }
+
+    /// A change made in the Spotify app, say.
+    func changeElsewhere(_ change: (inout [String]) -> Void) {
+        lock.withLock {
+            change(&current)
+            version += 1
+        }
+    }
+
+    /// The next question about the songs is answered with the ones there are now, as when
+    /// Spotify answers it just before an edit that was sent after it.
+    func freezeNextAnswer() {
+        lock.withLock { frozen = current }
+    }
+
+    /// Every question from here on is answered as the playlist is now, as when Spotify's answers
+    /// take a while to include an edit.
+    func fallBehind() {
+        lock.withLock { lagging = (current, version) }
+    }
+
+    private func songsToAnswerWith() -> [String] {
+        defer { frozen = nil }
+        return frozen ?? lagging?.songs ?? current
+    }
+
+    private func details() -> StubResponse {
+        lock.withLock {
+            let songs = songsToAnswerWith()
+            let page = PlaylistJSON.page(Array(songs.prefix(firstPage)), total: songs.count)
+            return .json(PlaylistJSON.playlist(id: id, snapshot: "snap\(lagging?.version ?? version)", items: page))
+        }
+    }
+
+    private func items(_ request: RecordedRequest) -> StubResponse {
+        lock.withLock {
+            let songs = songsToAnswerWith()
+            let offset = request.query["offset"].flatMap(Int.init) ?? 0
+            let limit = request.query["limit"].flatMap(Int.init) ?? 20
+            return .json(PlaylistJSON.page(Array(songs.dropFirst(offset).prefix(limit)), offset: offset, total: songs.count))
+        }
+    }
+
+    private func remove(_ request: RecordedRequest) -> StubResponse {
+        lock.withLock {
+            let uris = (request.json?["items"] as? [[String: String]])?.compactMap { $0["uri"] } ?? []
+            current.removeAll { uris.contains("spotify:track:\($0)") }
+            return newSnapshot()
+        }
+    }
+
+    private func move(_ request: RecordedRequest) -> StubResponse {
+        lock.withLock {
+            guard let start = request.json?["range_start"] as? Int,
+                  let length = request.json?["range_length"] as? Int,
+                  let destination = request.json?["insert_before"] as? Int else { return .error(400) }
+            let moved = Array(current[start..<(start + length)])
+            current.removeSubrange(start..<(start + length))
+            current.insert(contentsOf: moved, at: destination > start ? destination - length : destination)
+            return newSnapshot()
+        }
+    }
+
+    private func newSnapshot() -> StubResponse {
+        version += 1
+        return .json(#"{"snapshot_id": "snap\#(version)"}"#)
+    }
+}
+
+extension PlaylistPageModel {
+    var songIDs: [String] { entries.compactMap(\.item.track?.id) }
 }

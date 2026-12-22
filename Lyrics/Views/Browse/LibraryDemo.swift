@@ -1,11 +1,37 @@
 #if DEBUG
 import Foundation
+import Synchronization
 
 /// Made-up library contents for `-DemoSong` launches, so the library can be tried (and
 /// screenshotted) without Spotify. Shaped like Spotify's responses, without artwork.
 enum LibraryDemo {
     static var playlists: Page<SimplifiedPlaylist>? {
-        page(items: playlistEntries.map { playlist($0.0, $0.1, owner: $0.2, count: $0.3) })
+        guard var page: Page<SimplifiedPlaylist> = page(items: playlistEntries.map { playlist($0.0, $0.1, owner: $0.2, count: $0.3) }) else { return nil }
+        // Newest first, as Spotify lists them.
+        page.items = createdPlaylists.withLock { $0.reversed() } + page.items
+        page.total = page.items.count
+        return page
+    }
+
+    /// Playlists made with New Playlist in this launch, oldest first.
+    private static let createdPlaylists = Mutex<[SimplifiedPlaylist]>([])
+
+    /// Makes up a playlist of yours, without songs, which `playlists` and `playlist(id:)` know
+    /// until the app quits.
+    static func createPlaylist(_ details: PlaylistDetailsChange) throws -> SimplifiedPlaylist {
+        try createdPlaylists.withLock { created in
+            let id = "demo-new\(created.count + 1)"
+            guard var made = decode(SimplifiedPlaylist.self, from: playlist(id, "", owner: userID, count: 0)) else {
+                throw SpotifyAPIError.badResponse
+            }
+            // Set here rather than in the JSON, which what was typed could break.
+            made.name = details.name ?? ""
+            made.description = details.description.map(SimplifiedPlaylist.html(fromPlainText:))
+            made.isPublic = details.isPublic
+            made.snapshotID = "demo"
+            created.append(made)
+            return made
+        }
     }
 
     static var albums: Page<SavedAlbum>? {
@@ -84,6 +110,11 @@ enum LibraryDemo {
     /// podcast episode, a local file and a song Spotify no longer has, so every kind of row's
     /// swipes can be tried; "A Friend"'s comes without songs, as Spotify sends it.
     static func playlist(id: String) -> Playlist? {
+        if let made = createdPlaylists.withLock({ $0.first { $0.id == id } }) {
+            var playlist = decode(Playlist.self, from: #"{"id": "\#(id)", "items": {"items": [], "total": 0}}"#)
+            playlist?.playlist = made
+            return playlist
+        }
         guard let entry = playlistEntries.first(where: { $0.0 == id }) else { return nil }
         let (_, name, owner, count) = entry
         let items: String

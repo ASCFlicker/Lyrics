@@ -74,8 +74,10 @@ extension Track {
         // Local files have no id; their uri (`spotify:local:…`) still tells songs apart.
         id = try container.decodeIfPresent(String.self, forKey: .id)
             ?? container.decode(String.self, forKey: .uri)
-        name = try container.decode(String.self, forKey: .name)
-        durationMs = try container.decode(Int.self, forKey: .durationMs)
+        // Spotify may not know a local file's title, length or artist, but can still play it.
+        name = container.lenient(String.self, .name) ?? ""
+        durationMs = container.lenient(Int.self, .durationMs) ?? 0
+        // Still required: podcast episodes in the queue have none, and are left out by that.
         artists = try container.decode([Artist].self, forKey: .artists)
         album = try container.decodeIfPresent(Album.self, forKey: .album) ?? Album(name: "", images: [])
         uri = try? container.decodeIfPresent(String.self, forKey: .uri)
@@ -89,6 +91,19 @@ struct Artist: Decodable, Hashable {
     let name: String
     var id: String? = nil
     var uri: String? = nil
+
+    enum CodingKeys: String, CodingKey {
+        case name, id, uri
+    }
+}
+
+extension Artist {
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        name = container.lenient(String.self, .name) ?? ""
+        id = try container.decodeIfPresent(String.self, forKey: .id)
+        uri = try container.decodeIfPresent(String.self, forKey: .uri)
+    }
 }
 
 struct Album: Decodable, Hashable {
@@ -96,6 +111,20 @@ struct Album: Decodable, Hashable {
     let images: [SpotifyImage]
     var id: String? = nil
     var uri: String? = nil
+
+    enum CodingKeys: String, CodingKey {
+        case name, images, id, uri
+    }
+}
+
+extension Album {
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        name = container.lenient(String.self, .name) ?? ""
+        images = try container.decode([SpotifyImage].self, forKey: .images)
+        id = try container.decodeIfPresent(String.self, forKey: .id)
+        uri = try container.decodeIfPresent(String.self, forKey: .uri)
+    }
 }
 
 struct SpotifyImage: Decodable, Hashable {

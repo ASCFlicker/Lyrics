@@ -117,6 +117,15 @@ extension SimplifiedPlaylist {
         text = text.replacingOccurrences(of: "&amp;", with: "&")
         return text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
+
+    /// `text` escaped the way Spotify sends descriptions, for `plainText(fromHTML:)` to turn
+    /// back into what was typed.
+    static func html(fromPlainText text: String) -> String {
+        text
+            .replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+    }
 }
 
 extension PlaylistItem {
