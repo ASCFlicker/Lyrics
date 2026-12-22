@@ -48,13 +48,15 @@ extension StubSpotify {
     func playlistPage(
         _ id: String = "pl1",
         service: PlaylistService? = nil,
-        playService: PlayService? = nil
+        playService: PlayService? = nil,
+        lookAgainAfter: [Duration] = []
     ) -> PlaylistPageModel {
         PlaylistPageModel(
             id: id,
             service: service ?? playlistService(),
             playService: playService ?? PlayService(api: api, onPlaybackChanged: {}),
-            isDemo: false
+            isDemo: false,
+            lookAgainAfter: lookAgainAfter
         )
     }
 }
@@ -106,6 +108,11 @@ final class StubPlaylist: @unchecked Sendable {
         lock.withLock { lagging = (current, version) }
     }
 
+    /// Answers with the playlist as it is again.
+    func catchUp() {
+        lock.withLock { lagging = nil }
+    }
+
     private func songsToAnswerWith() -> [String] {
         defer { frozen = nil }
         return frozen ?? lagging?.songs ?? current
@@ -151,6 +158,19 @@ final class StubPlaylist: @unchecked Sendable {
     private func newSnapshot() -> StubResponse {
         version += 1
         return .json(#"{"snapshot_id": "snap\#(version)"}"#)
+    }
+}
+
+/// The same numbers every time, for tests that try many edits.
+struct SeededNumbers: RandomNumberGenerator {
+    var state: UInt64
+
+    mutating func next() -> UInt64 {
+        state &+= 0x9E37_79B9_7F4A_7C15
+        var mixed = state
+        mixed = (mixed ^ (mixed >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        mixed = (mixed ^ (mixed >> 27)) &* 0x94D0_49BB_1331_11EB
+        return mixed ^ (mixed >> 31)
     }
 }
 

@@ -200,8 +200,6 @@ final class PlaybackCoordinator: ObservableObject {
         }
         Self.upNextAccountTask?.cancel()
         Self.resetAccountState(keepingUpNext: keepsUpNext)
-        // The sheet goes with the app shell, but would come back with it after the next sign-in.
-        AddToPlaylistPresenter.shared.request = nil
     }
 
     private static func resetAccountState(keepingUpNext: Bool = false) {
@@ -212,6 +210,8 @@ final class PlaybackCoordinator: ObservableObject {
         LikedTracks.shared.reset()
         LibraryStore.shared.clear()
         DeviceStore.shared.reset()
+        // The sheet goes with the app shell, but would come back with it after the next sign-in.
+        AddToPlaylistPresenter.shared.request = nil
     }
 
     /// Up Next keeps its songs for the account they were queued with; this tells it whose

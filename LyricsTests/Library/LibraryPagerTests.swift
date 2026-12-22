@@ -261,6 +261,48 @@ struct LibraryPagerTests {
         #expect(pager.total == 119)
     }
 
+    /// In that order the count comes out the same, though there's a new song at the top.
+    @Test func aLikeAndThenAnUnlikeFurtherDownKeepThePlace() async {
+        spotify.stub("GET", "me/tracks", page(1..<51, of: 1000), page(51..<101, of: 1000))
+        let pager = makePager()
+        await pager.loadIfNeeded()
+        await pager.loadMore()
+
+        spotify.stub("GET", "me/tracks", page(0..<50, of: 1000))
+        pager.markStale()
+        pager.remove(1) { $0.track.id == "t500" }
+        await pager.loadIfNeeded()
+        #expect(pager.items.map(\.track.id) == ids(0..<101))
+        #expect(pager.total == 1000)
+
+        // Something else gone further down is still noticed.
+        spotify.stub("GET", "me/tracks", page(0..<50, of: 999))
+        pager.markStale()
+        await pager.loadIfNeeded()
+        #expect(pager.items.count == 50)
+    }
+
+    /// The answer on its way may be from before the unlike or from after it.
+    @Test(arguments: [1001, 1000]) func anUnlikeWhileTheListReloadsKeepsThePlace(answered: Int) async {
+        spotify.stub("GET", "me/tracks", page(1..<51, of: 1000), page(51..<101, of: 1000))
+        let pager = makePager()
+        await pager.loadIfNeeded()
+        await pager.loadMore()
+        spotify.stub("GET", "me/tracks", page(0..<50, of: answered), page(0..<50, of: 1000))
+        pager.markStale()
+        await spotify.tokens.hold()
+        let reload = Task { await pager.loadIfNeeded() }
+        #expect(await waitUntil { await spotify.tokens.waiting == 1 })
+
+        pager.remove(1) { $0.track.id == "t500" }
+        await spotify.tokens.releaseAll()
+        await reload.value
+        await pager.loadIfNeeded()
+
+        #expect(pager.items.map(\.track.id) == ids(0..<101))
+        #expect(pager.total == 1000)
+    }
+
     @Test func aLikeWhileTheNextPageLoadsGoesOnToThatPage() async {
         spotify.stub("GET", "me/tracks", page(1..<51, of: 200), page(51..<101, of: 200))
         let pager = makePager()

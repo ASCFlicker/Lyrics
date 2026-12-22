@@ -29,6 +29,26 @@ struct AlbumPageModelTests {
         #expect(pageRequest?.query["offset"] == "2")
     }
 
+    /// Back at once, before the load that ended with the first visit has found out.
+    @Test func leftWhileItLoadsItLoadsOnTheNextVisit() async {
+        spotify.stub("GET", "albums/al1", fixture: "album")
+        spotify.stub("GET", "albums/al1/tracks", fixture: "album_tracks_page2")
+        let model = makeModel()
+        await spotify.tokens.hold()
+        let first = Task { await model.loadIfNeeded() }
+        #expect(await waitUntil { await spotify.tokens.waiting == 1 })
+
+        first.cancel()
+        let second = Task { await model.loadIfNeeded() }
+        try? await Task.sleep(for: .milliseconds(50))
+        await spotify.tokens.releaseAll()
+        await first.value
+        await second.value
+
+        #expect(model.state.value != nil)
+        #expect(model.tracks.count == 3)
+    }
+
     @Test func groupsTracksByDisc() async {
         spotify.stub("GET", "albums/al1", fixture: "album")
         spotify.stub("GET", "albums/al1/tracks", fixture: "album_tracks_page2")

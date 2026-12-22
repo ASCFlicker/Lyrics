@@ -12,8 +12,9 @@ actor LyricsService {
     /// the system's 60 s per request while lyrics already on the device wait to show.
     private static let refreshTimeout: TimeInterval = 5
 
-    /// After a refresh of saved lyrics fails, they're used this long before another try.
-    private static let retryDelay: TimeInterval = 5 * 60
+    /// After a check of saved lyrics fails, they're used this long before another try, which may
+    /// keep them waiting for a few seconds.
+    private static let retryDelay: TimeInterval = 10 * 60
 
     /// Lyrics already looked up since the app opened, which may be weeks ago on a Mac, so they
     /// get as old as saved ones do.
@@ -126,7 +127,9 @@ actor LyricsService {
         // /api/get is often overloaded (503) while /api/search still answers,
         // so a failed exact lookup falls through to search.
         var unsynced: [LyricLine]?
-        var exactLookupFailed = false
+        // One of the user's own files without an artist can't be looked up exactly, so what search
+        // finds for it is a guess to check again before long.
+        var exactLookupFailed = Self.artist(of: track) == nil
         do {
             if let record = try await fetchExact(track: track, timeout: timeout), let exact = Self.lines(from: record) {
                 if exact.first?.isSynced == true {

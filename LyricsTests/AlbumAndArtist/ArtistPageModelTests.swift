@@ -47,6 +47,29 @@ struct ArtistPageModelTests {
         #expect(!model.isLoadingShelves)
     }
 
+    /// A refresh that fails while the first load is still at the sections.
+    @Test func aFailedRefreshDoesntLeaveTheSectionsLoading() async {
+        stubArtist()
+        spotify.stub("GET", "artists/ar1", .fixture("artist"), .failure(.notConnectedToInternet))
+        // The follow check, which the sections wait for, goes through a Spotify of its own.
+        let library = StubSpotify()
+        library.stub("GET", "me/library/contains", json: "[false]")
+        await library.tokens.hold()
+        let store = LibraryStore(api: library.api, isDemo: false)
+        let model = ArtistPageModel(id: "ar1", api: spotify.api, playService: PlayService(api: spotify.api) {}, store: store, isDemo: false)
+        let first = Task { await model.load() }
+        #expect(await waitUntil { model.isLoadingShelves })
+
+        let refresh = Task { await model.load() }
+        #expect(await waitUntil { spotify.requests("GET", "artists/ar1").count == 2 })
+        await library.tokens.releaseAll()
+        await first.value
+        await refresh.value
+
+        #expect(model.state.value != nil)
+        #expect(!model.isLoadingShelves)
+    }
+
     @Test func neverAsksForTopTracks() async {
         stubArtist()
         let model = makeModel()

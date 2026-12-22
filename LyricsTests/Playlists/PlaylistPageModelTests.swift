@@ -130,7 +130,7 @@ struct PlaylistPageModelTests {
     @Test func pagingAfterARemovalCountsWhatsLeft() async throws {
         spotify.stub("GET", "playlists/pl1", json: PlaylistJSON.playlist(items: PlaylistJSON.page(["a", "b", "c"], total: 5)))
         spotify.stub("DELETE", "playlists/pl1/items", .json(#"{"snapshot_id": "snap2"}"#))
-        spotify.stub("GET", "playlists/pl1/items", json: PlaylistJSON.page(["c", "d", "e"], offset: 1, total: 4))
+        spotify.stub("GET", "playlists/pl1/items", json: PlaylistJSON.page(["b", "c", "d", "e"], offset: 0, total: 4))
         let model = spotify.playlistPage()
         await model.loadIfNeeded()
 
@@ -138,9 +138,9 @@ struct PlaylistPageModelTests {
         await model.finishEdits()
         await model.loadMore()
 
-        // Spotify's positions shifted by one, and so did the next page's offset, which starts at
-        // the last song there is right after an edit.
-        #expect(spotify.requests("GET", "playlists/pl1/items").first?.query["offset"] == "1")
+        // Spotify's positions shifted by one, and so did the next page's offset, which right
+        // after an edit starts at the last songs there are.
+        #expect(spotify.requests("GET", "playlists/pl1/items").first?.query["offset"] == "0")
         #expect(model.entries.compactMap(\.item.track?.id) == ["b", "c", "d", "e"])
     }
 
@@ -445,7 +445,7 @@ struct PlaylistPageModelTests {
 
         let sent = spotify.requests.filter { $0.path == "playlists/pl1/items" }
         #expect(sent.map(\.method) == ["DELETE", "GET"])
-        #expect(sent.last?.query["offset"] == "4")
+        #expect(sent.last?.query["offset"] == "0")
         #expect(model.songIDs == playlist.songs)
         #expect(!model.isLoadingMore)
     }
@@ -726,7 +726,7 @@ struct PlaylistPageModelTests {
         await model.finishEdits()
 
         #expect(model.editError == nil)
-        #expect(spotify.requests("GET", "playlists/pl1/items").suffix(2).map { $0.query["offset"] } == ["96", "75"])
+        #expect(spotify.requests("GET", "playlists/pl1/items").suffix(2).map { $0.query["offset"] } == ["90", "75"])
         #expect(model.songIDs == Array(playlist.songs.prefix(model.entries.count)))
     }
 
@@ -779,6 +779,93 @@ struct PlaylistPageModelTests {
         #expect(model.songIDs == playlist.songs)
         #expect(model.total == 11)
         #expect(!model.hasMore)
+    }
+
+    /// Removed, the last loaded song is the first new one in an answer from before that.
+    @Test func theNextPageDoesntBringTheLastSongBack() async throws {
+        let playlist = StubPlaylist(spotify, songs: songs(12), firstPage: 6)
+        let model = spotify.playlistPage()
+        await model.loadIfNeeded()
+        playlist.fallBehind()
+
+        model.remove(at: [5])
+        await model.finishEdits()
+        await model.loadMore()
+
+        #expect(model.songIDs == playlist.songs)
+        #expect(model.total == 11)
+    }
+
+    /// Neither the length nor the last song says where an answer from before both goes on.
+    @Test func theNextPageAfterARemovalAndADragRepeatsNothing() async throws {
+        let playlist = StubPlaylist(spotify, songs: songs(12), firstPage: 6)
+        let model = spotify.playlistPage()
+        await model.loadIfNeeded()
+        playlist.fallBehind()
+
+        model.remove(at: [0])
+        model.move(from: [1], to: 5)
+        await model.finishEdits()
+        await model.loadMore()
+
+        #expect(model.editError == nil)
+        #expect(model.songIDs == playlist.songs)
+    }
+
+    /// The dragged song is in the playlist once more, further down.
+    @Test func theNextPageAfterARepeatedSongIsDraggedLeavesNoGap() async throws {
+        var list = songs(12)
+        list[8] = "s2"
+        let playlist = StubPlaylist(spotify, songs: list, firstPage: 6)
+        let model = spotify.playlistPage()
+        await model.loadIfNeeded()
+        playlist.fallBehind()
+
+        model.move(from: [2], to: 6)
+        await model.finishEdits()
+        await model.loadMore()
+
+        #expect(model.songIDs == playlist.songs)
+    }
+
+    /// Removals, drags and pages in any order, with Spotify falling behind and catching up.
+    @Test(arguments: 0..<60) func anyEditsAndPagesMatchThePlaylist(seed: UInt64) async throws {
+        var numbers = SeededNumbers(state: seed)
+        // Some songs are in it twice.
+        let list = (0..<150).map { _ in "s\(Int.random(in: 0..<120, using: &numbers))" }
+        let playlist = StubPlaylist(spotify, songs: list, firstPage: 20)
+        let model = spotify.playlistPage()
+        await model.loadIfNeeded()
+
+        var history: [String] = []
+        for _ in 0..<8 {
+            let count = model.entries.count
+            switch Int.random(in: 0..<6, using: &numbers) {
+            case 0, 1:
+                let index = Int.random(in: 0..<count, using: &numbers)
+                history.append("remove \(index)")
+                model.remove(at: [index])
+            case 2, 3:
+                let index = Int.random(in: 0..<count, using: &numbers)
+                let destination = Bool.random(using: &numbers) ? count : Int.random(in: 0...count, using: &numbers)
+                history.append("move \(index) to \(destination)")
+                model.move(from: [index], to: destination)
+            case 4:
+                history.append("page")
+                await model.loadMore()
+            default:
+                await model.finishEdits()
+                let isBehind = Bool.random(using: &numbers)
+                history.append(isBehind ? "fall behind" : "catch up")
+                isBehind ? playlist.fallBehind() : playlist.catchUp()
+            }
+        }
+        await model.finishEdits()
+        await model.loadMore()
+
+        #expect(model.editError == nil, "\(history)")
+        #expect(model.songIDs == Array(playlist.songs.prefix(model.entries.count)), "\(history)")
+        #expect(model.entries.count > 20 || !model.hasMore, "\(history)")
     }
 
     @Test func aSongAddedElsewhereAfterARemovalLeavesNoGap() async throws {
@@ -850,9 +937,54 @@ struct PlaylistPageModelTests {
 
         // A song added with the sheet loads it once, not once for each page.
         let loads = spotify.requests("GET", "playlists/pl1").count
+        playlist.changeElsewhere { $0.append("added") }
         await library.reload(forChange: 1)
         await search.reload(forChange: 1)
         #expect(spotify.requests("GET", "playlists/pl1").count == loads + 1)
+    }
+
+    /// Spotify's first answers are from before the song was added with the sheet.
+    @Test func aSongJustAddedShowsOnceSpotifyHasIt() async throws {
+        let playlist = StubPlaylist(spotify, songs: songs(4))
+        let model = spotify.playlistPage(lookAgainAfter: [.milliseconds(20), .milliseconds(20), .seconds(30)])
+        await model.loadIfNeeded()
+        playlist.fallBehind()
+        playlist.changeElsewhere { $0.append("new") }
+
+        let looking = Task { await model.reload(forChange: 1) }
+        #expect(await waitUntil { spotify.requests("GET", "playlists/pl1").count == 4 })
+        looking.cancel()
+        await looking.value
+        #expect(model.songIDs == songs(4))
+
+        // Then it's looked for when the page shows again.
+        playlist.catchUp()
+        await model.loadIfNeeded()
+        #expect(model.songIDs == playlist.songs)
+        let loads = spotify.requests("GET", "playlists/pl1").count
+        await model.loadIfNeeded()
+        #expect(spotify.requests("GET", "playlists/pl1").count == loads)
+    }
+
+    /// Back at once, before the load that ended with the first visit has found out.
+    @Test func aPageLeftWhileItLoadsLoadsOnTheNextVisit() async throws {
+        let playlist = StubPlaylist(spotify, songs: songs(3))
+        let service = spotify.playlistService()
+        let model = service.page(for: "pl1")
+        await spotify.tokens.hold()
+        let first = Task { await model.loadIfNeeded(isOpening: true) }
+        #expect(await waitUntil { await spotify.tokens.waiting == 1 })
+        // Opened in Search meanwhile, it's the same page.
+        #expect(service.page(for: "pl1") === model)
+
+        first.cancel()
+        let second = Task { await model.loadIfNeeded() }
+        try? await Task.sleep(for: .milliseconds(50))
+        await spotify.tokens.releaseAll()
+        await first.value
+        await second.value
+
+        #expect(model.songIDs == playlist.songs)
     }
 
     @Test func aPageFromAnotherSignInOrThatDidntLoadIsntShared() async throws {

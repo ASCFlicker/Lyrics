@@ -20,9 +20,7 @@ struct LyricsApp: App {
             CommandMenu("Playback") {
                 PlaybackCommands(coordinator: .shared, auth: .shared)
             }
-            CommandGroup(after: .windowArrangement) {
-                LyricsMiniWindowCommand(controller: .shared)
-            }
+            FloatingLyricsCommands()
         }
         #else
         WindowGroup {
@@ -36,21 +34,12 @@ struct LyricsApp: App {
 /// Spotify or fetch lyrics.
 private struct RootView: View {
     static let isHostingTests = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
-    #if os(macOS)
-    @Environment(\.openWindow) private var openWindow
-    #endif
 
     var body: some View {
         if Self.isHostingTests {
             Color.clear
         } else {
             ContentView()
-                #if os(macOS)
-                .onAppear {
-                    // The floating lyrics' Open Lyrics button reopens this window if it was closed.
-                    LyricsMiniWindowController.shared.openMainWindow = { [openWindow] in openWindow(id: "lyrics") }
-                }
-                #endif
         }
     }
 }
@@ -101,6 +90,19 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
                 sender.reply(toApplicationShouldTerminate: true)
             }
             return .terminateLater
+        }
+    }
+}
+
+/// The Window menu's Floating Lyrics item. It also gives the floating lyrics a way to open the
+/// app's window: menus are made at launch, even when only the floating lyrics come back.
+private struct FloatingLyricsCommands: Commands {
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some Commands {
+        let _ = LyricsMiniWindowController.shared.openMainWindow = { [openWindow] in openWindow(id: "lyrics") }
+        CommandGroup(after: .windowArrangement) {
+            LyricsMiniWindowCommand(controller: .shared)
         }
     }
 }

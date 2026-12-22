@@ -39,6 +39,9 @@ final class LibraryPager<Item: Decodable & Sendable>: ObservableObject {
     private var reloadWaiters: [CheckedContinuation<Void, Never>] = []
     /// Bumped when an item is put in or taken out here, which shifts where the next page starts.
     private var localChanges = 0
+    /// Items removed from further down than the list has loaded that Spotify's count, now or in
+    /// the answer on its way, may or may not have included.
+    private var uncertainRemovals = 0
     /// In-flight next-page request, shared with `loadAll` if sorting switches mid-page.
     private var moreTask: Task<Bool, Never>?
 
@@ -97,6 +100,7 @@ final class LibraryPager<Item: Decodable & Sendable>: ObservableObject {
         generation += 1
         let generation = generation
         let wasStale = isStale || isReloadingStale
+        let settledRemovals = uncertainRemovals
         isStale = false
         isReloading = true
         isReloadingStale = wasStale
@@ -112,7 +116,7 @@ final class LibraryPager<Item: Decodable & Sendable>: ObservableObject {
                 await reloadFinished()
                 return nil
             }
-            if keepingPlace, let page, let merged = Self.merging(page, into: items, itemID: itemID, totals: (total, page.total)) {
+            if keepingPlace, let page, let merged = Self.merging(page, into: items, itemID: itemID, totals: (total, page.total), uncertain: uncertainRemovals) {
                 lastPage = lastPage?.movingNext(by: merged.count - items.count)
                 items = merged
             } else {
@@ -120,6 +124,7 @@ final class LibraryPager<Item: Decodable & Sendable>: ObservableObject {
                 items = page?.items ?? []
             }
             total = page?.total
+            uncertainRemovals -= settledRemovals
             loadingMoreFailed = false
             state = .loaded(())
             return nil
@@ -258,9 +263,12 @@ final class LibraryPager<Item: Decodable & Sendable>: ObservableObject {
         localChanges += 1
         if isReloading {
             isStale = true
-        } else if !isStale, hasMore {
-            // An out-of-date list gets its total from Spotify soon, and may never have counted
-            // these: a song liked and unliked again.
+            uncertainRemovals += count - found
+        } else if isStale {
+            // It gets its total from Spotify soon, and may never have counted these: a song liked
+            // and unliked again.
+            uncertainRemovals += count - found
+        } else if hasMore {
             total = total.map { max(kept.count, $0 - (count - found)) }
         }
     }
@@ -292,12 +300,14 @@ final class LibraryPager<Item: Decodable & Sendable>: ObservableObject {
     /// `page`, just loaded, followed by the rest of the longer list already loaded, so a list
     /// scrolled far down keeps its place. `nil` when they don't fit together, and the list has
     /// to start over from `page`: nothing in common, or Spotify's counts (`totals`, before and
-    /// now) say something else changed further down.
+    /// now) say something else changed further down. `uncertain` items were removed that the
+    /// count before may not have had.
     nonisolated static func merging(
         _ page: Page<Item>,
         into items: [Item],
         itemID: ((Item) -> String)?,
-        totals: (before: Int?, now: Int?)
+        totals: (before: Int?, now: Int?),
+        uncertain: Int = 0
     ) -> [Item]? {
         guard let itemID, page.hasMore, items.count > page.items.count else { return nil }
         let new = Set(page.items.map(itemID))
@@ -307,7 +317,8 @@ final class LibraryPager<Item: Decodable & Sendable>: ObservableObject {
         let rest = items[(last + 1)...].filter { !new.contains(itemID($0)) }
         guard !rest.isEmpty else { return nil }
         let merged = page.items + rest
-        guard let before = totals.before, let now = totals.now, now - before == merged.count - items.count else { return nil }
+        let added = merged.count - items.count
+        guard let before = totals.before, let now = totals.now, (added - uncertain...added).contains(now - before) else { return nil }
         return merged
     }
 }

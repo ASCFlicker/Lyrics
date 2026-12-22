@@ -298,8 +298,11 @@ struct LyricsServiceTests {
             record("home", artist: "One Band", synced: english),
             record("Home", artist: "One band", synced: english),
         ]))
-        let lines = try await lrclib.service.lyrics(for: track("Home", artist: " "))
+        let file = track("Home", artist: " ")
+        let lines = try await lrclib.service.lyrics(for: file)
         #expect(lines.first?.text == "I left the porch light burning")
+        // It's a guess, so it's checked again as soon as other uncertain lyrics.
+        #expect(await lrclib.store.savedLines(for: file.id)?.exactLookupFailed == true)
     }
 
     // MARK: Titles with a version

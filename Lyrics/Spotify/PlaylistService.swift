@@ -16,6 +16,8 @@ final class PlaylistService: ObservableObject {
 
     /// Bumped whenever this app changes a playlist's songs, so an open playlist page can reload.
     @Published private(set) var changes: [String: Int] = [:]
+    /// The playlists' snapshot IDs after songs were last added to them here.
+    private(set) var addedSnapshots: [String: String] = [:]
     /// Playlists created and changed in this app, so the Library can show them straight away.
     let updates = PassthroughSubject<PlaylistUpdate, Never>()
 
@@ -105,7 +107,7 @@ final class PlaylistService: ObservableObject {
     func add(uris: [String], to playlistID: String) async throws {
         // The demo has no Spotify to tell.
         if !isDemo {
-            try await api.addToPlaylist(id: playlistID, uris: uris)
+            addedSnapshots[playlistID] = try await api.addToPlaylist(id: playlistID, uris: uris)
         }
         noteChange(to: playlistID)
     }
@@ -116,7 +118,8 @@ final class PlaylistService: ObservableObject {
     func page(for id: String) -> PlaylistPageModel {
         openPages = openPages.filter { $0.value.model != nil }
         let signIn = signInGeneration()
-        if let open = openPages[id], open.signIn == signIn, let model = open.model, model.state.value != nil {
+        if let open = openPages[id], open.signIn == signIn, let model = open.model,
+           model.state.value != nil || model.state.isLoading {
             return model
         }
         let model = PlaylistPageModel(id: id, service: self, isDemo: isDemo)

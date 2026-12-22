@@ -125,6 +125,8 @@ final class ArtistPageModel: ObservableObject {
             state = .loaded(())
         } catch {
             guard generation == self.generation else { return }
+            // The load this one took over from may have been at them, and leaves this to it.
+            isLoadingShelves = false
             if artist != nil {
                 // A refresh that didn't work out. What's shown stays, and is as complete as it was.
                 isIncomplete = wasIncomplete

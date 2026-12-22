@@ -288,6 +288,35 @@ struct SpotifyPlayerServiceTests {
         #expect(player.commandError == nil)
     }
 
+    /// The Pause was for the song before the album.
+    @Test func startingAnAlbumDropsAPauseStillWaiting() async {
+        spotify.stub("GET", "me", json: #"{"id": "me"}"#)
+        spotify.stub("GET", "me/player", Self.state(isPlaying: false))
+        spotify.stub("PUT", "me/player/play", .noContent)
+        spotify.stub("PUT", "me/player/pause", .noContent)
+        let player = makePlayer()
+        player.start()
+        defer { player.stop() }
+        #expect(await waitUntil { player.track != nil })
+        let playService = PlayService(api: spotify.api, onPlaybackChanged: { player.refreshSoon() })
+        await spotify.tokens.hold()
+        let polls = await spotify.tokens.waiting
+
+        player.togglePlayPause()
+        #expect(await waitUntil { await spotify.tokens.waiting > polls })
+        player.togglePlayPause()
+        let waiting = await spotify.tokens.waiting
+        let album = Task { await playService.play(contextURI: "spotify:album:al1") }
+        #expect(await waitUntil { await spotify.tokens.waiting > waiting })
+        await spotify.tokens.releaseNewest()
+        await album.value
+        await spotify.tokens.releaseAll()
+
+        #expect(await waitUntil { spotify.requests("PUT", "me/player/play").count == 2 })
+        try? await Task.sleep(for: .milliseconds(200))
+        #expect(spotify.requests("PUT", "me/player/pause").isEmpty)
+    }
+
     @Test func playWithNoDeviceToFindStaysPausedAndSaysWhy() async {
         spotify.stub("GET", "me/player", Self.state(isPlaying: false))
         spotify.stub("PUT", "me/player/play", .error(404, reason: "NO_ACTIVE_DEVICE"))

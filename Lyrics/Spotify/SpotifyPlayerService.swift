@@ -207,6 +207,9 @@ final class SpotifyPlayerService: ObservableObject {
             return
         }
         #endif
+        #if os(macOS)
+        checkVisibilityAfterLaunch()
+        #endif
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
                 await self?.pollIfDue()
@@ -214,6 +217,19 @@ final class SpotifyPlayerService: ObservableObject {
             }
         }
     }
+
+    #if os(macOS)
+    /// An app opened hidden, or behind the lock screen, is never told that it can't be seen, so
+    /// this looks once its window has had time to show.
+    private func checkVisibilityAfterLaunch() {
+        guard !lifecycleObservers.isEmpty else { return }
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(3))
+            guard let self, !self.isInBackground, !NSApp.occlusionState.contains(.visible) else { return }
+            self.appDidEnterBackground()
+        }
+    }
+    #endif
 
     func stop() {
         pollTask?.cancel()
@@ -611,7 +627,8 @@ final class SpotifyPlayerService: ObservableObject {
         seekedAt = nil
         playbackStarts += 1
         acceptedPlaying = nil
-        lanes.dropWaiting(in: [.seek])
+        // A Play or Pause still waiting was for what played before.
+        lanes.dropWaiting(in: [.seek, .playPause])
         transport.forget()
         send {}
     }

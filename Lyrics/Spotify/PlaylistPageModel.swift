@@ -76,7 +76,7 @@ final class PlaylistPageModel: ObservableObject {
     /// brings a newer ID that also covers what was changed elsewhere before it, which the rows
     /// don't show.
     private var rowsMatchSnapshot = false
-    /// The snapshots before this page's own edits. An answer with one of them is out of date.
+    /// The snapshots before the app's own edits. An answer with one of them is out of date.
     private var pastSnapshots: Set<String> = []
     /// The load that follows a failed edit.
     private var recovery: Task<Void, Never>?
@@ -92,11 +92,22 @@ final class PlaylistPageModel: ObservableObject {
 
     /// Starts loading more this many rows before the end.
     static let prefetchDistance = 5
+    /// Right after an edit, how many of the last songs are loaded again with the next page.
+    static let pageOverlap = 10
     /// How long Spotify's answers can take to include an edit.
     static let answerLag: Duration = .seconds(60)
+    /// How long to wait before looking again for songs just added to the playlist.
+    private let lookAgainAfter: [Duration]
 
-    init(id: String, service: PlaylistService? = nil, playService: PlayService? = nil, isDemo: Bool? = nil) {
+    init(
+        id: String,
+        service: PlaylistService? = nil,
+        playService: PlayService? = nil,
+        isDemo: Bool? = nil,
+        lookAgainAfter: [Duration] = [.seconds(3), .seconds(10), .seconds(30)]
+    ) {
         self.id = id
+        self.lookAgainAfter = lookAgainAfter
         self.service = service ?? .shared
         self.playService = playService ?? .shared
         #if DEBUG
@@ -133,12 +144,17 @@ final class PlaylistPageModel: ObservableObject {
     /// `isOpening` is for a page just opened, whose playlist may have been loaded for another
     /// one a while ago.
     func loadIfNeeded(isOpening: Bool = false) async {
-        if case .idle = state {
+        switch state {
+        case .idle, .loading:
+            // While it's loading too: whoever asked first may have left the page, and their load
+            // ends with them.
             await reload()
-        } else if needsReload {
-            await load(tellsFailure: false)
-        } else if needsLook || isOpening {
-            await refreshIfChanged()
+        default:
+            if needsReload {
+                await load(tellsFailure: false)
+            } else if needsLook || isOpening {
+                await refreshIfChanged()
+            }
         }
     }
 
@@ -150,11 +166,23 @@ final class PlaylistPageModel: ObservableObject {
         viewers?.remove(viewer)
     }
 
-    /// The app changed the playlist's songs from outside its page (`PlaylistService.changes`).
+    /// The app changed the playlist's songs from outside its page (`PlaylistService.changes`):
+    /// it added some, which Spotify's answers may take a while to include.
     func reload(forChange count: Int) async {
         guard count != changesSeen else { return }
         changesSeen = count
+        if !isDemo, let shown = playlist?.snapshotID, shown != service.addedSnapshots[id] {
+            pastSnapshots.insert(shown)
+            // Until an answer with the songs has shown.
+            needsLook = true
+        }
         await reload()
+        for pause in lookAgainAfter {
+            guard needsLook, isOnScreen, count == changesSeen else { return }
+            try? await Task.sleep(for: pause)
+            guard needsLook, isOnScreen, count == changesSeen else { return }
+            await refreshIfChanged()
+        }
     }
 
     /// Loads the playlist again, replacing the list with its first page.
@@ -335,39 +363,51 @@ final class PlaylistPageModel: ObservableObject {
                 guard generation == self.generation, hasMore else { return }
                 let edits = editCount
                 // Right after an edit, Spotify may still answer with the list before it. Then this
-                // starts at the last song that's loaded, which says where the answer goes on.
+                // asks for the last songs that are loaded too, which say where the answer goes on.
                 pastEdits.removeAll { !Self.maySpotifyLag(since: $0.accepted) }
-                let lastURI = pastEdits.isEmpty ? nil : entries.last?.item.item?.uri
-                let overlap = lastURI == nil ? 0 : 1
                 // By what's loaded rather than Spotify's `next` link, which removals would throw off.
-                guard let page = try await api.playlistItems(id: id, offset: entries.count - overlap),
+                let offset = pastEdits.isEmpty ? entries.count : max(0, entries.count - Self.pageOverlap)
+                guard let page = try await api.playlistItems(id: id, offset: offset),
                       generation == self.generation else { return }
                 // An edit made meanwhile moved the songs along, so this page may repeat one or
                 // miss one. The row that asked won't ask again, so do it here.
                 guard edits == editCount else { continue }
-                var items = page.items
-                var isBehind = false
-                if let lastURI {
-                    let place = items.firstIndex { $0.item?.uri == lastURI } ?? 0
-                    isBehind = place > 0
-                    items.removeFirst(min(place + 1, items.count))
-                }
-                if isBehind {
-                    let removed = pastEdits.reduce(into: Set<String>()) { $0.formUnion($1.removed) }
+                let lists = pastEdits.map(\.list) + [entries.map { $0.item.item?.uri }]
+                let missed = Self.listAnswered(by: page.items.map { $0.item?.uri }, at: offset, among: lists)
+                    ?? pastEdits.count
+                var items = Array(page.items.dropFirst(lists[missed].count - offset))
+                // The lists go on the same way, but for what the edits after each one removed.
+                for index in missed..<pastEdits.count {
+                    pastEdits[index].list += items.map { $0.item?.uri }
+                    let removed = pastEdits[index].removed
                     items.removeAll { $0.removableURI.map(removed.contains) ?? false }
-                } else {
-                    total = page.total ?? total
                 }
+                for index in 0..<missed { pastEdits[index].list += items.map { $0.item?.uri } }
                 entries += items.map { PlaylistEntry(item: $0) }
-                // They go on the same way.
-                for index in pastEdits.indices { pastEdits[index].list += items.map { $0.item?.uri } }
-                if !isBehind, page.items.count <= overlap { total = entries.count }
+                if missed == pastEdits.count {
+                    total = items.isEmpty ? entries.count : page.total ?? total
+                } else if let count = page.total, offset + page.items.count >= count {
+                    // The count here still has the removed songs' other copies further down.
+                    total = entries.count
+                }
                 return
             }
         } catch {
             // Leaves the list as it is; scrolling to the end or Try Again asks again.
             if generation == self.generation, !error.isCancellation { loadingMoreFailed = true }
         }
+    }
+
+    /// Which of `lists`, the loaded songs before each past edit and then as they are now,
+    /// `answer` goes on from: the one with the songs it starts with, from `offset` on. `nil` when
+    /// it's none of them, as when the playlist was changed elsewhere.
+    ///
+    /// The longest one, as a list also fits what Spotify had before its last songs were removed.
+    /// Among equals it's the latest.
+    static func listAnswered(by answer: [String?], at offset: Int, among lists: [[String?]]) -> Int? {
+        lists.indices
+            .filter { lists[$0].count >= offset && answer.starts(with: lists[$0].dropFirst(offset)) }
+            .max { (lists[$0].count, $0) < (lists[$1].count, $1) }
     }
 
     // MARK: Playing

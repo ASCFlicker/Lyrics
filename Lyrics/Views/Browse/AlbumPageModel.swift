@@ -47,11 +47,16 @@ final class AlbumPageModel: ObservableObject {
     }
 
     func loadIfNeeded() async {
-        if case .idle = state {
+        switch state {
+        case .idle, .loading:
+            // While it's loading too: whoever asked first may have left the page, and their load
+            // ends with them.
             await load()
-        } else if let interrupted = interruptedPaging, let album {
-            interruptedPaging = nil
-            await loadRemainingTracks(after: interrupted.page, pages: interrupted.pages, album: album, generation: generation)
+        default:
+            if let interrupted = interruptedPaging, let album {
+                interruptedPaging = nil
+                await loadRemainingTracks(after: interrupted.page, pages: interrupted.pages, album: album, generation: generation)
+            }
         }
     }
 
