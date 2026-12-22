@@ -4,7 +4,7 @@ import SwiftUI
 /// top, and a "Recently played" shelf. Lists load a page at a time as you scroll, sort by
 /// Recents or Alphabetical, and refresh when pulled.
 struct LibraryView: View {
-    @StateObject private var model = LibraryModel()
+    @ObservedObject var model: LibraryModel
     @ObservedObject private var store = LibraryStore.shared
 
     @AppStorage("library.filter") private var filter: LibraryFilter = .playlists
@@ -20,9 +20,7 @@ struct LibraryView: View {
             LibraryRecentlyPlayedShelf(model: model)
 
             Section {
-                NavigationLink {
-                    LibraryLikedSongsView(model: model, pager: model.likedSongs)
-                } label: {
+                NavigationLink(value: AppRoute.likedSongs) {
                     LibraryLikedSongsRow(pager: model.likedSongs)
                 }
 
@@ -36,15 +34,15 @@ struct LibraryView: View {
         .toolbar {
             if filter == .playlists {
                 ToolbarItem(placement: .primaryAction) {
-                    // Creates a playlist and opens it; the list picks it up on the way back.
-                    NewPlaylistButton { _ in
-                        Task {
-                            await model.playlists.reload()
-                            await model.load(.playlists, sort: sort)
-                        }
-                    }
+                    // Creates a playlist and opens it; the model puts it in the list.
+                    NewPlaylistButton()
                 }
             }
+            #if os(macOS)
+            ToolbarItem {
+                RefreshButton { await model.refresh(filter, sort: sort) }
+            }
+            #endif
         }
         .task(id: LoadKey(filter: filter, sort: sort)) {
             await model.load(filter, sort: sort)
@@ -55,25 +53,23 @@ struct LibraryView: View {
         .refreshable {
             await model.refresh(filter, sort: sort)
         }
+        // The model has the change already (`LibraryModel.apply`); this asks for new items.
         .onChange(of: store.revision) {
-            model.libraryChanged()
             Task { await model.load(filter, sort: sort) }
         }
-        .overlay(alignment: .bottom) {
-            if let message = model.message {
-                Toast(text: message, isError: true)
-                    .padding(.bottom, 12)
-                    .transition(.opacity)
-            }
-        }
-        .animation(.easeInOut(duration: 0.25), value: model.message)
+        .libraryMessage(model)
+    }
+
+    /// Try Again, for the section showing.
+    private func retry() {
+        Task { await model.retry(filter, sort: sort) }
     }
 
     @ViewBuilder
     private func section(for filter: LibraryFilter) -> some View {
         switch filter {
         case .playlists:
-            LibraryPagedRows(pager: model.playlists, sort: sort, id: \.id, name: \.name, empty: .playlists) { playlist in
+            LibraryPagedRows(pager: model.playlists, sort: sort, id: \.id, name: \.name, empty: .playlists, retry: retry) { playlist in
                 NavigationLink(value: AppRoute.playlist(id: playlist.id)) {
                     LibraryItemRow(
                         artworkURL: playlist.images.url(fitting: LibraryItemRow.artworkSide),
@@ -84,7 +80,7 @@ struct LibraryView: View {
                 }
             }
         case .albums:
-            LibraryPagedRows(pager: model.albums, sort: sort, id: \.album.id, name: \.album.album.name, empty: .albums) { saved in
+            LibraryPagedRows(pager: model.albums, sort: sort, id: \.album.id, name: \.album.album.name, empty: .albums, retry: retry) { saved in
                 let album = saved.album.album
                 NavigationLink(value: AppRoute.album(id: album.id)) {
                     LibraryItemRow(
@@ -99,7 +95,7 @@ struct LibraryView: View {
                 }
             }
         case .artists:
-            LibraryPagedRows(pager: model.artists, sort: sort, id: \.id, name: \.name, empty: .artists) { artist in
+            LibraryPagedRows(pager: model.artists, sort: sort, id: \.id, name: \.name, empty: .artists, retry: retry) { artist in
                 NavigationLink(value: AppRoute.artist(id: artist.id)) {
                     LibraryItemRow(
                         artworkURL: artist.images.url(fitting: LibraryItemRow.artworkSide),
@@ -114,19 +110,15 @@ struct LibraryView: View {
                 }
             }
         case .podcasts:
-            LibraryPagedRows(pager: model.shows, sort: sort, id: \.show.id, name: \.show.name, empty: .podcasts) { saved in
+            LibraryPagedRows(pager: model.shows, sort: sort, id: \.show.id, name: \.show.name, empty: .podcasts, retry: retry) { saved in
                 let show = saved.show
-                Button {
-                    Task { await model.playShow(show) }
-                } label: {
-                    LibraryItemRow(
-                        artworkURL: show.images.url(fitting: LibraryItemRow.artworkSide),
-                        title: show.name,
-                        subtitle: ["Podcast", show.publisher].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "),
-                        placeholderSymbol: "mic"
-                    )
-                }
-                .buttonStyle(.plain)
+                LibraryItemRow(
+                    artworkURL: show.images.url(fitting: LibraryItemRow.artworkSide),
+                    title: show.name,
+                    subtitle: ["Podcast", show.publisher].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "),
+                    placeholderSymbol: "mic"
+                )
+                .rowTap { Task { await model.playShow(show) } }
                 .accessibilityHint("Plays the podcast")
                 .contextMenu {
                     Button("Play", systemImage: "play.fill") { Task { await model.playShow(show) } }
@@ -293,6 +285,7 @@ struct LibraryPagedRows<Item: Decodable & Sendable, ID: Hashable, Row: View>: Vi
     let id: KeyPath<Item, ID>
     let name: (Item) -> String
     let empty: LibraryFilter
+    let retry: () -> Void
     @ViewBuilder let row: (Item) -> Row
 
     var body: some View {
@@ -304,9 +297,7 @@ struct LibraryPagedRows<Item: Decodable & Sendable, ID: Hashable, Row: View>: Vi
                 .listRowSeparator(.hidden)
                 .accessibilityLabel("Loading")
         case .failed(let message):
-            ErrorStateView(message: message) {
-                Task { await pager.reload() }
-            }
+            ErrorStateView(message: message, retry: retry)
             .listRowSeparator(.hidden)
         case .loaded:
             if pager.items.isEmpty {
@@ -320,12 +311,7 @@ struct LibraryPagedRows<Item: Decodable & Sendable, ID: Hashable, Row: View>: Vi
                             Task { await pager.loadMore(after: entry.index) }
                         }
                 }
-                if pager.isLoadingMore {
-                    ProgressView()
-                        .frame(maxWidth: .infinity)
-                        .listRowSeparator(.hidden)
-                        .accessibilityLabel("Loading more")
-                }
+                LibraryPagingRow(isLoading: pager.isLoadingMore, hasFailed: pager.loadingMoreFailed, retry: retry)
             }
         }
     }
@@ -358,6 +344,62 @@ struct LibraryPagedRows<Item: Decodable & Sendable, ID: Hashable, Row: View>: Vi
         case .artists: "Artists you follow in Spotify show up here."
         case .podcasts: "Podcasts you follow in Spotify show up here."
         }
+    }
+}
+
+/// The end of a list that's still loading, or that stopped short because a page failed.
+struct LibraryPagingRow: View {
+    let isLoading: Bool
+    let hasFailed: Bool
+    let retry: () -> Void
+
+    var body: some View {
+        if isLoading {
+            ProgressView()
+                .frame(maxWidth: .infinity)
+                .listRowSeparator(.hidden)
+                .accessibilityLabel("Loading more")
+        } else if hasFailed {
+            VStack(spacing: 8) {
+                Text("Couldn't load everything")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                Button("Try Again", action: retry)
+                    .buttonStyle(.glass)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 8)
+            .listRowSeparator(.hidden)
+        }
+    }
+}
+
+#if os(macOS)
+/// Loads a list again: the Mac has no pull to refresh.
+struct RefreshButton: View {
+    let refresh: () async -> Void
+
+    var body: some View {
+        Button("Refresh", systemImage: "arrow.clockwise") {
+            Task { await refresh() }
+        }
+        .keyboardShortcut("r")
+        .help("Refresh")
+    }
+}
+#endif
+
+extension View {
+    /// The Library's own messages, along the bottom.
+    func libraryMessage(_ model: LibraryModel) -> some View {
+        overlay(alignment: .bottom) {
+            if let message = model.message {
+                Toast(text: message, isError: true)
+                    .padding(.bottom, 12)
+                    .transition(.opacity)
+            }
+        }
+        .animation(.easeInOut(duration: 0.25), value: model.message)
     }
 }
 
@@ -411,15 +453,14 @@ struct LibraryRecentlyPlayedShelf: View {
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .accessibilityElement(children: .ignore)
+        // On the button itself: an element of its own would lose the button's press on the Mac.
         .accessibilityLabel("\(item.track.name), \(item.track.artistNames)")
         .accessibilityHint("Plays this song again")
-        .accessibilityAddTraits(.isButton)
     }
 }
 
 #Preview {
     NavigationStack {
-        LibraryView()
+        LibraryView(model: LibraryModel())
     }
 }

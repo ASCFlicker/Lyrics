@@ -39,17 +39,42 @@ final class LikedTracks {
         Self.canSave(uri) && isSaved(uri) == nil
     }
 
-    /// Asks Spotify once per URI; later calls use the cached answer.
-    func check(_ uri: String) async {
-        guard Self.canSave(uri), !checking.contains(uri) else { return }
+    /// Asks until the answer comes, a while apart, so one failed request doesn't grey out the
+    /// heart for the whole song. Ends when the song changes (the caller's task is cancelled) or
+    /// when asking again won't help: this sign-in isn't allowed to know.
+    func checkUntilKnown(_ uri: String, waits: [Duration] = [.seconds(5), .seconds(15), .seconds(60)]) async {
+        var tries = 0
+        while needsCheck(uri), !Task.isCancelled {
+            if let error = await check(uri), !Self.isWorthAskingAgain(after: error) { return }
+            guard needsCheck(uri) else { return }
+            try? await Task.sleep(for: waits[min(tries, waits.count - 1)])
+            tries += 1
+        }
+    }
+
+    nonisolated static func isWorthAskingAgain(after error: Error) -> Bool {
+        switch error as? SpotifyAPIError {
+        case .unauthorized, .server(403, _): false
+        default: true
+        }
+    }
+
+    /// Asks Spotify once per URI; later calls use the cached answer. Returns what went wrong.
+    @discardableResult
+    func check(_ uri: String) async -> Error? {
+        guard Self.canSave(uri), !checking.contains(uri) else { return nil }
         if let store {
-            guard store.savedState(for: uri) == nil else { return }
+            guard store.savedState(for: uri) == nil else { return nil }
             checking.insert(uri)
             defer { checking.remove(uri) }
-            try? await store.refresh([uri])
-            return
+            do {
+                try await store.refresh([uri])
+                return nil
+            } catch {
+                return error
+            }
         }
-        guard saved[uri] == nil else { return }
+        guard saved[uri] == nil else { return nil }
         checking.insert(uri)
         defer { checking.remove(uri) }
         do {
@@ -58,8 +83,10 @@ final class LikedTracks {
             if saved[uri] == nil, let first = answer?.first {
                 saved[uri] = first
             }
+            return nil
         } catch {
-            // Leave it unknown; the button stays hidden rather than guessing.
+            // Leave it unknown; the button stays greyed out rather than guessing.
+            return error
         }
     }
 
@@ -72,6 +99,8 @@ final class LikedTracks {
         if let store {
             do {
                 try await store.setSaved(!wasSaved, uris: [uri])
+            } catch where error.isCancellation {
+                // Signed out meanwhile.
             } catch {
                 show(error: error.localizedDescription)
             }

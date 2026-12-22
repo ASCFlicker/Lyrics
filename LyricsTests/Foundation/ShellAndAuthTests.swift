@@ -46,6 +46,22 @@ struct AppNavigationTests {
         #expect(navigation.libraryPath == [.album(id: "al1"), .artist(id: "ar1"), .album(id: "al1")])
     }
 
+    /// Liked Songs and See All are pages like the others, so opening an album from them goes on
+    /// top, and Back returns to them.
+    @Test func pagesOpenOnTopOfLikedSongsAndSeeAll() {
+        let navigation = AppNavigation(nowPlayingIsTab: false)
+        navigation.selection = .library
+        navigation.libraryPath = [.likedSongs]
+        navigation.open(.album(id: "al1"))
+        #expect(navigation.libraryPath == [.likedSongs, .album(id: "al1")])
+
+        let songs = AppRoute.searchCategory(SearchCategoryLoader(query: "night", type: .track))
+        navigation.selection = .search
+        navigation.searchPath = [songs]
+        navigation.open(.artist(id: "ar1"))
+        #expect(navigation.searchPath == [songs, .artist(id: "ar1")])
+    }
+
     @Test func sidebarNowPlayingNeverUsesThePlayer() {
         let navigation = AppNavigation(nowPlayingIsTab: true)
         #expect(!navigation.isNowPlayingExpanded)

@@ -45,6 +45,38 @@ enum LibraryDemo {
         return page?.items ?? []
     }
 
+    // MARK: Pages
+
+    /// The demo's albums, each holding the demo songs by its artist.
+    private static let albumEntries = [
+        ("demo-al1", "Night Drive", "album", "2025-06-01", "demo-ar1", "The Testers"),
+        ("demo-al2", "Paper Planes", "album", "2024", "demo-ar2", "Harbour Lights"),
+        ("demo-al3", "Chalk and Gasoline", "single", "2026-01-15", "demo-ar3", "Neon Avenue"),
+    ]
+
+    /// An album page for `-DemoSong` launches.
+    static func album(id: String) -> FullAlbum? {
+        guard let entry = albumEntries.first(where: { $0.0 == id }) else { return nil }
+        let tracks = songs.filter { $0.2 == entry.5 }.map { track($0.0, $0.1, artist: $0.2) }
+        let list = #"{"items": [\#(tracks.joined(separator: ","))], "offset": 0, "limit": 50, "total": \#(tracks.count), "next": null}"#
+        return decode(FullAlbum.self, from: album(entry, extra: #", "total_tracks": \#(tracks.count), "tracks": \#(list)"#))
+    }
+
+    /// An artist page for `-DemoSong` launches.
+    static func artist(id: String) -> FullArtist? {
+        artists?.items.first { $0.id == id }
+    }
+
+    static func artistAlbums(id: String) -> [ArtistAlbumGroup: [SimplifiedAlbum]] {
+        let albums = albumEntries.filter { $0.4 == id }.compactMap { decode(SimplifiedAlbum.self, from: album($0)) }
+        return Dictionary(grouping: albums) { ArtistAlbumGroup(rawValue: $0.albumType ?? "") ?? .album }
+    }
+
+    private static func album(_ entry: (String, String, String, String, String, String), extra: String = "") -> String {
+        let (id, name, type, date, artistID, artist) = entry
+        return #"{"id": "\#(id)", "name": "\#(name)", "album_type": "\#(type)", "release_date": "\#(date)", "release_date_precision": "\#(date.count > 4 ? "day" : "year")", "artists": [{"id": "\#(artistID)", "name": "\#(artist)"}], "images": []\#(extra)}"#
+    }
+
     /// The demo user's ID: the playlists "You" own can be edited.
     static let userID = "You"
 
@@ -111,7 +143,9 @@ enum LibraryDemo {
     ]
 
     private static func track(_ id: String, _ name: String, artist: String) -> String {
-        #"{"id": "\#(id)", "name": "\#(name)", "duration_ms": \#(150_000 + name.count * 7_000), "uri": "spotify:track:\#(id)", "artists": [{"name": "\#(artist)"}], "album": {"id": "demo-al1", "name": "Night Drive", "images": []}}"#
+        // On its artist's album, so Go to Album and Go to Artist open pages the demo has.
+        let album = albumEntries.first { $0.5 == artist } ?? albumEntries[0]
+        return #"{"id": "\#(id)", "name": "\#(name)", "duration_ms": \#(150_000 + name.count * 7_000), "uri": "spotify:track:\#(id)", "artists": [{"id": "\#(album.4)", "name": "\#(artist)"}], "album": {"id": "\#(album.0)", "name": "\#(album.1)", "images": []}}"#
     }
 
     private static func playlist(_ id: String, _ name: String, owner: String, count: Int) -> String {

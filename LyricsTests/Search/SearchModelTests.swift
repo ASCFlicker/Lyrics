@@ -326,4 +326,27 @@ struct SearchCategoryLoaderTests {
         }
         #expect(message.contains("503"))
     }
+
+    @Test func aPageOfRepeatsGoesOnToTheNext() async throws {
+        let first = try await overviewTracks()
+        let loader = SearchCategoryLoader(query: "night", type: .track, firstPage: first, api: spotify.api)
+        // The overview's songs again, then something new.
+        spotify.stub("GET", "search", .fixture("search_all"), .fixture("search_tracks_last"))
+
+        await loader.loadMore(after: 1)
+
+        #expect(loader.items.last?.id == "spotify:track:tr21")
+    }
+
+    @Test func pagesOfRepeatsDontGoOnForever() async throws {
+        let first = try await overviewTracks()
+        let loader = SearchCategoryLoader(query: "night", type: .track, firstPage: first, api: spotify.api)
+        let before = spotify.requests.count
+
+        await loader.loadMore(after: 1)
+
+        #expect(loader.items.count == 2)
+        #expect(spotify.requests.count <= before + SearchCategoryLoader.maxPagesWithoutNew)
+        #expect(!loader.isLoadingMore)
+    }
 }

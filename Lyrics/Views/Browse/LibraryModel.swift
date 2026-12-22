@@ -1,4 +1,6 @@
+import Combine
 import Foundation
+import SwiftUI
 
 /// The library's sections, picked with the chips at the top of the library.
 enum LibraryFilter: String, CaseIterable, Identifiable {
@@ -43,7 +45,7 @@ final class LibraryModel: ObservableObject {
     let likedSongs: LibraryPager<SavedTrack>
 
     @Published private(set) var recentlyPlayed = LoadState<[PlayHistoryItem]>.idle
-    /// A short message after a failed removal, shown as a toast.
+    /// A short message after a failed removal or refresh, shown as a toast.
     @Published private(set) var message: String?
 
     /// Liked Songs has no context URI Spotify will play, so it plays a list of URIs. Play and a
@@ -62,9 +64,16 @@ final class LibraryModel: ObservableObject {
     private let playService: PlayService
     private let store: LibraryStore
     private let loadRecentlyPlayed: (SpotifyAPI) async throws -> [PlayHistoryItem]
+    private var cancellables = Set<AnyCancellable>()
 
     /// Tests pass their own; the app uses the shared ones.
-    init(api: SpotifyAPI = .shared, playService: PlayService? = nil, store: LibraryStore? = nil, isDemo: Bool? = nil) {
+    init(
+        api: SpotifyAPI = .shared,
+        playService: PlayService? = nil,
+        store: LibraryStore? = nil,
+        playlistService: PlaylistService? = nil,
+        isDemo: Bool? = nil
+    ) {
         let store = store ?? .shared
         self.api = api
         self.playService = playService ?? .shared
@@ -77,12 +86,13 @@ final class LibraryModel: ObservableObject {
         #endif
         if isDemo {
             #if DEBUG
-            playlists = LibraryPager(api: api) { _ in LibraryDemo.playlists }
-            albums = LibraryPager(api: api) { _ in LibraryDemo.albums }
-            artists = LibraryPager(api: api) { _ in LibraryDemo.artists }
-            shows = LibraryPager(api: api) { _ in LibraryDemo.shows }
-            likedSongs = LibraryPager(api: api) { _ in LibraryDemo.likedSongs }
+            playlists = LibraryPager(api: api, itemID: \.id) { _ in LibraryDemo.playlists }
+            albums = LibraryPager(api: api, itemID: \.album.id) { _ in LibraryDemo.albums }
+            artists = LibraryPager(api: api, itemID: \.id) { _ in LibraryDemo.artists }
+            shows = LibraryPager(api: api, itemID: \.show.id) { _ in LibraryDemo.shows }
+            likedSongs = LibraryPager(api: api, itemID: \.track.id) { _ in LibraryDemo.likedSongs }
             loadRecentlyPlayed = { _ in LibraryDemo.recentlyPlayed }
+            follow(store, playlistService ?? .shared)
             return
             #endif
         }
@@ -96,17 +106,35 @@ final class LibraryModel: ObservableObject {
             api: api,
             itemID: \.track.id,
             firstPage: { api in
+                let asked = store.snapshot()
                 let page = try await api.savedTracks()
-                store.remember(page?.items.map(\.track.playURI) ?? [], saved: true)
+                store.remember(page?.items.map(\.track.playURI) ?? [], saved: true, asOf: asked)
                 return page
             },
             nextPage: { api, previous in
+                let asked = store.snapshot()
                 let page = try await api.nextPage(after: previous)
-                store.remember(page?.items.map(\.track.playURI) ?? [], saved: true)
+                store.remember(page?.items.map(\.track.playURI) ?? [], saved: true, asOf: asked)
                 return page
             }
         )
         loadRecentlyPlayed = { try await $0.recentlyPlayed(limit: 50) }
+        follow(store, playlistService ?? .shared)
+    }
+
+    /// Keeps the lists up with what the rest of the app saves, removes, creates and renames.
+    private func follow(_ store: LibraryStore, _ playlistService: PlaylistService) {
+        store.changes
+            .sink { [weak self] in self?.apply($0) }
+            .store(in: &cancellables)
+        playlistService.updates
+            .sink { [weak self] update in
+                switch update {
+                case .created(let playlist): self?.playlists.insert(playlist)
+                case .changed(let playlist): self?.playlists.update(playlist)
+                }
+            }
+            .store(in: &cancellables)
     }
 
     // MARK: Loading
@@ -130,41 +158,95 @@ final class LibraryModel: ObservableObject {
         }
     }
 
-    func loadRecentlyPlayedIfNeeded() async {
-        if case .idle = recentlyPlayed { await reloadRecentlyPlayed() }
+    /// Try Again, after a list or part of it failed to load.
+    func retry(_ filter: LibraryFilter, sort: LibrarySort) async {
+        async let recent: Void = loadRecentlyPlayedIfNeeded()
+        await load(filter, sort: sort)
+        if sort == .recents {
+            switch filter {
+            case .playlists: await goOn(playlists)
+            case .albums: await goOn(albums)
+            case .artists: await goOn(artists)
+            case .podcasts: await goOn(shows)
+            }
+        }
+        await recent
     }
 
+    private func goOn<Item>(_ pager: LibraryPager<Item>) async {
+        if pager.loadingMoreFailed { await pager.loadMore() }
+    }
+
+    func loadRecentlyPlayedIfNeeded() async {
+        switch recentlyPlayed {
+        case .idle, .failed: await reloadRecentlyPlayed()
+        case .loading, .loaded: break
+        }
+    }
+
+    /// A refresh that fails keeps the shelf as it was.
     func reloadRecentlyPlayed() async {
         do {
             let items = try await loadRecentlyPlayed(api)
             recentlyPlayed = .loaded(Self.recentSongs(from: items))
         } catch {
             // Interrupted (the Library closed): left as it was, so the next visit tries again.
-            guard !error.isCancellation else { return }
+            guard !error.isCancellation, recentlyPlayed.value == nil else { return }
             recentlyPlayed = .failed(error.localizedDescription)
         }
     }
 
-    /// Pull to refresh: the shelf and the section showing.
+    /// Pull to refresh, or the Mac's Refresh: the shelf and the section showing.
     func refresh(_ filter: LibraryFilter, sort: LibrarySort) async {
         async let recent: Void = reloadRecentlyPlayed()
-        switch filter {
+        let failure = switch filter {
         case .playlists: await playlists.reload()
         case .albums: await albums.reload()
         case .artists: await artists.reload()
         case .podcasts: await shows.reload()
         }
         await recent
-        await load(filter, sort: sort)
+        if let failure {
+            // The list says so itself when it has nothing to show.
+            if hasLoaded(filter) { show(message: failure) }
+        } else {
+            await load(filter, sort: sort)
+        }
     }
 
-    /// Something was saved or removed: every list loads again the next time it shows.
-    func libraryChanged() {
-        playlists.markStale()
-        albums.markStale()
-        artists.markStale()
-        shows.markStale()
-        likedSongs.markStale()
+    func refreshLikedSongs() async {
+        if let failure = await likedSongs.reload(), likedSongs.state.value != nil {
+            show(message: failure)
+        }
+    }
+
+    private func hasLoaded(_ filter: LibraryFilter) -> Bool {
+        switch filter {
+        case .playlists: playlists.state.value != nil
+        case .albums: albums.state.value != nil
+        case .artists: artists.state.value != nil
+        case .podcasts: shows.state.value != nil
+        }
+    }
+
+    /// Something was saved or removed: what was removed leaves its list at once, and the list
+    /// something was added to asks for its newest items the next time it shows. The other lists
+    /// aren't affected.
+    func apply(_ change: LibraryChange) {
+        let uris = Set(change.uris)
+        func apply<Item>(to pager: LibraryPager<Item>, kind: String, uri: (Item) -> String) {
+            guard uris.contains(where: { $0.hasPrefix("spotify:\(kind):") }) else { return }
+            if change.saved {
+                pager.markStale()
+            } else {
+                pager.remove { uris.contains(uri($0)) }
+            }
+        }
+        apply(to: playlists, kind: "playlist", uri: \.uri)
+        apply(to: albums, kind: "album", uri: \.album.album.uri)
+        apply(to: artists, kind: "artist", uri: \.uri)
+        apply(to: shows, kind: "show", uri: \.show.uri)
+        apply(to: likedSongs, kind: "track", uri: \.track.playURI)
     }
 
     // MARK: Playing
@@ -200,6 +282,8 @@ final class LibraryModel: ObservableObject {
     func remove(uri: String) async {
         do {
             try await store.setSaved(false, uris: [uri])
+        } catch where error.isCancellation {
+            // Signed out meanwhile.
         } catch {
             show(message: error.localizedDescription)
         }
@@ -240,4 +324,9 @@ final class LibraryModel: ObservableObject {
         }
         return Array(sorted.map(\.element).filter { seen.insert($0.track.playURI).inserted }.prefix(recentlyPlayedCount))
     }
+}
+
+extension EnvironmentValues {
+    /// The Library's lists, for the pages pushed onto it.
+    @Entry var libraryModel: LibraryModel?
 }

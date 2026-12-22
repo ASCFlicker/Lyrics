@@ -64,9 +64,10 @@ struct AppShell: View {
                 }
             }
             Tab("Library", systemImage: "square.stack", value: AppTab.library) {
-                BrowseStack(path: $navigation.libraryPath, coordinator: coordinator, auth: auth) {
-                    LibraryView()
-                }
+                // Starts over with a new sign-in: the lists, and the error a session without
+                // access to them left, were the old one's.
+                LibrarySection(path: $navigation.libraryPath, coordinator: coordinator, auth: auth)
+                    .id(auth.signInGeneration)
             }
             Tab("Account", systemImage: "person.crop.circle", value: AppTab.account) {
                 BrowseStack(path: .constant([]), coordinator: coordinator, auth: auth) {
@@ -175,7 +176,7 @@ struct BrowseStack<Root: View>: View {
     var body: some View {
         NavigationStack(path: $path) {
             root
-                .appRouteDestinations()
+                .appRouteDestinations(signIn: auth.signInGeneration)
         }
         .onPreferenceChange(ToastClearanceKey.self) { toastClearance = $0 }
         .safeAreaInset(edge: .top, spacing: 0) {
@@ -230,6 +231,22 @@ struct BrowseStack<Root: View>: View {
             playbackError: coordinator.playbackError,
             confirmation: playService.confirmation
         )
+    }
+}
+
+/// The Library, with the model its pages share.
+private struct LibrarySection: View {
+    @Binding var path: [AppRoute]
+    let coordinator: PlaybackCoordinator
+    let auth: SpotifyAuthService
+
+    @StateObject private var model = LibraryModel()
+
+    var body: some View {
+        BrowseStack(path: $path, coordinator: coordinator, auth: auth) {
+            LibraryView(model: model)
+        }
+        .environment(\.libraryModel, model)
     }
 }
 

@@ -293,4 +293,75 @@ struct ArtistPageModelTests {
         await model.loadMore(.album)
         #expect(model.albums(in: .album).map(\.id) == ["al1", "al0", "alx"])
     }
+
+    @Test func unfollowingElsewhereShowsHere() async throws {
+        stubArtist(following: "[true]")
+        spotify.stub("DELETE", "me/library", .noContent)
+        let store = LibraryStore(api: spotify.api, isDemo: false)
+        let model = ArtistPageModel(id: "ar1", api: spotify.api, playService: PlayService(api: spotify.api) {}, store: store)
+        await model.load()
+        #expect(model.isFollowing == true)
+
+        try await store.setSaved(false, uris: ["spotify:artist:ar1"])
+
+        #expect(model.isFollowing == false)
+    }
+
+    @Test func aLateFollowAnswerDoesntUndoATap() async {
+        stubArtist()
+        spotify.stub("PUT", "me/library", .noContent)
+        let model = makeModel()
+        await model.load()
+
+        // Pull to refresh asks again, and Follow is tapped before it answers "no".
+        await spotify.tokens.hold()
+        let refresh = Task { await model.load() }
+        #expect(await waitUntil { await spotify.tokens.waiting == 2 })
+        let follow = Task { await model.toggleFollow() }
+        #expect(await waitUntil { await spotify.tokens.waiting == 3 })
+        await spotify.tokens.releaseAll()
+        await refresh.value
+        await follow.value
+
+        #expect(model.isFollowing == true)
+    }
+
+    @Test func refreshingNoticesAFollowMadeInSpotify() async {
+        stubArtist()
+        let model = makeModel()
+        await model.load()
+        #expect(model.isFollowing == false)
+
+        spotify.stub("GET", "me/library/contains", json: "[true]")
+        await model.load()
+
+        #expect(model.isFollowing == true)
+    }
+
+    @Test func theFollowButtonStaysWhenTheStoreLetsItsAnswerGo() async {
+        stubArtist(following: "[true]")
+        let store = LibraryStore(api: spotify.api, isDemo: false)
+        let model = ArtistPageModel(id: "ar1", api: spotify.api, playService: PlayService(api: spotify.api) {}, store: store)
+        await model.load()
+
+        store.remember((0..<LibraryStore.cacheLimit).map { "spotify:track:\($0)" }, saved: false)
+
+        #expect(model.isFollowing == true)
+        // And it's asked about again.
+        #expect(await waitUntil { store.savedState(for: "spotify:artist:ar1") == true })
+        #expect(spotify.requests("GET", "me/library/contains").count == 2)
+    }
+
+    @Test func theDemoArtistNeverCallsSpotify() async throws {
+        let model = ArtistPageModel(id: "demo-ar1", api: spotify.api, playService: PlayService(api: spotify.api) {}, isDemo: true)
+
+        await model.loadIfNeeded()
+
+        #expect(model.artist?.name == "The Testers")
+        #expect(model.albums(in: .album).map(\.id) == ["demo-al1"])
+        #expect(await waitUntil { model.isFollowing == true })
+        await model.toggleFollow()
+        #expect(model.isFollowing == false)
+        #expect(spotify.requests.isEmpty)
+    }
 }

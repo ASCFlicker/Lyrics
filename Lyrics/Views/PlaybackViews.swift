@@ -93,7 +93,7 @@ struct PlayerOptionsBar: View {
         }
         // Asks again if the answer goes missing mid-song, which would otherwise grey out the heart.
         .task(id: LikeCheck(uri: track.playURI, isNeeded: liked.needsCheck(track.playURI))) {
-            await liked.check(track.playURI)
+            await liked.checkUntilKnown(track.playURI)
         }
     }
 

@@ -1,4 +1,11 @@
+import Combine
 import Foundation
+
+/// A playlist this app created, or whose details it changed.
+enum PlaylistUpdate {
+    case created(SimplifiedPlaylist)
+    case changed(SimplifiedPlaylist)
+}
 
 /// Shared playlist state: who the signed-in user is (to tell which playlists they can edit),
 /// and creating playlists and adding songs to them. The playlist page, the "Add to Playlist"
@@ -9,6 +16,9 @@ final class PlaylistService: ObservableObject {
 
     /// Bumped whenever this app changes a playlist's songs, so an open playlist page can reload.
     @Published private(set) var changes: [String: Int] = [:]
+
+    /// Playlists created and changed here, for the Library's list.
+    let updates = PassthroughSubject<PlaylistUpdate, Never>()
 
     let api: SpotifyAPI
     private let signInGeneration: @MainActor () -> Int

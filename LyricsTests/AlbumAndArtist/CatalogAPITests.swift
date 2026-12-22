@@ -56,28 +56,4 @@ struct CatalogAPITests {
         #expect(ArtistAlbumGroup.appearsOn.rawValue == "appears_on")
         #expect(ArtistAlbumGroup.allCases == [.album, .single, .compilation, .appearsOn])
     }
-
-    @Test func followCheckGoesThroughLibraryContains() async throws {
-        spotify.stub("GET", "me/library/contains", json: "[true]")
-
-        let following = try await spotify.api.isFollowing(artistURI: "spotify:artist:ar1")
-
-        #expect(following)
-        let request = try #require(spotify.requests.first)
-        #expect(request.path == "me/library/contains")
-        #expect(request.query["uris"] == "spotify:artist:ar1")
-    }
-
-    @Test func followAndUnfollowUseLibraryPutAndDelete() async throws {
-        spotify.stub("PUT", "me/library", .noContent)
-        spotify.stub("DELETE", "me/library", .noContent)
-
-        try await spotify.api.setFollowing(true, artistURI: "spotify:artist:ar1")
-        try await spotify.api.setFollowing(false, artistURI: "spotify:artist:ar1")
-
-        #expect(spotify.requests.map(\.method) == ["PUT", "DELETE"])
-        #expect(spotify.requests.allSatisfy { $0.path == "me/library" && $0.query["uris"] == "spotify:artist:ar1" })
-        // The URI goes in the query, not the old per-type endpoints.
-        #expect(spotify.requests("PUT", "me/following").isEmpty)
-    }
 }

@@ -10,7 +10,14 @@ struct LibraryModelTests {
     func makeModel() -> (LibraryModel, LibraryStore) {
         let store = LibraryStore(api: spotify.api, isDemo: false)
         let playService = PlayService(api: spotify.api) {}
-        return (LibraryModel(api: spotify.api, playService: playService, store: store, isDemo: false), store)
+        let model = LibraryModel(
+            api: spotify.api,
+            playService: playService,
+            store: store,
+            playlistService: spotify.playlistService(),
+            isDemo: false
+        )
+        return (model, store)
     }
 
     func isIdle(_ state: LoadState<Void>) -> Bool {
@@ -80,19 +87,138 @@ struct LibraryModelTests {
         #expect(model.recentlyPlayed.value?.isEmpty == false)
     }
 
-    @Test func savingOrRemovingReloadsListsWhenNextShown() async {
+    @Test func savingAnAlbumReloadsOnlyTheAlbumsWhenNextShown() async throws {
         spotify.stub("GET", "me/albums", fixture: "saved_albums")
-        let (model, _) = makeModel()
+        spotify.stub("GET", "me/tracks", fixture: "saved_tracks")
+        spotify.stub("PUT", "me/library", .noContent)
+        let (model, store) = makeModel()
         await model.load(.albums, sort: .recents)
         await model.load(.albums, sort: .recents)
-        #expect(spotify.requests.count == 1)
+        await model.likedSongs.loadIfNeeded()
+        #expect(spotify.requests("GET", "me/albums").count == 1)
 
-        model.libraryChanged()
+        try await store.setSaved(true, uris: ["spotify:album:new"])
         await model.load(.albums, sort: .recents)
+        await model.likedSongs.loadIfNeeded()
 
-        #expect(spotify.requests.count == 2)
+        #expect(spotify.requests("GET", "me/albums").count == 2)
+        #expect(spotify.requests("GET", "me/tracks").count == 1)
         // Lists never shown stay unloaded.
         #expect(isIdle(model.playlists.state))
+    }
+
+    @Test func removingAnAlbumTakesItOutWithoutAskingAgain() async throws {
+        spotify.stub("GET", "me/albums", .json(LibraryTestData.savedAlbumsPage(["Alpha", "Beta", "Gamma"], hasNext: false)))
+        spotify.stub("DELETE", "me/library", .noContent)
+        let (model, store) = makeModel()
+        await model.load(.albums, sort: .recents)
+
+        try await store.setSaved(false, uris: ["spotify:album:al-Beta"])
+        await model.load(.albums, sort: .recents)
+
+        #expect(model.albums.items.map(\.album.album.name) == ["Alpha", "Gamma"])
+        #expect(model.albums.total == 2)
+        #expect(spotify.requests("GET", "me/albums").count == 1)
+    }
+
+    @Test func aRefusedRemovalLeavesTheList() async {
+        spotify.stub("GET", "me/albums", .json(LibraryTestData.savedAlbumsPage(["Alpha", "Beta"], hasNext: false)))
+        spotify.stub("DELETE", "me/library", .error(500))
+        let (model, _) = makeModel()
+        await model.load(.albums, sort: .recents)
+
+        await model.remove(uri: "spotify:album:al-Beta")
+
+        #expect(model.albums.items.count == 2)
+        #expect(model.message != nil)
+    }
+
+    @Test func playlistsMadeAndRenamedHereShowInTheList() async throws {
+        spotify.stub("GET", "me/playlists", fixture: "playlists_page")
+        let service = spotify.playlistService()
+        let model = LibraryModel(
+            api: spotify.api,
+            playService: PlayService(api: spotify.api) {},
+            store: LibraryStore(api: spotify.api, isDemo: false),
+            playlistService: service,
+            isDemo: false
+        )
+        await model.load(.playlists, sort: .recents)
+        var renamed = try #require(model.playlists.items.last)
+        var created = renamed
+        created.id = "new"
+        created.name = "Brand New"
+        renamed.name = "Renamed"
+
+        service.updates.send(.created(created))
+        service.updates.send(.changed(renamed))
+
+        #expect(model.playlists.items.map(\.id) == ["new", "pl1", "pl2"])
+        #expect(model.playlists.items.last?.name == "Renamed")
+        #expect(spotify.requests("GET", "me/playlists").count == 1)
+    }
+
+    @Test func aFailedRefreshKeepsTheListAndSaysWhy() async {
+        spotify.stub("GET", "me/albums", .fixture("saved_albums"), .error(500, message: "Oops"), .fixture("saved_albums"))
+        spotify.stub("GET", "me/player/recently-played", .fixture("recently_played"), .error(500, message: "Oops"))
+        let (model, _) = makeModel()
+        await model.load(.albums, sort: .recents)
+        await model.loadRecentlyPlayedIfNeeded()
+
+        await model.refresh(.albums, sort: .recents)
+
+        #expect(model.albums.items.map(\.album.id) == ["al2"])
+        #expect(model.albums.state.value != nil)
+        #expect(model.message?.contains("500") == true)
+        #expect(model.recentlyPlayed.value?.isEmpty == false)
+
+        // The next visit asks again.
+        await model.load(.albums, sort: .recents)
+        #expect(spotify.requests("GET", "me/albums").count == 3)
+    }
+
+    @Test func aFailedLikedSongsRefreshKeepsTheSongs() async {
+        spotify.stub("GET", "me/tracks", .fixture("saved_tracks"), .error(500, message: "Oops"))
+        let (model, _) = makeModel()
+        await model.likedSongs.loadIfNeeded()
+
+        await model.refreshLikedSongs()
+
+        #expect(!model.likedSongs.items.isEmpty)
+        #expect(model.likedSongs.state.value != nil)
+        #expect(model.message?.contains("500") == true)
+    }
+
+    @Test func tryAgainLoadsTheListAndTheShelf() async {
+        spotify.stub("GET", "me/albums", .error(500), .fixture("saved_albums"))
+        spotify.stub("GET", "me/player/recently-played", .error(500), .fixture("recently_played"))
+        let (model, _) = makeModel()
+        await model.load(.albums, sort: .recents)
+        await model.loadRecentlyPlayedIfNeeded()
+
+        await model.retry(.albums, sort: .recents)
+
+        #expect(model.albums.items.count == 1)
+        #expect(model.recentlyPlayed.value?.isEmpty == false)
+    }
+
+    @Test func tryAgainGoesOnWithAnAlphabeticalListThatStoppedShort() async {
+        spotify.stub(
+            "GET", "me/albums",
+            .json(LibraryTestData.savedAlbumsPage(["Beta"], hasNext: true)),
+            .error(500),
+            .json(LibraryTestData.savedAlbumsPage(["Alpha"], hasNext: false))
+        )
+        let (model, _) = makeModel()
+        await model.load(.albums, sort: .alphabetical)
+        #expect(model.albums.loadingMoreFailed)
+        #expect(model.albums.items.count == 1)
+
+        await model.retry(.albums, sort: .alphabetical)
+
+        #expect(model.albums.items.count == 2)
+        #expect(!model.albums.loadingMoreFailed)
+        #expect(spotify.requests("GET", "me/albums").count == 3)
     }
 
     @Test func likedSongsTellTheStoreTheyreSaved() async {
@@ -287,7 +413,13 @@ struct LibraryModelTests {
 
     @Test func demoLibraryNeverCallsSpotify() async {
         let store = LibraryStore(api: spotify.api, isDemo: true)
-        let model = LibraryModel(api: spotify.api, playService: PlayService(api: spotify.api) {}, store: store, isDemo: true)
+        let model = LibraryModel(
+            api: spotify.api,
+            playService: PlayService(api: spotify.api) {},
+            store: store,
+            playlistService: spotify.playlistService(),
+            isDemo: true
+        )
 
         for filter in LibraryFilter.allCases {
             await model.load(filter, sort: .alphabetical)

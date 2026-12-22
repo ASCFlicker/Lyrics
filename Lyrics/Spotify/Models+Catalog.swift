@@ -37,6 +37,19 @@ struct Page<Item: Decodable>: Decodable {
         self.cursors = cursors
     }
 
+    /// The page with its next link starting `count` items later (or earlier), after some were
+    /// added or removed ahead of it. Links that go by cursor stay as they are.
+    func movingNext(by count: Int) -> Page {
+        guard count != 0, let next, var link = URLComponents(string: next),
+              let index = link.queryItems?.firstIndex(where: { $0.name == "offset" }),
+              let offset = link.queryItems?[index].value.flatMap(Int.init)
+        else { return self }
+        link.queryItems?[index].value = String(max(0, offset + count))
+        var page = self
+        page.next = link.string
+        return page
+    }
+
     private enum CodingKeys: String, CodingKey {
         case items, next, offset, limit, total, cursors
     }

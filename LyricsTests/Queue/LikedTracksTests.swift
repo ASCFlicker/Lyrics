@@ -123,4 +123,35 @@ struct LikedTracksTests {
 
         #expect(!liked.needsCheck("spotify:local:Artist:Album:Song:180"))
     }
+
+    @Test func theHeartKeepsAskingUntilItKnows() async {
+        spotify.stub("GET", "me/library/contains", .error(500), .error(500), .json("[true]"))
+        let liked = LikedTracks(api: spotify.api, store: LibraryStore(api: spotify.api, isDemo: false))
+
+        await liked.checkUntilKnown("spotify:track:tr1", waits: [.milliseconds(1)])
+
+        #expect(liked.isSaved("spotify:track:tr1") == true)
+        #expect(spotify.requests("GET", "me/library/contains").count == 3)
+    }
+
+    @Test func theHeartStopsAskingWhenItsNotAllowed() async {
+        spotify.stub("GET", "me/library/contains", .error(403, message: "Insufficient client scope"))
+        let liked = LikedTracks(api: spotify.api, store: LibraryStore(api: spotify.api, isDemo: false))
+
+        await liked.checkUntilKnown("spotify:track:tr1", waits: [.milliseconds(1)])
+
+        #expect(spotify.requests("GET", "me/library/contains").count == 1)
+    }
+
+    @Test func theHeartStopsAskingWhenTheSongChanges() async {
+        spotify.stub("GET", "me/library/contains", .error(500))
+        let liked = LikedTracks(api: spotify.api, store: LibraryStore(api: spotify.api, isDemo: false))
+
+        let check = Task { await liked.checkUntilKnown("spotify:track:tr1", waits: [.seconds(60)]) }
+        #expect(await waitUntil { !spotify.requests.isEmpty })
+        check.cancel()
+        await check.value
+
+        #expect(spotify.requests.count == 1)
+    }
 }

@@ -20,6 +20,10 @@ enum AppRoute: Hashable {
     case album(id: String)
     case artist(id: String)
     case playlist(id: String)
+    /// Liked Songs, in the Library.
+    case likedSongs
+    /// Search's See All, for one type of result.
+    case searchCategory(SearchCategoryLoader)
 }
 
 /// Which section is showing and each browse section's stack of pages. In the environment
@@ -216,18 +220,27 @@ enum NowPlayingHandlePlacement {
 struct AppRouteDestination: View {
     let route: AppRoute
 
+    @Environment(\.libraryModel) private var library
+
     var body: some View {
         switch route {
         case .album(let id): AlbumView(id: id)
         case .artist(let id): ArtistView(id: id)
         case .playlist(let id): PlaylistView(id: id)
+        case .likedSongs:
+            if let library {
+                LibraryLikedSongsView(model: library, pager: library.likedSongs)
+            }
+        case .searchCategory(let loader): SearchCategoryView(loader: loader)
         }
     }
 }
 
 extension View {
-    /// Registers the app's routes on a navigation stack. `BrowseStack` does this already.
-    func appRouteDestinations() -> some View {
-        navigationDestination(for: AppRoute.self) { AppRouteDestination(route: $0) }
+    /// Registers the app's routes on a navigation stack. `BrowseStack` does this already. Open
+    /// pages start over with a new sign-in (`SpotifyAuthService.signInGeneration`), which may be
+    /// another account's.
+    func appRouteDestinations(signIn: Int = 0) -> some View {
+        navigationDestination(for: AppRoute.self) { AppRouteDestination(route: $0).id(signIn) }
     }
 }

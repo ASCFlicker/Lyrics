@@ -4,6 +4,9 @@ import Foundation
 /// `offset` as the list scrolls. Starts from the page the overview already has, so opening it
 /// costs no request until the user scrolls near the end. One request at a time, like
 /// `PagedLoader` (which can't be used here: search pages come wrapped in `{"tracks": …}`).
+///
+/// It goes in the navigation path (`AppRoute.searchCategory`), so the list is still there,
+/// scrolled where it was, on the way back from a page opened from it.
 @MainActor
 @Observable
 final class SearchCategoryLoader {
@@ -23,6 +26,8 @@ final class SearchCategoryLoader {
 
     /// Starts loading more this many rows before the end.
     static let prefetchDistance = 3
+    /// Pages in a row with nothing new before waiting for the next scroll.
+    static let maxPagesWithoutNew = 4
 
     init(query: String, type: SearchType, firstPage: SearchPage? = nil, api: SpotifyAPI = .shared) {
         self.query = query
@@ -67,17 +72,24 @@ final class SearchCategoryLoader {
         await loadMore()
     }
 
+    /// Loads the next page, and the one after while a page only repeats what's shown: no new
+    /// row would appear then to ask for it.
     func loadMore() async {
-        guard let offset = nextOffset, offset > 0, !isLoadingMore, state.value != nil else { return }
+        guard hasMore, !isLoadingMore, state.value != nil else { return }
         let generation = generation
         isLoadingMore = true
         defer { if generation == self.generation { isLoadingMore = false } }
-        do {
-            let page = try await fetch(offset: offset)
-            guard generation == self.generation else { return }
-            apply(page, replacing: false)
-        } catch {
-            // Leaves the list as it is; scrolling to the end tries again.
+        let count = items.count
+        for _ in 0..<Self.maxPagesWithoutNew {
+            guard items.count == count, let offset = nextOffset, offset > 0 else { return }
+            do {
+                let page = try await fetch(offset: offset)
+                guard generation == self.generation else { return }
+                apply(page, replacing: false)
+            } catch {
+                // Leaves the list as it is; scrolling to the end tries again.
+                return
+            }
         }
     }
 
@@ -92,5 +104,16 @@ final class SearchCategoryLoader {
         items = replacing ? fresh : items + fresh
         total = page.total ?? total
         nextOffset = page.nextOffset
+    }
+}
+
+// By identity, so the navigation path can hold it.
+extension SearchCategoryLoader: Hashable {
+    nonisolated static func == (lhs: SearchCategoryLoader, rhs: SearchCategoryLoader) -> Bool {
+        lhs === rhs
+    }
+
+    nonisolated func hash(into hasher: inout Hasher) {
+        hasher.combine(ObjectIdentifier(self))
     }
 }

@@ -31,11 +31,19 @@ final class AlbumPageModel: ObservableObject {
     private var interruptedPaging: (page: Page<Track>, pages: Int)?
     /// Where paging failed with a non-cancellation error, so "Try Again" resumes from there.
     private var failedPaging: (page: Page<Track>, pages: Int)?
+    /// The last page of the tracks shown, to go on from if a refresh fails.
+    private var lastPaging: (page: Page<Track>, pages: Int)?
+    private let isDemo: Bool
 
-    init(id: String, api: SpotifyAPI = .shared, playService: PlayService? = nil) {
+    init(id: String, api: SpotifyAPI = .shared, playService: PlayService? = nil, isDemo: Bool? = nil) {
         self.id = id
         self.api = api
         self.playService = playService ?? .shared
+        #if DEBUG
+        self.isDemo = isDemo ?? DemoSong.isActive
+        #else
+        self.isDemo = isDemo ?? false
+        #endif
     }
 
     func loadIfNeeded() async {
@@ -56,11 +64,12 @@ final class AlbumPageModel: ObservableObject {
         isLoadingMoreTracks = false
         if album == nil { state = .loading }
         do {
-            let full = try await api.album(id: id)
+            let full = try await fetchAlbum()
             guard generation == self.generation else { return }
             album = full.album
             tracks = full.tracksWithAlbum
             hasAllTracks = !full.tracks.hasMore
+            lastPaging = (full.tracks, 1)
             state = .loaded(())
             await loadRemainingTracks(after: full.tracks, pages: 1, album: full.album, generation: generation)
         } catch {
@@ -68,11 +77,31 @@ final class AlbumPageModel: ObservableObject {
             if error.isCancellation {
                 // The page went away before the album came. That isn't a failure: the next
                 // `loadIfNeeded` starts over.
-                if album == nil { state = .idle }
+                if album == nil { state = .idle } else { interruptedPaging = unfinishedPaging }
             } else if album == nil {
                 state = .failed(error.localizedDescription)
+            } else if let unfinishedPaging {
+                // The album stays as it was, with the way to its missing tracks.
+                failedPaging = unfinishedPaging
+                canRetryMoreTracks = true
             }
         }
+    }
+
+    /// Where the tracks shown stop, when some are missing.
+    private var unfinishedPaging: (page: Page<Track>, pages: Int)? {
+        guard !hasAllTracks, let lastPaging, lastPaging.page.hasMore, lastPaging.pages < Self.maxTrackPages else { return nil }
+        return lastPaging
+    }
+
+    private func fetchAlbum() async throws -> FullAlbum {
+        #if DEBUG
+        if isDemo {
+            guard let album = LibraryDemo.album(id: id) else { throw SpotifyAPIError.server(404, "Not in the demo") }
+            return album
+        }
+        #endif
+        return try await api.album(id: id)
     }
 
     func retryRemainingTracks() async {
@@ -117,6 +146,7 @@ final class AlbumPageModel: ObservableObject {
             tracks += next.items.map { $0.inAlbum(album) }
             page = next
             pages += 1
+            lastPaging = (page, pages)
         }
         hasAllTracks = !page.hasMore
     }
