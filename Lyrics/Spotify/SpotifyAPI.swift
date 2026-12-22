@@ -16,6 +16,10 @@ actor SpotifyAPI {
     /// here, since sending them anyway would only extend the limit. Spotify's limit covers the
     /// whole app, so every request shares it.
     private var rateLimitedUntil = Date.distantPast
+    /// The same for a used-up quota (a 429 with reason `QUOTA_EXCEEDED`), by endpoint family.
+    /// Quotas count per group of endpoints and can last hours, so one that search used up
+    /// shouldn't stop the player.
+    private var quotaExceededUntil: [String: Date] = [:]
 
     /// Tests pass a stubbed session and token provider; the app uses the defaults.
     init(session: URLSession = .shared, tokens: any SpotifyAccessTokenProvider = SpotifyAuthTokens()) {
@@ -148,12 +152,36 @@ actor SpotifyAPI {
         return try decoder.decode(T.self, from: data)
     }
 
+    /// Sends the request, once more with a fresh token if Spotify no longer takes the first
+    /// (access revoked, or the clock was off when it was saved). A 401 means nothing was done,
+    /// so repeating even a POST is safe.
     private func perform(_ method: String, url: URL, body: Data?) async throws -> Data {
-        guard Date() >= rateLimitedUntil else {
-            throw SpotifyAPIError.rateLimited(seconds: Int(rateLimitedUntil.timeIntervalSinceNow.rounded(.up)))
-        }
+        try checkLimits(for: url)
         let token = try await tokens.validAccessToken()
-        var request = URLRequest(url: url)
+        let (data, http) = try await respond(to: method, url: url, body: body, token: token)
+        guard http.statusCode == 401 else {
+            return try result(data, http, url: url)
+        }
+        await tokens.invalidate(token)
+        let fresh = try await tokens.validAccessToken()
+        try checkLimits(for: url)
+        let (retried, response) = try await respond(to: method, url: url, body: body, token: fresh)
+        // The fresh token is left alone, or a token Spotify keeps refusing would be refreshed
+        // with every request.
+        guard response.statusCode != 401 else { throw SpotifyAPIError.unauthorized }
+        return try result(retried, response, url: url)
+    }
+
+    /// Fails while Spotify has asked the app, or this kind of request, to wait.
+    private func checkLimits(for url: URL) throws {
+        let until = max(rateLimitedUntil, quotaExceededUntil[Self.family(of: url)] ?? .distantPast)
+        guard Date() >= until else {
+            throw SpotifyAPIError.rateLimited(seconds: Int(until.timeIntervalSinceNow.rounded(.up)))
+        }
+    }
+
+    private func respond(to method: String, url: URL, body: Data?, token: String) async throws -> (Data, HTTPURLResponse) {
+        var request = URLRequest(url: url, timeoutInterval: Self.timeout(for: method, url: url))
         request.httpMethod = method
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         if let body {
@@ -163,22 +191,51 @@ actor SpotifyAPI {
             // Spotify rejects body-less PUT/POST without a Content-Length.
             request.httpBody = Data()
         }
-
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else {
             throw SpotifyAPIError.badResponse
         }
+        return (data, http)
+    }
 
-        if http.statusCode == 401 {
-            // Spotify no longer takes this token (access revoked, or the clock was off when it
-            // was saved), so make the next call refresh it rather than reuse it until it expires.
-            await tokens.invalidate(token)
-            throw SpotifyAPIError.unauthorized
+    /// `url`'s path under the API's base URL.
+    private static func path(of url: URL) -> String {
+        let base = baseURL.path.hasSuffix("/") ? baseURL.path : baseURL.path + "/"
+        return url.path.hasPrefix(base) ? String(url.path.dropFirst(base.count)) : url.path
+    }
+
+    /// Which endpoints share a quota with `url`, as near as can be told, since Spotify doesn't
+    /// say: `search`, `me/player`, `me/library`, `playlists` and so on.
+    static func family(of url: URL) -> String {
+        let parts = path(of: url).split(separator: "/")
+        return parts.prefix(parts.first == "me" ? 2 : 1).joined(separator: "/")
+    }
+
+    /// How long to wait on a stalled connection. The player is asked every second, and what it
+    /// shows waits for the answer, so a stalled request shouldn't hold it for URLSession's whole
+    /// minute. A request that changes something may have been carried out before it timed out,
+    /// so only the player settings, which are safe to send twice, get a short wait.
+    static func timeout(for method: String, url: URL) -> TimeInterval {
+        let path = path(of: url)
+        switch method {
+        case "GET": return path == "me" || path.hasPrefix("me/player") ? 10 : 20
+        case "PUT": return path.hasPrefix("me/player") ? 15 : 30
+        default: return 30
         }
+    }
 
+    private func result(_ data: Data, _ http: HTTPURLResponse, url: URL) throws -> Data {
         if http.statusCode == 429 {
             let wait = http.value(forHTTPHeaderField: "Retry-After").flatMap(TimeInterval.init) ?? 5
-            rateLimitedUntil = Date().addingTimeInterval(wait)
+            let until = Date().addingTimeInterval(wait)
+            let reason = (try? decoder.decode(SpotifyErrorResponse.self, from: data))?.error.reason
+            // Never sooner than an earlier answer asked for.
+            if reason == "QUOTA_EXCEEDED" {
+                let family = Self.family(of: url)
+                quotaExceededUntil[family] = max(quotaExceededUntil[family] ?? .distantPast, until)
+            } else {
+                rateLimitedUntil = max(rateLimitedUntil, until)
+            }
             throw SpotifyAPIError.rateLimited(seconds: Int(wait.rounded(.up)))
         }
 
@@ -278,7 +335,19 @@ enum SpotifyAPIError: LocalizedError, Equatable {
         case .server(let code, let body): return "Spotify error \(code): \(body)"
         case .premiumRequired: return "Playback control needs Spotify Premium"
         case .noActiveDevice: return "Open Spotify on a device first"
-        case .rateLimited(let seconds): return "Spotify asked the app to slow down; trying again in \(max(1, seconds)) s"
+        case .rateLimited(let seconds): return "\(Self.rateLimitedPrefix); trying again in \(Self.wait(seconds: seconds))"
+        }
+    }
+
+    /// How the rate limit message starts, whatever the wait.
+    static let rateLimitedPrefix = "Spotify asked the app to slow down"
+
+    /// "45 s", "12 min", or "about 11 hours": a used-up quota can take that long.
+    static func wait(seconds: Int) -> String {
+        switch seconds {
+        case ..<120: "\(max(1, seconds)) s"
+        case ..<7200: "\(Int((Double(seconds) / 60).rounded(.up))) min"
+        default: "about \(Int((Double(seconds) / 3600).rounded())) hours"
         }
     }
 }

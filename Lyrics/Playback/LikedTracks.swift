@@ -22,6 +22,7 @@ final class LikedTracks {
     private let store: LibraryStore?
     /// Checks in flight, so asking twice sends one request.
     private var checking: Set<String> = []
+    @ObservationIgnored private let errorTimer = MessageTimer()
 
     init(api: SpotifyAPI = .shared, store: LibraryStore? = nil) {
         self.api = api
@@ -87,10 +88,7 @@ final class LikedTracks {
 
     private func show(error message: String) {
         errorMessage = message
-        Task {
-            try? await Task.sleep(for: .seconds(4))
-            if errorMessage == message { errorMessage = nil }
-        }
+        errorTimer.shown(message) { [weak self] in self?.errorMessage = nil }
     }
 
     /// Forgets every answer, as after logging out.

@@ -40,13 +40,8 @@ final class PlayService: ObservableObject {
     private let upNext: UpNext?
     /// Run after each command that changed playback; the app's makes Now Playing poll soon.
     private let onPlaybackChanged: @MainActor () -> Void
-    /// How long a confirmation and an error stay up.
-    private let confirmationDuration: Duration
-    private let errorDuration: Duration
-    /// Go up with each message shown, so a message shown again (such as "Added to queue" for a
-    /// second song) stays its full time rather than going when the first one's time is up.
-    private var confirmationCount = 0
-    private var errorCount = 0
+    private let confirmationTimer: MessageTimer
+    private let errorTimer: MessageTimer
     private let logger = Logger(subsystem: "lyrics.app", category: "PlayService")
 
     /// Spotify plays at most this many URIs passed as a list, so longer lists are cut to a window
@@ -65,8 +60,8 @@ final class PlayService: ObservableObject {
         self.upNext = upNext
         self.deviceResolver = deviceResolver ?? NoActiveDeviceResolver()
         self.onPlaybackChanged = onPlaybackChanged
-        self.confirmationDuration = confirmationDuration
-        self.errorDuration = errorDuration
+        confirmationTimer = MessageTimer(confirmationDuration)
+        errorTimer = MessageTimer(errorDuration)
     }
 
     // MARK: Commands
@@ -230,21 +225,11 @@ final class PlayService: ObservableObject {
 
     private func show(error message: String) {
         errorMessage = message
-        errorCount += 1
-        let count = errorCount
-        Task { [errorDuration] in
-            try? await Task.sleep(for: errorDuration)
-            if errorCount == count { errorMessage = nil }
-        }
+        errorTimer.shown(message) { [weak self] in self?.errorMessage = nil }
     }
 
     private func show(confirmation message: String) {
         confirmation = message
-        confirmationCount += 1
-        let count = confirmationCount
-        Task { [confirmationDuration] in
-            try? await Task.sleep(for: confirmationDuration)
-            if confirmationCount == count { confirmation = nil }
-        }
+        confirmationTimer.shown(message) { [weak self] in self?.confirmation = nil }
     }
 }

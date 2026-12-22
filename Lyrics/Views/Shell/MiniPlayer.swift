@@ -30,7 +30,8 @@ struct MiniPlayer: View {
                     .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
-                .accessibilityElement(children: .ignore)
+                // On the button itself: an element of its own would lose the button's press on
+                // the Mac.
                 .accessibilityLabel("Now playing: \(track.name), \(track.artistNames)")
                 .accessibilityHint("Opens Now Playing")
 

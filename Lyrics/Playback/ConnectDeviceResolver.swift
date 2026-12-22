@@ -26,12 +26,19 @@ final class ConnectDeviceResolver: ActiveDeviceResolver {
     }
 
     func resolveNoActiveDevice() async -> String? {
+        await resolveNoActiveDevice(canAsk: true)
+    }
+
+    /// `canAsk` false gives up rather than show the picker, for a play button outside the app's
+    /// own window (the floating lyrics), where nobody would see it.
+    func resolveNoActiveDevice(canAsk: Bool) async -> String? {
         await store.refresh(force: true)
         let candidates = store.playableDevices
         let device: ConnectDevice
         if candidates.count == 1 {
             device = candidates[0]
         } else {
+            guard canAsk else { return nil }
             // A second play while the picker is up gives up rather than stacking pickers.
             guard !isChoosing else { return nil }
             isChoosing = true

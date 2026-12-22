@@ -272,15 +272,25 @@ struct DeviceButton: View {
                 DevicePicker(store: store, onClose: { isPickerShown = false })
                     .presentationDetents([.medium, .large])
             }
-            // A new song is a good moment to check, as playback may have moved with it.
-            .task(id: player.track?.id) {
-                while !Task.isCancelled {
-                    if Self.canAskSpotify {
-                        await store.refresh()
-                    }
+            // A new song is a good moment to check, as playback may have moved with it, and so is
+            // coming back on screen. A hidden window doesn't end this by itself.
+            .task(id: RefreshKey(trackID: player.track?.id, isOutOfSight: player.isInBackground)) {
+                while !Task.isCancelled, Self.refreshes(isSignedIn: Self.canAskSpotify, isOutOfSight: player.isInBackground) {
+                    await store.refresh()
                     try? await Task.sleep(for: Self.refreshInterval)
                 }
             }
+    }
+
+    private struct RefreshKey: Equatable {
+        let trackID: String?
+        let isOutOfSight: Bool
+    }
+
+    /// Whether to keep the list fresh: someone is signed in, and the button can be seen (the
+    /// app may be running unseen for the floating lyrics or Up Next).
+    nonisolated static func refreshes(isSignedIn: Bool, isOutOfSight: Bool) -> Bool {
+        isSignedIn && !isOutOfSight
     }
 
     /// The playing device's name, on iPad and in Mac windows with room for it. iPhones, narrow
@@ -404,7 +414,9 @@ final class DevicePickerPresenter: DeviceChooser {
 
             #if os(macOS)
             let host = NSHostingController(rootView: picker)
-            guard let window = NSApp.keyWindow ?? NSApp.mainWindow ?? NSApp.windows.first(where: \.isVisible),
+            // Not over the floating lyrics, which are a panel.
+            let windows = [NSApp.keyWindow, NSApp.mainWindow].compactMap { $0 } + NSApp.windows.filter(\.isVisible)
+            guard let window = windows.first(where: { !($0 is NSPanel) }),
                   let presenter = window.contentViewController
             else {
                 session.finish(nil)

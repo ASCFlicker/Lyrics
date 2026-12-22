@@ -57,6 +57,7 @@ final class LibraryModel: ObservableObject {
     /// Songs on the "Recently played" shelf.
     nonisolated static let recentlyPlayedCount = 12
 
+    private let messageTimer = MessageTimer()
     private let api: SpotifyAPI
     private let playService: PlayService
     private let store: LibraryStore
@@ -210,10 +211,7 @@ final class LibraryModel: ObservableObject {
 
     private func show(message: String) {
         self.message = message
-        Task {
-            try? await Task.sleep(for: .seconds(4))
-            if self.message == message { self.message = nil }
-        }
+        messageTimer.shown(message) { [weak self] in self?.message = nil }
     }
 
     // MARK: Helpers

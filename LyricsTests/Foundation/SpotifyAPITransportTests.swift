@@ -113,6 +113,88 @@ struct SpotifyAPITransportTests {
         #expect(spotify.requests.count == 1)
     }
 
+    @Test func anExpiredTokenIsReplacedAndTheRequestSentAgain() async throws {
+        spotify.stub("GET", "me", .error(401), .json(#"{"id": "me"}"#))
+        spotify.stub("POST", "me/player/next", .error(401), .noContent)
+
+        #expect(try await spotify.api.currentUser()?.id == "me")
+        try await spotify.api.next()
+
+        #expect(spotify.requests("GET", "me").count == 2)
+        #expect(spotify.requests("POST", "me/player/next").count == 2)
+        #expect(await spotify.tokens.invalidated.count == 2)
+    }
+
+    @Test func aFreshTokenRefusedTooIsLeftAlone() async throws {
+        spotify.stub("POST", "me/player/next", .error(401))
+
+        await #expect(throws: SpotifyAPIError.unauthorized) { try await spotify.api.next() }
+
+        #expect(spotify.requests.count == 2)
+        #expect(await spotify.tokens.invalidated.count == 1)
+    }
+
+    @Test func aUsedUpQuotaStopsOnlyItsOwnEndpoints() async throws {
+        spotify.stub("GET", "search", .rateLimited(retryAfter: 3600, reason: "QUOTA_EXCEEDED"))
+        spotify.stub("GET", "me/player", .noContent)
+        func search() async throws { _ = try await spotify.api.send("GET", "search") }
+
+        await #expect(throws: SpotifyAPIError.rateLimited(seconds: 3600)) { try await search() }
+
+        // The player carries on; search waits.
+        #expect(try await spotify.api.playbackState() == nil)
+        await #expect(throws: SpotifyAPIError.self) { try await search() }
+        #expect(spotify.requests("GET", "search").count == 1)
+        #expect(spotify.requests("GET", "me/player").count == 1)
+    }
+
+    @Test func aShortWaitDoesntCutALongOneShort() async throws {
+        spotify.stub("GET", "me", .rateLimited(retryAfter: 3600))
+        spotify.stub("GET", "me/player", .rateLimited(retryAfter: 1))
+        await spotify.tokens.hold()
+        // Both on their way before either is answered.
+        let long = Task { try? await spotify.api.currentUser() }
+        let short = Task { try? await spotify.api.playbackState() }
+        #expect(await waitUntil { await spotify.tokens.waiting == 2 })
+        await spotify.tokens.releaseAll()
+        _ = await (long.value, short.value)
+
+        do {
+            _ = try await spotify.api.devices()
+            Issue.record("Still limited")
+        } catch SpotifyAPIError.rateLimited(let seconds) {
+            #expect(seconds > 3000)
+        }
+    }
+
+    @Test(arguments: [
+        ("search?q=a", "search"), ("me", "me"), ("me/player/queue", "me/player"),
+        ("me/library/contains", "me/library"), ("playlists/x/items", "playlists")
+    ])
+    func endpointFamilies(path: String, family: String) throws {
+        let url = try #require(URL(string: path, relativeTo: SpotifyAPI.baseURL))
+        #expect(SpotifyAPI.family(of: url) == family)
+    }
+
+    @Test func aLongWaitIsSaidInMinutesOrHours() {
+        #expect(SpotifyAPIError.wait(seconds: 0) == "1 s")
+        #expect(SpotifyAPIError.wait(seconds: 45) == "45 s")
+        #expect(SpotifyAPIError.wait(seconds: 700) == "12 min")
+        #expect(SpotifyAPIError.wait(seconds: 40_000) == "about 11 hours")
+    }
+
+    @Test func aStalledPlayerRequestGivesUpSoon() async throws {
+        spotify.stub("GET", "me/player", .noContent)
+        spotify.stub("PUT", "me/player/pause", .noContent)
+        spotify.stub("POST", "me/player/queue", .noContent)
+        _ = try await spotify.api.playbackState()
+        try await spotify.api.pause()
+        try await spotify.api.addToQueue(uri: "spotify:track:a")
+
+        // Queueing may have worked before it timed out, so it isn't hurried.
+        #expect(spotify.requests.map(\.timeout) == [10, 15, 30])
+    }
+
     @Test(arguments: [
         ("NO_ACTIVE_DEVICE", SpotifyAPIError.noActiveDevice),
         ("PREMIUM_REQUIRED", SpotifyAPIError.premiumRequired)

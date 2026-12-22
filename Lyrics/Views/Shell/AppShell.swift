@@ -38,8 +38,12 @@ struct AppShell: View {
                 // Now Playing starts it too, but the app may open on another section one day.
                 coordinator.start()
             }
-            .onChange(of: [coordinator.track?.id, coordinator.playerStatus], initial: true) {
-                navigation.settleLaunch(hasSong: coordinator.track != nil, playerStatus: coordinator.playerStatus)
+            .onChange(of: [coordinator.track?.id, coordinator.playerStatus, coordinator.playerHasAnswered.description], initial: true) {
+                navigation.settleLaunch(
+                    hasSong: coordinator.track != nil,
+                    playerStatus: coordinator.playerStatus,
+                    hasAnswered: coordinator.playerHasAnswered
+                )
             }
             #if os(iOS)
             .onChange(of: navigation.isNowPlayingExpanded) { _, expanded in
@@ -187,9 +191,9 @@ struct BrowseStack<Root: View>: View {
             }
         }
         .overlay(alignment: .top) {
-            if let message = playService.errorMessage ?? playService.confirmation {
+            if let message {
                 let page = ToastPlacement.leftPageWidth(creaseX: creaseX, span: span)
-                Toast(text: message, isError: playService.errorMessage != nil)
+                Toast(text: message.text, isError: message.isError)
                     .frame(maxWidth: page ?? .infinity)
                     .frame(maxWidth: .infinity, alignment: page == nil ? .center : .leading)
                     .padding(.top, 8 + ToastClearanceKey.inset(clearBelow: toastClearance, top: safeTop))
@@ -217,7 +221,29 @@ struct BrowseStack<Root: View>: View {
             isKeyboardUp = false
         }
         #endif
-        .animation(.easeInOut(duration: 0.25), value: playService.errorMessage ?? playService.confirmation)
+        .animation(.easeInOut(duration: 0.25), value: message)
+    }
+
+    private var message: ToastMessage? {
+        ToastMessage.shown(
+            error: playService.errorMessage,
+            playbackError: coordinator.playbackError,
+            confirmation: playService.confirmation
+        )
+    }
+}
+
+/// What a browse section's toast says. Playback errors come from the player's controls, such as
+/// the mini player's or the Mac's Playback menu; Now Playing shows those by its own controls.
+struct ToastMessage: Equatable {
+    let text: String
+    let isError: Bool
+
+    static func shown(error: String?, playbackError: String?, confirmation: String?) -> ToastMessage? {
+        if let error = error ?? playbackError {
+            return ToastMessage(text: error, isError: true)
+        }
+        return confirmation.map { ToastMessage(text: $0, isError: false) }
     }
 }
 

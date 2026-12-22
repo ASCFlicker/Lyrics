@@ -52,6 +52,12 @@ struct PlayerOptions: Equatable {
     var canSetVolume: Bool {
         device?.supportsVolume == true && device?.volumePercent != nil
     }
+
+    /// The device's volume, 0 to 100.
+    var volumePercent: Int? {
+        get { device?.volumePercent }
+        set { device?.volumePercent = newValue }
+    }
 }
 
 /// Spotify's `repeat_state`.

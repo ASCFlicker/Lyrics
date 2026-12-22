@@ -60,13 +60,28 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         guard !RootView.isHostingTests else { return }
         // The floating lyrics come back if they were up when the app quit.
-        MainActor.assumeIsolated { LyricsMiniWindowController.shared.restoreIfNeeded() }
+        MainActor.assumeIsolated {
+            LyricsMiniWindowController.shared.restoreIfNeeded()
+            TextCursorShortcut.install()
+        }
     }
 
     /// Closing the window quits, since there's nothing left to show, unless the floating
     /// lyrics are still up.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         MainActor.assumeIsolated { !LyricsMiniWindowController.shared.isShown }
+    }
+
+    /// Songs held in Up Next need the app, so Spotify gets the first of them before it goes.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        MainActor.assumeIsolated {
+            guard !RootView.isHostingTests, UpNext.shared.needsHandOffBeforeQuitting else { return .terminateNow }
+            Task { @MainActor in
+                await UpNext.shared.handOffBeforeQuitting()
+                sender.reply(toApplicationShouldTerminate: true)
+            }
+            return .terminateLater
+        }
     }
 }
 
@@ -86,6 +101,35 @@ private struct PlaybackCommands: View {
                 .keyboardShortcut(.leftArrow)
         }
         .disabled(coordinator.track == nil || !auth.canControlPlayback)
+    }
+}
+
+/// ⌘→ and ⌘← skip songs, as in Music, but in a text field they move the cursor to the end or
+/// start of the line. The menu gets shortcuts before the field does (and keeps them even while
+/// its items are disabled), so these keys go to the field first.
+enum TextCursorShortcut {
+    @MainActor private static var monitor: Any?
+
+    @MainActor
+    static func install() {
+        guard monitor == nil else { return }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            let handled = MainActor.assumeIsolated {
+                guard let editor = event.window?.firstResponder as? NSTextView, editor.isEditable,
+                      movesCursor(keyCode: event.keyCode, modifiers: event.modifierFlags)
+                else { return false }
+                editor.keyDown(with: event)
+                return true
+            }
+            return handled ? nil : event
+        }
+    }
+
+    /// Whether a key press is ⌘← or ⌘→, with no other modifier.
+    nonisolated static func movesCursor(keyCode: UInt16, modifiers: NSEvent.ModifierFlags) -> Bool {
+        let leftArrow: UInt16 = 123, rightArrow: UInt16 = 124
+        return (keyCode == leftArrow || keyCode == rightArrow)
+            && modifiers.intersection([.command, .shift, .option, .control]) == .command
     }
 }
 #endif

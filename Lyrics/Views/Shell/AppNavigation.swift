@@ -85,9 +85,15 @@ final class AppNavigation {
             selection = lastBrowseTab
         }
         switch selection {
-        case .search: searchPath.append(route)
-        case .library, .nowPlaying, .account: libraryPath.append(route)
+        case .search: Self.push(route, onto: &searchPath)
+        case .library, .nowPlaying, .account: Self.push(route, onto: &libraryPath)
         }
+    }
+
+    /// Adds `route`, unless it's the page already on top: opening the playing song's album
+    /// twice shouldn't take two Backs to leave.
+    private static func push(_ route: AppRoute, onto path: inout [AppRoute]) {
+        if path.last != route { path.append(route) }
     }
 
     func showNowPlaying() {
@@ -107,13 +113,14 @@ final class AppNavigation {
 
     /// iPhone, once after launch: the app opens with the player up, which suits a song that's
     /// already playing. When Spotify says nothing is, the player goes down to Library instead
-    /// of sitting on "Nothing playing". After a song shows up, or the player is moved by hand,
-    /// this does nothing.
-    func settleLaunch(hasSong: Bool, playerStatus: String?) {
+    /// of sitting on "Nothing playing". Until Spotify has answered, the status is only why it
+    /// couldn't be asked (offline for a moment, say), so the player waits. After a song shows up,
+    /// or the player is moved by hand, this does nothing.
+    func settleLaunch(hasSong: Bool, playerStatus: String?, hasAnswered: Bool = true) {
         guard isSettlingLaunch else { return }
         if hasSong {
             isSettlingLaunch = false
-        } else if playerStatus != nil {
+        } else if hasAnswered, playerStatus != nil {
             hideNowPlaying()
         }
     }

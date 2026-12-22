@@ -19,6 +19,12 @@ struct InstrumentalBreak: Equatable {
     let end: TimeInterval
 }
 
+/// What decides the order songs play in, besides the queue itself.
+private struct PlayingOrder: Equatable {
+    let shuffle: Bool
+    let contextURI: String?
+}
+
 /// The playback position, published on its own so only the progress bar redraws as it ticks.
 @MainActor
 final class PlaybackClock: ObservableObject {
@@ -46,6 +52,8 @@ final class PlaybackCoordinator: ObservableObject {
     @Published private(set) var canRetryLyrics = false
     /// Spotify polling error or idle message, shown when there is no track.
     @Published private(set) var playerStatus: String?
+    /// Spotify has answered since sign-in, so an idle `playerStatus` is what it said.
+    @Published private(set) var playerHasAnswered = false
     @Published private(set) var accountName: String?
     @Published private(set) var playbackError: String?
     /// The language most of the lyrics are in.
@@ -88,6 +96,23 @@ final class PlaybackCoordinator: ObservableObject {
             }
             .store(in: &cancellables)
 
+        // What's next depends on these too, whether changed here or in Spotify.
+        player.$options
+            .map { options in options.map { PlayingOrder(shuffle: $0.shuffle, contextURI: $0.context?.uri) } }
+            .removeDuplicates()
+            .scan((before: PlayingOrder?.none, now: PlayingOrder?.none)) { ($0.now, $1) }
+            .sink { change in
+                if change.before != nil, change.now != nil { PlayerQueue.shared.orderChanged() }
+            }
+            .store(in: &cancellables)
+
+        player.$hasAnswered
+            .removeDuplicates()
+            .sink { [weak self] answered in
+                self?.playerHasAnswered = answered
+            }
+            .store(in: &cancellables)
+
         player.$accountName
             .sink { [weak self] name in
                 self?.accountName = name
@@ -111,13 +136,15 @@ final class PlaybackCoordinator: ObservableObject {
             }
             .store(in: &cancellables)
 
-        // Ensure revoked sessions (400/401 on token refresh) stop playback and clear caches just like manual logout.
+        // Revoked sessions (400/401 on token refresh) stop playback and clear caches just like a
+        // manual logout, except that the songs queued in the app wait for the same person to
+        // sign in again.
         SpotifyAuthService.shared.$isAuthenticated
             .removeDuplicates()
             .dropFirst()
             .sink { [weak self] authenticated in
                 if !authenticated {
-                    self?.stop()
+                    self?.stop(keepingUpNext: SpotifyAuthService.shared.sessionEnded)
                 }
             }
             .store(in: &cancellables)
@@ -149,7 +176,10 @@ final class PlaybackCoordinator: ObservableObject {
         }
     }
 
-    func stop() {
+    /// Stops following Spotify and forgets the account's things. `keepingUpNext` when the session
+    /// ended by itself: the songs queued in the app then wait to see who signs in next, and stay
+    /// if it's the same account.
+    func stop(keepingUpNext: Bool = false) {
         tickTask?.cancel()
         tickTask = nil
         upNextTask?.cancel()
@@ -158,8 +188,13 @@ final class PlaybackCoordinator: ObservableObject {
         loadTask = nil
         loadGeneration += 1
         player.stop()
-        // The next sign-in may be another account.
-        Self.resetAccountState()
+        // The next sign-in may be another account. Without a known account there'd be no telling.
+        let keepsUpNext = keepingUpNext && UpNext.shared.accountID != nil
+        if keepsUpNext {
+            UpNext.shared.accountMayHaveChanged()
+        }
+        Self.upNextAccountTask?.cancel()
+        Self.resetAccountState(keepingUpNext: keepsUpNext)
     }
 
     private static func resetAccountState(keepingUpNext: Bool = false) {
