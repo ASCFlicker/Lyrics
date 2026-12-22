@@ -85,6 +85,28 @@ struct PlaylistServiceTests {
         #expect(!picker.hasMore)
     }
 
+    @Test func aPickerPageThatFailsSaysSoUntilItsTriedAgain() async throws {
+        spotify.stub("GET", "me", json: PlaylistJSON.me)
+        let first = (0..<PlaylistPickerModel.screenful).map { PlaylistJSON.simplified(id: "mine\($0)", owner: "me") }
+        spotify.stub(
+            "GET", "me/playlists",
+            .json(PlaylistJSON.playlistsPage(first, offset: 0, next: true)),
+            .error(500),
+            .json(PlaylistJSON.playlistsPage([PlaylistJSON.simplified(id: "last", owner: "me")], offset: 20, next: false))
+        )
+        let picker = PlaylistPickerModel(service: spotify.playlistService())
+        await picker.loadIfNeeded()
+
+        await picker.loadMore(after: 19)
+        #expect(picker.loadingMoreFailed)
+        #expect(picker.playlists.count == 20)
+
+        await picker.loadMore()
+        #expect(!picker.loadingMoreFailed)
+        #expect(picker.playlists.last?.id == "last")
+        #expect(spotify.requests("GET", "me/playlists").map { $0.query["offset"] } == ["0", "20", "20"])
+    }
+
     @Test func aNewPlaylistGoesToTheTop() async throws {
         spotify.stub("GET", "me", json: PlaylistJSON.me)
         spotify.stub("GET", "me/playlists", json: PlaylistJSON.playlistsPage([PlaylistJSON.simplified(id: "mine", owner: "me")], offset: 0, next: false))

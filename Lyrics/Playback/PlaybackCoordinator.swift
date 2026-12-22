@@ -200,6 +200,8 @@ final class PlaybackCoordinator: ObservableObject {
         }
         Self.upNextAccountTask?.cancel()
         Self.resetAccountState(keepingUpNext: keepsUpNext)
+        // The sheet goes with the app shell, but would come back with it after the next sign-in.
+        AddToPlaylistPresenter.shared.request = nil
     }
 
     private static func resetAccountState(keepingUpNext: Bool = false) {

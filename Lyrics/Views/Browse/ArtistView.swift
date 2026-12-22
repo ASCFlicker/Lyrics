@@ -185,6 +185,16 @@ private struct AlbumShelf: View {
                     if model.shelves[group]?.isLoadingMore == true {
                         ProgressView()
                             .frame(width: ArtistAlbumTile.side, height: ArtistAlbumTile.side)
+                    } else if model.shelves[group]?.loadingMoreFailed == true {
+                        VStack(spacing: 8) {
+                            Text("Couldn't load everything")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .multilineTextAlignment(.center)
+                            Button("Try Again") { Task { await model.loadMore(group) } }
+                                .buttonStyle(.glass)
+                        }
+                        .frame(minWidth: ArtistAlbumTile.side, minHeight: ArtistAlbumTile.side)
                     }
                 }
                 .padding(.horizontal)

@@ -35,7 +35,6 @@ struct MiniPlayer: View {
                 .accessibilityLabel("Now playing: \(track.name), \(track.artistNames)")
                 .accessibilityHint("Opens Now Playing")
 
-                // Slot for feature 6 (Devices); shows nothing until then.
                 DeviceButton()
 
                 if auth.canControlPlayback {

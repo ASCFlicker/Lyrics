@@ -9,6 +9,8 @@ final class PlaylistPickerModel: ObservableObject {
     @Published private(set) var state = LoadState<Void>.idle
     @Published private(set) var playlists: [SimplifiedPlaylist] = []
     @Published private(set) var isLoadingMore = false
+    /// Later playlists failed to load, so the list stops short of its end until it's tried again.
+    @Published private(set) var loadingMoreFailed = false
 
     private let service: PlaylistService
     private var userID: String?
@@ -54,15 +56,26 @@ final class PlaylistPickerModel: ObservableObject {
         playlists = []
         nextOffset = 0
         hasMorePages = true
+        loadingMoreFailed = false
         state = .idle
         await loadIfNeeded()
     }
 
     func loadMore(after index: Int) async {
-        guard index >= playlists.count - 5, hasMorePages, !isLoadingMore, state.value != nil else { return }
+        guard index >= playlists.count - 5 else { return }
+        await loadMore()
+    }
+
+    func loadMore() async {
+        guard hasMorePages, !isLoadingMore, state.value != nil else { return }
         isLoadingMore = true
+        loadingMoreFailed = false
         defer { isLoadingMore = false }
-        try? await fill(upTo: playlists.count + Self.screenful)
+        do {
+            try await fill(upTo: playlists.count + Self.screenful)
+        } catch {
+            loadingMoreFailed = !error.isCancellation
+        }
     }
 
     /// Puts a playlist just created at the top.

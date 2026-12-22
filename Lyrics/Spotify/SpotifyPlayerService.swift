@@ -87,6 +87,19 @@ final class SpotifyPlayerService: ObservableObject {
     private var backgroundedAt: Date?
     /// The app is off screen (iOS) or its window can't be seen (Mac).
     @Published private(set) var isInBackground = false
+    #if os(macOS)
+    /// The app's own window can't be seen, though the floating lyrics may be.
+    @Published private var isMainWindowOutOfSight = false
+    #endif
+    /// Whether nobody can see the app's own window, where the device button is and the device
+    /// picker would open.
+    var isOutOfSight: Bool {
+        #if os(macOS)
+        isInBackground || isMainWindowOutOfSight
+        #else
+        isInBackground
+        #endif
+    }
     /// The iPhone or iPad is locked, so not even the floating lyrics can be seen. (Known only
     /// with a passcode set, as this is when iOS locks protected files.)
     @Published private(set) var isScreenLocked = false
@@ -149,6 +162,14 @@ final class SpotifyPlayerService: ObservableObject {
                     } else if !isVisible, !self.isInBackground {
                         self.appDidEnterBackground()
                     }
+                }
+            },
+            // The app's own notification doesn't come while the floating lyrics are in sight.
+            center.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    let isOutOfSight = !MainWindow.isInSight
+                    guard let self, self.isMainWindowOutOfSight != isOutOfSight else { return }
+                    self.isMainWindowOutOfSight = isOutOfSight
                 }
             },
             // Asleep, it can't keep up even for Up Next: the position is unknown until a poll
@@ -439,7 +460,7 @@ final class SpotifyPlayerService: ObservableObject {
         // The song as it is now: Spotify may stop reporting it while a device is picked.
         let context = options?.context
         let positionMs = interpolatedProgressMs
-        let canAsk = !isInBackground
+        let canAsk = !isOutOfSight
         Task {
             defer { isFindingDevice = false }
             guard let device = await resolveDevice(canAsk) else {

@@ -20,7 +20,7 @@ final class LyricsMiniWindowController: NSObject, ObservableObject {
     @Published private(set) var isShown = false
     /// What the window shows; nil until the first tick.
     @Published private(set) var scene: LyricsPiPScene?
-    /// Opens the main window when it's been closed; set by the main window.
+    /// Opens the main window when it's been closed; set by the main window once it's been open.
     var openMainWindow: (() -> Void)?
 
     private var panel: NSPanel?
@@ -76,8 +76,11 @@ final class LyricsMiniWindowController: NSObject, ObservableObject {
         if let window = mainWindows.first {
             if window.isMiniaturized { window.deminiaturize(nil) }
             window.makeKeyAndOrderFront(nil)
+        } else if let openMainWindow {
+            openMainWindow()
         } else {
-            openMainWindow?()
+            // It hasn't been open since the app started, so this does what a click in the Dock does.
+            NSWorkspace.shared.open(Bundle.main.bundleURL)
         }
     }
 

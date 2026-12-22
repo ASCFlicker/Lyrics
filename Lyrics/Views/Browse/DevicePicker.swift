@@ -271,8 +271,8 @@ struct DeviceButton: View {
             }
             // A new song is a good moment to check, as playback may have moved with it, and so is
             // coming back on screen. A hidden window doesn't end this by itself.
-            .task(id: RefreshKey(trackID: player.track?.id, isOutOfSight: player.isInBackground)) {
-                while !Task.isCancelled, Self.refreshes(isSignedIn: Self.canAskSpotify, isOutOfSight: player.isInBackground) {
+            .task(id: RefreshKey(trackID: player.track?.id, isOutOfSight: player.isOutOfSight)) {
+                while !Task.isCancelled, Self.refreshes(isSignedIn: Self.canAskSpotify, isOutOfSight: player.isOutOfSight) {
                     await store.refresh()
                     try? await Task.sleep(for: Self.refreshInterval)
                 }

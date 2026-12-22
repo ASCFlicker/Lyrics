@@ -114,8 +114,8 @@ final class LyricsPiPTranslations {
     }
 }
 
-/// Counts the Now Playing views on screen. The Mac can have several windows, and on iPad one
-/// view can appear before the one it replaces goes away, so a single flag could end up wrong.
+/// Counts the Now Playing views on screen. On iPad one view can appear before the one it
+/// replaces goes away, so a single flag could end up wrong.
 struct NowPlayingPresence: Equatable {
     private(set) var count = 0
 

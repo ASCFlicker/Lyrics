@@ -3,7 +3,7 @@ import SwiftUI
 // MARK: Add to Playlist
 
 /// Asks the app shell to show the Add to Playlist sheet. A context menu can't hold a sheet
-/// itself, so menus (and Now Playing) call `AddToPlaylistPresenter.shared.present(uris:)` and
+/// itself, so menus call `AddToPlaylistPresenter.shared.present(uris:)` and
 /// `.addToPlaylistSheetHost()` near the root presents it.
 @MainActor
 @Observable
@@ -114,8 +114,8 @@ struct AddToPlaylistSheet: View {
                     }
                     .onAppear { Task { await model.loadMore(after: index) } }
                 }
-                if model.isLoadingMore {
-                    ProgressView().frame(maxWidth: .infinity)
+                LibraryPagingRow(isLoading: model.isLoadingMore, hasFailed: model.loadingMoreFailed) {
+                    Task { await model.loadMore() }
                 }
             }
             .disabled(addingTo != nil || added != nil)

@@ -112,16 +112,14 @@ private struct AlbumContent: View {
     }
 }
 
-/// Links to the album's artists. Saving the album joins this menu once `LibraryStore`
-/// (feature 2, Library) has merged.
+/// Links to the album's artists.
 private struct AlbumMenu: View {
     let album: SimplifiedAlbum
 
     @Environment(AppNavigation.self) private var navigation: AppNavigation?
 
     var body: some View {
-        // TODO: Add "Save to Library" / "Remove from Library" through
-        // `LibraryStore.isSaved(uri:)` and `toggleSaved(uri:)` once feature 2 (Library) merges.
+        // TODO: Add "Save to Library" / "Remove from Library", through `LibraryStore`.
         let artists = album.artists.filter { $0.id?.isEmpty == false }
         if !artists.isEmpty {
             Menu {

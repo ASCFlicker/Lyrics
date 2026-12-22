@@ -28,6 +28,8 @@ final class PlaylistPageModel: ObservableObject {
     /// Spotify's count of entries, which may be more than are loaded.
     @Published private(set) var total: Int?
     @Published private(set) var isLoadingMore = false
+    /// A later page failed to load, so the list stops short of its end until it's tried again.
+    @Published private(set) var loadingMoreFailed = false
     /// The last edit that failed, for an alert.
     @Published var editError: String?
     @Published private(set) var userID: String?
@@ -251,6 +253,7 @@ final class PlaylistPageModel: ObservableObject {
         // then, which would stop the new list from ever loading more.
         generation += 1
         isLoadingMore = false
+        loadingMoreFailed = false
         needsReload = false
         needsLook = false
         pastEdits = []
@@ -322,6 +325,7 @@ final class PlaylistPageModel: ObservableObject {
         guard hasMore, !isLoadingMore else { return }
         let generation = generation
         isLoadingMore = true
+        loadingMoreFailed = false
         defer { if generation == self.generation { isLoadingMore = false } }
         do {
             while true {
@@ -361,7 +365,8 @@ final class PlaylistPageModel: ObservableObject {
                 return
             }
         } catch {
-            // Leaves the list as it is; scrolling to the end tries again.
+            // Leaves the list as it is; scrolling to the end or Try Again asks again.
+            if generation == self.generation, !error.isCancellation { loadingMoreFailed = true }
         }
     }
 

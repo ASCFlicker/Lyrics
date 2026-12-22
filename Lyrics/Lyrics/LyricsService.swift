@@ -12,14 +12,21 @@ actor LyricsService {
     /// the system's 60 s per request while lyrics already on the device wait to show.
     private static let refreshTimeout: TimeInterval = 5
 
-    private var cache: [String: [LyricLine]] = [:]
+    /// After a refresh of saved lyrics fails, they're used this long before another try.
+    private static let retryDelay: TimeInterval = 5 * 60
+
+    /// Lyrics already looked up since the app opened, which may be weeks ago on a Mac, so they
+    /// get as old as saved ones do.
+    private var cache: [String: (lines: [LyricLine], freshUntil: Date)] = [:]
     private let session: URLSession
     private let store: LyricsCache
+    private let now: @Sendable () -> Date
 
-    /// Tests pass a stubbed `session` and a `store` of their own.
-    init(session: URLSession = .shared, store: LyricsCache = .shared) {
+    /// Tests pass a stubbed `session`, and a `store` and clock of their own.
+    init(session: URLSession = .shared, store: LyricsCache = .shared, now: @escaping @Sendable () -> Date = { Date() }) {
         self.session = session
         self.store = store
+        self.now = now
     }
 
     /// What LRCLIB has for a song.
@@ -34,13 +41,16 @@ actor LyricsService {
         if track.id == DemoSong.track.id { return DemoSong.lines }
         #endif
         let key = "\(track.id)|\(track.name)|\(track.artistNames)|\(track.durationSeconds)"
-        if let cached = cache[key] {
-            return cached
+        if let cached = cache[key], now() < cached.freshUntil {
+            return cached.lines
         }
         let saved = await store.savedLines(for: track.id)
-        if let saved, Self.isFresh(saved.lines, savedAt: saved.savedAt, exactLookupFailed: saved.exactLookupFailed) {
-            cache[key] = saved.lines
-            return saved.lines
+        if let saved {
+            let freshUntil = Self.freshUntil(saved.lines, savedAt: saved.savedAt, exactLookupFailed: saved.exactLookupFailed)
+            if now() < freshUntil {
+                cache[key] = (saved.lines, freshUntil)
+                return saved.lines
+            }
         }
 
         let found: Found
@@ -58,31 +68,40 @@ actor LyricsService {
             }
             // Saved lyrics that are due a refresh still beat none, whatever went wrong.
             guard let saved else { throw error }
-            cache[key] = saved.lines
+            cache[key] = (saved.lines, now().addingTimeInterval(Self.retryDelay))
             return saved.lines
         }
         if let saved, saved.lines.first?.isSynced == true, found.lines.first?.isSynced != true {
             // Plain lyrics come back when the search that found the synced copy fails or misses it
             // this time; synced lyrics don't go bad, so keep them and count them as checked.
-            cache[key] = saved.lines
+            keep(saved.lines, for: key, exactLookupFailed: found.exactLookupFailed)
             await store.setLines(saved.lines, for: track.id, exactLookupFailed: found.exactLookupFailed)
             return saved.lines
         }
-        cache[key] = found.lines
+        keep(found.lines, for: key, exactLookupFailed: found.exactLookupFailed)
         await store.setLines(found.lines, for: track.id, exactLookupFailed: found.exactLookupFailed)
         return found.lines
     }
 
-    /// Whether saved lyrics can be used as they are, without asking LRCLIB again.
+    private func keep(_ lines: [LyricLine], for key: String, exactLookupFailed: Bool) {
+        cache[key] = (lines, Self.freshUntil(lines, savedAt: now(), exactLookupFailed: exactLookupFailed))
+    }
+
+    /// Whether lyrics saved `savedAt` can be used as they are, without asking LRCLIB again.
     static func isFresh(_ lines: [LyricLine], savedAt: Date?, exactLookupFailed: Bool?) -> Bool {
+        Date() < freshUntil(lines, savedAt: savedAt, exactLookupFailed: exactLookupFailed)
+    }
+
+    /// Until when lyrics saved `savedAt` can be used without asking LRCLIB again.
+    private static func freshUntil(_ lines: [LyricLine], savedAt: Date?, exactLookupFailed: Bool?) -> Date {
         // Saved before dates were kept, by a parser that dropped the empty lines marking where a
         // line ends (and with them instrumental breaks), so fetched once more.
-        guard let savedAt else { return false }
+        guard let savedAt else { return .distantPast }
         let isSynced = lines.contains { $0.isSynced }
         // Songs saved before this was kept may be a romanized copy that search picked for a song in
         // another script, which would look like any other lyrics in Latin script.
         let mayNotBeBest = exactLookupFailed ?? !Romanizer.isInNonLatinScript(lines)
-        return Date().timeIntervalSince(savedAt) < (isSynced && !mayNotBeBest ? syncedMaxAge : plainMaxAge)
+        return savedAt.addingTimeInterval(isSynced && !mayNotBeBest ? syncedMaxAge : plainMaxAge)
     }
 
     /// `fetch(track:timeout:)`, given up on after `seconds` in all. A fetch can take a few requests,

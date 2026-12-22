@@ -77,6 +77,11 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         // The floating lyrics come back if they were up when the app quit.
         MainActor.assumeIsolated {
             LyricsMiniWindowController.shared.restoreIfNeeded()
+            // They may be all that comes back: a Mac that reopens windows as they were leaves the
+            // app's own window closed, and otherwise that's what starts following Spotify.
+            if LyricsMiniWindowController.shared.isShown, ContentView.showsApp(SpotifyAuthService.shared) {
+                PlaybackCoordinator.shared.start()
+            }
             TextCursorShortcut.install()
         }
     }

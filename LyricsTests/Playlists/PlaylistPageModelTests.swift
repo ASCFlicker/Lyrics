@@ -112,6 +112,21 @@ struct PlaylistPageModelTests {
         #expect(spotify.requests("GET", "playlists/pl1/items").count == 1)
     }
 
+    @Test func aPageThatFailsSaysSoUntilItsTriedAgain() async throws {
+        spotify.stub("GET", "playlists/pl1", json: PlaylistJSON.playlist(items: PlaylistJSON.page(["a", "b", "c"], total: 5)))
+        spotify.stub("GET", "playlists/pl1/items", .error(500), .json(PlaylistJSON.page(["d", "e"], offset: 3, total: 5)))
+        let model = spotify.playlistPage()
+        await model.loadIfNeeded()
+
+        await model.loadMore(after: 2)
+        #expect(model.loadingMoreFailed)
+        #expect(model.entries.count == 3)
+
+        await model.loadMore()
+        #expect(!model.loadingMoreFailed)
+        #expect(model.entries.count == 5)
+    }
+
     @Test func pagingAfterARemovalCountsWhatsLeft() async throws {
         spotify.stub("GET", "playlists/pl1", json: PlaylistJSON.playlist(items: PlaylistJSON.page(["a", "b", "c"], total: 5)))
         spotify.stub("DELETE", "playlists/pl1/items", .json(#"{"snapshot_id": "snap2"}"#))

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import OSLog
 
@@ -109,12 +110,15 @@ actor LyricsCache {
         pruneOnce()
     }
 
-    /// Spotify ids are base62; anything else is refused rather than used as a file name.
+    /// Spotify ids are base62. One of the user's own files goes by its whole address instead,
+    /// which doesn't fit in a file name, so that is saved under its hash.
     private func fileURL(for trackID: String) -> URL? {
-        guard !trackID.isEmpty, trackID.unicodeScalars.allSatisfy({ $0.isASCII && CharacterSet.alphanumerics.contains($0) }) else {
-            return nil
+        guard !trackID.isEmpty else { return nil }
+        if trackID.unicodeScalars.allSatisfy({ $0.isASCII && CharacterSet.alphanumerics.contains($0) }) {
+            return directory.appending(path: "\(trackID).json")
         }
-        return directory.appending(path: "\(trackID).json")
+        let hash = SHA256.hash(data: Data(trackID.utf8)).map { String(format: "%02x", $0) }.joined()
+        return directory.appending(path: "file-\(hash).json")
     }
 
     /// Once per launch, drops the least recently used songs beyond `maxEntries`.

@@ -150,10 +150,8 @@ struct PlaylistView: View {
                     .onDelete(perform: deleteAction)
                     .onMove(perform: moveAction)
 
-                    if model.isLoadingMore {
-                        ProgressView()
-                            .frame(maxWidth: .infinity)
-                            .listRowSeparator(.hidden)
+                    LibraryPagingRow(isLoading: model.isLoadingMore, hasFailed: model.loadingMoreFailed) {
+                        Task { await model.loadMore() }
                     }
                 }
             case nil:

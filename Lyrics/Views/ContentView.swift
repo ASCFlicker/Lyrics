@@ -6,7 +6,7 @@ struct ContentView: View {
 
     var body: some View {
         Group {
-            if auth.isAuthenticated || isDemo {
+            if Self.showsApp(auth) {
                 AppShell(coordinator: coordinator, auth: auth)
             } else {
                 LoginView(auth: auth)
@@ -16,11 +16,11 @@ struct ContentView: View {
         .preferredColorScheme(.dark)
     }
 
-    private var isDemo: Bool {
+    /// Whether there's someone signed in, or the demo, rather than the sign-in screen.
+    static func showsApp(_ auth: SpotifyAuthService) -> Bool {
         #if DEBUG
-        DemoSong.isActive
-        #else
-        false
+        if DemoSong.isActive { return true }
         #endif
+        return auth.isAuthenticated
     }
 }

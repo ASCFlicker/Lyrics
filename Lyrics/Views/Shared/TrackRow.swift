@@ -112,7 +112,6 @@ struct TrackRow: View {
         if let onLike {
             Button("Add to Liked Songs", systemImage: "heart", action: onLike)
         }
-        // Feature 4 (Playlists) fills this in; it shows nothing until then.
         AddToPlaylistMenuItem(uri: track.playURI)
         Divider()
         if let albumID = track.album.id {

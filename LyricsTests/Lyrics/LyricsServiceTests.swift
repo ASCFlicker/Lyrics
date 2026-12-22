@@ -13,10 +13,10 @@ private struct LRCLIB {
     /// Where `store` keeps its songs.
     let directory: URL
 
-    init() {
+    init(now: @escaping @Sendable () -> Date = { Date() }) {
         directory = FileManager.default.temporaryDirectory.appending(path: "LyricsServiceTests-\(UUID().uuidString)", directoryHint: .isDirectory)
         store = LyricsCache(directory: directory)
-        service = LyricsService(session: stub.session, store: store)
+        service = LyricsService(session: stub.session, store: store, now: now)
     }
 
     func cleanUp() {
@@ -33,6 +33,18 @@ private struct LRCLIB {
         let entry = LyricsCache.Entry(lines: lines, linesSavedAt: Date(timeIntervalSinceNow: -days * 24 * 60 * 60), exactLookupFailed: exactLookupFailed)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try JSONEncoder().encode(entry).write(to: directory.appending(path: "\(track.id).json"))
+    }
+}
+
+/// The time, moved on by hand.
+private final class TestClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var offset: TimeInterval = 0
+
+    var now: Date { lock.withLock { Date(timeIntervalSinceNow: offset) } }
+
+    func advance(days: Double) {
+        lock.withLock { offset += days * 24 * 60 * 60 }
     }
 }
 
@@ -67,6 +79,7 @@ private func json(_ records: [LRCLIBRecord]) -> String {
     "[\(records.map { json($0) }.joined(separator: ","))]"
 }
 
+private let plain = [LyricLine(id: 0, time: 0, text: "I left the porch light burning", isSynced: false)]
 private let english = "[00:10.00]I left the porch light burning\n[00:14.00]Tell me when the summer ends"
 private let hangul = "[00:10.00]비가 내리는 밤\n[00:14.00]너를 기다려"
 private let romanized = "[00:10.00]Biga naerineun bam\n[00:14.00]Neoreul gidaryeo"
@@ -185,6 +198,61 @@ struct LyricsServiceTests {
         lrclib.stub.stub("GET", LRCLIB.get, .init(status: 503))
         lrclib.stub.stub("GET", LRCLIB.search, .init(status: 503))
         #expect(try await lrclib.service.lyrics(for: song).count == 2)
+    }
+
+    /// The Mac app can stay open for weeks, so lyrics it already looked up get old too.
+    @Test func lyricsAreCheckedAgainInAnAppLeftOpen() async throws {
+        let clock = TestClock()
+        let lrclib = LRCLIB(now: { clock.now })
+        defer { lrclib.cleanUp() }
+        let song = track()
+        lrclib.stub.stub("GET", LRCLIB.get, json: json(record(plain: "I left the porch light burning")))
+        lrclib.stub.stub("GET", LRCLIB.search, json: "[]")
+        #expect(try await lrclib.service.lyrics(for: song).first?.isSynced == false)
+        #expect(try await lrclib.service.lyrics(for: song).first?.isSynced == false)
+        #expect(lrclib.stub.requests("GET", LRCLIB.get).count == 1)
+
+        // Eight days on, someone has synced them.
+        clock.advance(days: 8)
+        try lrclib.save(plain, for: song, daysAgo: 8)
+        lrclib.stub.stub("GET", LRCLIB.get, json: json(record(synced: english)))
+        #expect(try await lrclib.service.lyrics(for: song).first?.isSynced == true)
+    }
+
+    @Test func aFailedCheckOfSavedLyricsIsTriedAgainLater() async throws {
+        let clock = TestClock()
+        let lrclib = LRCLIB(now: { clock.now })
+        defer { lrclib.cleanUp() }
+        let song = track()
+        try lrclib.save(plain, for: song, daysAgo: 10)
+        lrclib.stub.stub("GET", LRCLIB.get, .init(status: 503))
+        lrclib.stub.stub("GET", LRCLIB.search, .init(status: 503))
+        #expect(try await lrclib.service.lyrics(for: song).first?.isSynced == false)
+        let requests = lrclib.stub.requests("GET", LRCLIB.get).count
+        // Not right away.
+        #expect(try await lrclib.service.lyrics(for: song).first?.isSynced == false)
+        #expect(lrclib.stub.requests("GET", LRCLIB.get).count == requests)
+
+        clock.advance(days: 0.1)
+        lrclib.stub.stub("GET", LRCLIB.get, json: json(record(synced: english)))
+        #expect(try await lrclib.service.lyrics(for: song).first?.isSynced == true)
+    }
+
+    /// Songs from the user's own files go by an address, which can be longer than a file name
+    /// may be and has characters one can't.
+    @Test func songsFromFilesAreSavedToo() async throws {
+        let lrclib = LRCLIB()
+        defer { lrclib.cleanUp() }
+        let long = String(repeating: "%E6%AD%8C", count: 60)
+        let first = "spotify:local:The+Made+Ups:Album:\(long):200"
+        let second = "spotify:local:The+Made+Ups:Album:\(long):201"
+        await lrclib.store.setLines(LRCParser.parse(english), for: first)
+        await lrclib.store.setLines([.instrumental], for: second)
+
+        let reopened = LyricsCache(directory: lrclib.directory)
+        #expect(await reopened.savedLines(for: first)?.lines.count == 2)
+        #expect(await reopened.savedLines(for: second)?.lines == [.instrumental])
+        #expect(await reopened.savedLines(for: "") == nil)
     }
 
     /// Entries from before `exactLookupFailed` still decode, translations and all.

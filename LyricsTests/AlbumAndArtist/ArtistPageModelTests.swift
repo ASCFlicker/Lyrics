@@ -125,6 +125,21 @@ struct ArtistPageModelTests {
         #expect(spotify.requests.count == count)
     }
 
+    @Test func aRowsNextPageThatFailsSaysSoUntilItsTriedAgain() async {
+        stubArtist()
+        let model = makeModel()
+        await model.load()
+        spotify.stub("GET", "artists/ar1/albums", .error(500), .fixture("artist_albums_album_page2"))
+
+        await model.loadMore(.album)
+        #expect(model.shelves[.album]?.loadingMoreFailed == true)
+        #expect(model.albums(in: .album).map(\.id) == ["al1", "al0"])
+
+        await model.loadMore(.album)
+        #expect(model.shelves[.album]?.loadingMoreFailed == false)
+        #expect(model.albums(in: .album).map(\.id) == ["al1", "al0", "alx"])
+    }
+
     @Test func followStateComesFromTheLibrary() async throws {
         stubArtist(following: "[true]")
         let model = makeModel()

@@ -20,19 +20,19 @@ actor NetEaseLyricsService {
     /// a romanization since.
     private static let noneMaxAge: TimeInterval = 7 * 24 * 60 * 60
 
-    /// Spotify track id → NetEase's romanized lines.
-    private var cache: [String: [RomanizedLine]] = [:]
+    /// Spotify track id → NetEase's romanized lines, with when they were looked up.
+    private var cache: [String: (lines: [RomanizedLine], savedAt: Date?)] = [:]
 
     /// NetEase romanization for `lines`, keyed by line id. Lines are matched by text rather
     /// than timestamp, since LRCLIB and NetEase time (and split) their lyrics differently.
     func romanization(for track: Track, lines: [LyricLine]) async -> [Int: String] {
         let netEase: [RomanizedLine]
-        if let cached = cache[track.id] {
-            netEase = cached
+        if let cached = cache[track.id], !Self.shouldLookUpAgain(cached.lines, savedAt: cached.savedAt) {
+            netEase = cached.lines
         } else if let saved = await LyricsCache.shared.savedNetEase(for: track.id),
                   !Self.shouldLookUpAgain(saved.lines, savedAt: saved.savedAt) {
             netEase = saved.lines
-            cache[track.id] = saved.lines
+            cache[track.id] = saved
         } else {
             do {
                 if let songID = try await songID(for: track) {
@@ -45,7 +45,7 @@ actor NetEaseLyricsService {
                 logger.error("NetEase lookup failed: \(error.localizedDescription, privacy: .public)")
                 return [:]
             }
-            cache[track.id] = netEase
+            cache[track.id] = (netEase, Date())
             await LyricsCache.shared.setNetEase(netEase, for: track.id)
         }
 

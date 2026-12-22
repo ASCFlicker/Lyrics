@@ -24,10 +24,13 @@ final class ArtistPageModel: ObservableObject {
         var albums: [SimplifiedAlbum] = []
         var lastPage: Page<SimplifiedAlbum>?
         var isLoadingMore = false
+        /// The next page failed to load, so the row stops short of its end until it's tried again.
+        var loadingMoreFailed = false
         var hasMore: Bool { lastPage?.hasMore ?? false }
 
         static func == (lhs: Shelf, rhs: Shelf) -> Bool {
             lhs.albums == rhs.albums && lhs.hasMore == rhs.hasMore && lhs.isLoadingMore == rhs.isLoadingMore
+                && lhs.loadingMoreFailed == rhs.loadingMoreFailed
         }
     }
 
@@ -197,10 +200,18 @@ final class ArtistPageModel: ObservableObject {
         guard var shelf = shelves[group], let page = shelf.lastPage, page.hasMore, !shelf.isLoadingMore else { return }
         let generation = self.generation
         shelf.isLoadingMore = true
+        shelf.loadingMoreFailed = false
         shelves[group] = shelf
-        let next = try? await api.nextPage(after: page)
+        var next: Page<SimplifiedAlbum>?
+        var failed = false
+        do {
+            next = try await api.nextPage(after: page)
+        } catch {
+            failed = !error.isCancellation
+        }
         guard generation == self.generation, var current = shelves[group] else { return }
         current.isLoadingMore = false
+        current.loadingMoreFailed = failed
         if let next {
             // Spotify sometimes repeats an album across pages.
             let known = Set(current.albums.map(\.id))
