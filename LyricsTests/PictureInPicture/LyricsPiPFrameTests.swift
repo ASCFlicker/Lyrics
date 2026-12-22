@@ -215,6 +215,20 @@ struct LyricsPiPTransitionTests {
         #expect(LyricsPiPTransition.kind(from: short, to: advanced) == .advance)
     }
 
+    /// The song's last lines are all the same, so there are fewer later ones each time, as there
+    /// are in a window made smaller. On the iPhone, which lists none, nothing else tells them apart.
+    @Test(arguments: [0, 2, 16]) func theLastOfARepeatedLineMoveUpToo(laterLines: Int) {
+        let lines = ["one", "la", "la", "la", "la"].enumerated().map { LyricLine(id: $0.offset, time: Double($0.offset), text: $0.element) }
+        func frame(_ current: Range<Int>) -> LyricsPiPFrame {
+            .make(track: LyricsPiPFrameTests().track, lines: lines, current: current, instrumentalBreak: nil, progressMs: 0, isPlaying: true, laterLines: laterLines)
+        }
+        for index in 1..<4 {
+            #expect(LyricsPiPTransition.kind(from: frame(index..<index + 1), to: frame(index + 1..<index + 2)) == .advance)
+            // The pause after a line isn't a new one.
+            #expect(frame(index..<index + 1) == frame(index + 1..<index + 1))
+        }
+    }
+
     @Test func aRepeatedLineStillMovesUp() {
         // The same line again and again: only the lines further down tell the frames apart.
         var first = lyric("la", next: "la")

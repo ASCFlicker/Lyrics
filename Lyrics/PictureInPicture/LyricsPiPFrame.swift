@@ -35,6 +35,9 @@ struct LyricsPiPFrame: Equatable {
     /// Lines after the next one, for a window tall enough to show them (the Mac's). Empty
     /// unless asked for.
     var later: [String] = []
+    /// Where in the song the first line shown as sung is. In a run of the same line, only this
+    /// tells one from the next.
+    var lineIndex: Int?
 
     /// The frame for this playback state. `current` and `instrumentalBreak` are the
     /// coordinator's: the lines being sung (empty between lines, positioned at the next one) and
@@ -56,12 +59,12 @@ struct LyricsPiPFrame: Equatable {
             return LyricsPiPFrame(title: "", artist: "", content: .message(playerStatus ?? "Nothing playing"), isPlaying: false)
         }
         let artist = track.artists.map(\.name).joined(separator: ", ")
-        func frame(_ content: Content, laterFrom start: Int? = nil) -> LyricsPiPFrame {
+        func frame(_ content: Content, line: Int? = nil, laterFrom start: Int? = nil) -> LyricsPiPFrame {
             var later: [String] = []
             if let start, laterLines > 0, start < lines.count {
                 later = lines[start..<min(lines.count, start + laterLines)].map(\.text)
             }
-            return LyricsPiPFrame(title: track.name, artist: artist, content: content, isPlaying: isPlaying, artworkURL: track.artworkURL, later: later)
+            return LyricsPiPFrame(title: track.name, artist: artist, content: content, isPlaying: isPlaying, artworkURL: track.artworkURL, later: later, lineIndex: line)
         }
 
         guard !lines.isEmpty else {
@@ -81,7 +84,7 @@ struct LyricsPiPFrame: Equatable {
 
         if !current.isEmpty {
             let sung = current.clamped(to: lines.indices)
-            return frame(.lyrics(previous: text(sung.lowerBound - 1), current: sung.map(line), next: text(sung.upperBound)), laterFrom: sung.upperBound + 1)
+            return frame(.lyrics(previous: text(sung.lowerBound - 1), current: sung.map(line), next: text(sung.upperBound)), line: sung.lowerBound, laterFrom: sung.upperBound + 1)
         }
 
         let next = current.lowerBound
@@ -101,7 +104,7 @@ struct LyricsPiPFrame: Equatable {
         // the window flashing empty, along with any lines sung at the same time as it.
         let time = lines[next - 1].time
         let start = lines[..<next].lastIndex { $0.time != time }.map { $0 + 1 } ?? 0
-        return frame(.lyrics(previous: text(start - 1), current: (start..<next).map(line), next: lines[next].text), laterFrom: next + 1)
+        return frame(.lyrics(previous: text(start - 1), current: (start..<next).map(line), next: lines[next].text), line: start, laterFrom: next + 1)
     }
 
     /// How far through the break `progressMs` is, from 0 to `breakSteps`.
@@ -328,8 +331,7 @@ struct LyricsPiPTransition: Equatable {
     }
 
     /// Whether the frames differ only in how many later lines they list, which is the window's
-    /// size changing. A repeated line can leave everything but the later lines the same too, but
-    /// those move up then.
+    /// size changing. (A repeated line has another `lineIndex`.)
     private static func onlyLaterLinesAddedOrDropped(from: LyricsPiPFrame, to: LyricsPiPFrame) -> Bool {
         var resized = from
         resized.later = to.later
