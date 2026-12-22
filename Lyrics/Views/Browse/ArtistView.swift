@@ -68,6 +68,15 @@ private struct ArtistContent: View {
                     ProgressView()
                         .frame(maxWidth: .infinity)
                         .accessibilityLabel("Loading releases")
+                } else if model.visibleGroups.isEmpty, model.releasesFailed {
+                    VStack(spacing: 8) {
+                        Text("Couldn't load the releases")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                        Button("Try Again") { Task { await model.load() } }
+                            .buttonStyle(.glass)
+                    }
+                    .frame(maxWidth: .infinity)
                 } else if model.visibleGroups.isEmpty {
                     Text("No releases to show.")
                         .font(.subheadline)

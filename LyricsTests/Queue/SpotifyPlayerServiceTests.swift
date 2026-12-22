@@ -299,18 +299,20 @@ struct SpotifyPlayerServiceTests {
         defer { player.stop() }
         #expect(await waitUntil { player.track != nil })
         let playService = PlayService(api: spotify.api, onPlaybackChanged: { player.refreshSoon() })
+        playService.onPlaybackStarting = { player.willStartPlayback() }
         await spotify.tokens.hold()
         let polls = await spotify.tokens.waiting
 
         player.togglePlayPause()
         #expect(await waitUntil { await spotify.tokens.waiting > polls })
         player.togglePlayPause()
+        #expect(!player.isPlaying)
         let waiting = await spotify.tokens.waiting
         let album = Task { await playService.play(contextURI: "spotify:album:al1") }
         #expect(await waitUntil { await spotify.tokens.waiting > waiting })
-        await spotify.tokens.releaseNewest()
-        await album.value
+        // The Play goes through first, which lets what waits behind it go.
         await spotify.tokens.releaseAll()
+        await album.value
 
         #expect(await waitUntil { spotify.requests("PUT", "me/player/play").count == 2 })
         try? await Task.sleep(for: .milliseconds(200))

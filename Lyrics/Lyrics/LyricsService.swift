@@ -72,11 +72,11 @@ actor LyricsService {
             cache[key] = (saved.lines, now().addingTimeInterval(Self.retryDelay))
             return saved.lines
         }
-        if let saved, saved.lines.first?.isSynced == true, found.lines.first?.isSynced != true {
-            // Plain lyrics come back when the search that found the synced copy fails or misses it
-            // this time; synced lyrics don't go bad, so keep them and count them as checked.
-            keep(saved.lines, for: key, exactLookupFailed: found.exactLookupFailed)
-            await store.setLines(saved.lines, for: track.id, exactLookupFailed: found.exactLookupFailed)
+        if let saved, Self.keeps(saved.lines, exactLookupFailed: saved.exactLookupFailed, over: found) {
+            // Counted as checked. A lookup that failed says nothing about where they came from.
+            let exactLookupFailed = found.exactLookupFailed ? saved.exactLookupFailed : false
+            keep(saved.lines, for: key, exactLookupFailed: exactLookupFailed)
+            await store.setLines(saved.lines, for: track.id, exactLookupFailed: exactLookupFailed)
             return saved.lines
         }
         keep(found.lines, for: key, exactLookupFailed: found.exactLookupFailed)
@@ -84,7 +84,20 @@ actor LyricsService {
         return found.lines
     }
 
-    private func keep(_ lines: [LyricLine], for key: String, exactLookupFailed: Bool) {
+    /// Whether synced lyrics saved earlier are better than the ones just found. They don't go bad.
+    private static func keeps(_ saved: [LyricLine], exactLookupFailed: Bool?, over found: Found) -> Bool {
+        guard saved.first?.isSynced == true else { return false }
+        // The search that found the synced copy failed, or missed it this time.
+        guard found.lines.first?.isSynced == true else { return true }
+        // Only search's best, which may be timed for another version, against what may be an exact
+        // match.
+        guard found.exactLookupFailed, exactLookupFailed != true else { return false }
+        // Unless that isn't known, and they look like a romanized copy of the song.
+        let isRomanized = Romanizer.isInNonLatinScript(found.lines) && !Romanizer.isInNonLatinScript(saved)
+        return !(exactLookupFailed == nil && isRomanized)
+    }
+
+    private func keep(_ lines: [LyricLine], for key: String, exactLookupFailed: Bool?) {
         cache[key] = (lines, Self.freshUntil(lines, savedAt: now(), exactLookupFailed: exactLookupFailed))
     }
 
@@ -144,9 +157,12 @@ actor LyricsService {
             exactLookupFailed = true
         }
 
+        // Plain lyrics still say what script the song is in. (In Latin script they may be a romanized
+        // copy themselves.)
+        let isNonLatin = unsynced.map(Romanizer.isInNonLatinScript) ?? false
         var searched: [LyricLine]?
         do {
-            searched = try await search(track: track, title: track.name, timeout: timeout)
+            searched = try await search(track: track, title: track.name, isNonLatin: isNonLatin, timeout: timeout)
         } catch {
             // A cancelled load returns nothing, so its unchecked lyrics aren't saved as checked.
             if let unsynced, !Task.isCancelled { return Found(lines: unsynced) }
@@ -201,7 +217,8 @@ actor LyricsService {
     }
 
     /// The best lyrics LRCLIB's search has for `track` under `title`, or nil when it has none.
-    private func search(track: Track, title: String, timeout: TimeInterval?) async throws -> [LyricLine]? {
+    /// `isNonLatin` when the song is known to be in another script.
+    private func search(track: Track, title: String, isNonLatin: Bool = false, timeout: TimeInterval?) async throws -> [LyricLine]? {
         var components = URLComponents(string: "https://lrclib.net/api/search")!
         let artist = Self.artist(of: track)
         var queryItems = [URLQueryItem(name: "track_name", value: title)]
@@ -230,15 +247,19 @@ actor LyricsService {
         if artist == nil {
             records = Self.recordsOfOnlySong(titled: title, in: records)
         }
-        return Self.bestLines(in: records)
+        return Self.bestLines(in: records, isNonLatin: isNonLatin)
     }
 
     /// The best lyrics in `records`: synced if any are, else plain (or instrumental); nil when none
-    /// has any.
-    static func bestLines(in records: [LRCLIBRecord]) -> [LyricLine]? {
+    /// has any. For a song known to be in another script (`isNonLatin`), a synced copy in one.
+    static func bestLines(in records: [LRCLIBRecord], isNonLatin: Bool = false) -> [LyricLine]? {
         let usable = records.compactMap { lines(from: $0) }
         let synced = usable.filter { $0.first?.isSynced == true }
-        return firstInUsualScript(synced.isEmpty ? usable : synced)
+        if isNonLatin, let copy = synced.first(where: Romanizer.isInNonLatinScript) { return copy }
+        if !synced.isEmpty { return firstInUsualScript(synced) }
+        // An instrumental mark has no script. Search lists the best match first, so there it counts.
+        if usable.first == [.instrumental] { return usable.first }
+        return firstInUsualScript(usable.filter { $0 != [.instrumental] })
     }
 
     /// The first of `copies` of a song written in the script most of them use, or simply the first
@@ -283,18 +304,35 @@ actor LyricsService {
 
     /// Whether `note`, the end of a title, names a version of a song that's sung the same.
     private static func isVersionNote(_ note: Substring) -> Bool {
-        let words = note.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
-        // Soundtracks: "From "…"", "From the Motion Picture".
-        if words.first == "from" { return true }
-        return words.contains { $0.hasPrefix("remaster") || versionWords.contains($0) }
-            && !words.contains { otherLyricsWords.contains($0) }
+        func words(in text: some StringProtocol) -> [String] {
+            text.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
+        }
+        let all = words(in: note)
+        // Soundtracks: "From "…"", "From the Motion Picture". The film's own name can have any word.
+        if all.first == "from" {
+            let unquoted = note.replacingOccurrences(of: #"["“”][^"“”]*["“”]"#, with: " ", options: .regularExpression)
+            return !words(in: unquoted).contains { otherLyricsWords.contains($0) }
+        }
+        guard !all.contains(where: { otherLyricsWords.contains($0) }) else { return false }
+        // Any language can be before "Version", so there the other words have to be known.
+        if all.contains("version") {
+            return all.allSatisfy { sameLyricsWords.contains($0) || $0.hasPrefix("remaster") || $0.first?.isNumber == true }
+        }
+        return all.contains { $0.hasPrefix("remaster") || versionWords.contains($0) }
     }
 
-    private static let versionWords: Set = ["edit", "mix", "mono", "stereo", "version"]
+    private static let versionWords: Set = ["edit", "mix", "mono", "stereo"]
+    /// What a "Version" can be called when it's sung the same: "Single Version",
+    /// "12'' Version / 2012 Remaster", "Album Version (Explicit)".
+    private static let sameLyricsWords: Set = [
+        "version", "edit", "mix", "mono", "stereo", "single", "album", "radio", "original", "extended",
+        "explicit", "clean", "anniversary", "edition", "lp", "ep", "full", "length", "long", "short",
+        "inch", "us", "uk", "the"
+    ]
     /// Versions whose words or timing differ, even at the same length: "Live / 2009 Remaster",
-    /// "Instrumental Version", "Japanese Version".
+    /// "Instrumental", "Japanese".
     private static let otherLyricsWords: Set = [
-        "live", "demo", "remix", "instrumental", "karaoke",
+        "live", "demo", "remix", "instrumental", "inst", "karaoke", "vocal", "dub", "cappella", "acapella", "acappella",
         "english", "japanese", "korean", "chinese", "mandarin", "cantonese",
         "spanish", "french", "german", "italian", "portuguese"
     ]

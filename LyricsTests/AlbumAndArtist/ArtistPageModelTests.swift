@@ -68,6 +68,26 @@ struct ArtistPageModelTests {
 
         #expect(model.state.value != nil)
         #expect(!model.isLoadingShelves)
+        // It doesn't say the artist has none.
+        #expect(model.visibleGroups.isEmpty)
+        #expect(model.releasesFailed)
+
+        spotify.stub("GET", "artists/ar1", fixture: "artist")
+        await model.load()
+        #expect(!model.releasesFailed)
+        #expect(!model.visibleGroups.isEmpty)
+    }
+
+    @Test func sectionsThatAllFailArentMistakenForNoReleases() async {
+        stubArtist()
+        spotify.stub("GET", "artists/ar1/albums", .error(500))
+        let model = makeModel()
+
+        await model.load()
+
+        #expect(model.state.value != nil)
+        #expect(model.visibleGroups.isEmpty)
+        #expect(model.releasesFailed)
     }
 
     @Test func neverAsksForTopTracks() async {

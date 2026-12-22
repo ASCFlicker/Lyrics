@@ -94,6 +94,8 @@ final class PlaylistPageModel: ObservableObject {
     static let prefetchDistance = 5
     /// Right after an edit, how many of the last songs are loaded again with the next page.
     static let pageOverlap = 10
+    /// How often a page is asked for again because of edits before that counts as a failure.
+    static let maxTriesForPage = 20
     /// How long Spotify's answers can take to include an edit.
     static let answerLag: Duration = .seconds(60)
     /// How long to wait before looking again for songs just added to the playlist.
@@ -178,6 +180,8 @@ final class PlaylistPageModel: ObservableObject {
         }
         await reload()
         for pause in lookAgainAfter {
+            // An older answer can also be one this page has never seen.
+            if let added = service.addedSnapshots[id], playlist?.snapshotID != added { needsLook = true }
             guard needsLook, isOnScreen, count == changesSeen else { return }
             try? await Task.sleep(for: pause)
             guard needsLook, isOnScreen, count == changesSeen else { return }
@@ -356,7 +360,9 @@ final class PlaylistPageModel: ObservableObject {
         loadingMoreFailed = false
         defer { if generation == self.generation { isLoadingMore = false } }
         do {
-            while true {
+            // Further on than the end of the list, when Spotify still has more songs before there.
+            var ahead: Int?
+            for _ in 0..<Self.maxTriesForPage {
                 // The list already leaves out songs Spotify hasn't removed yet, so its length is
                 // only the next page's place once Spotify has every edit.
                 await waitForEdits()
@@ -366,15 +372,30 @@ final class PlaylistPageModel: ObservableObject {
                 // asks for the last songs that are loaded too, which say where the answer goes on.
                 pastEdits.removeAll { !Self.maySpotifyLag(since: $0.accepted) }
                 // By what's loaded rather than Spotify's `next` link, which removals would throw off.
-                let offset = pastEdits.isEmpty ? entries.count : max(0, entries.count - Self.pageOverlap)
+                let offset = ahead ?? (pastEdits.isEmpty ? entries.count : max(0, entries.count - Self.pageOverlap))
                 guard let page = try await api.playlistItems(id: id, offset: offset),
                       generation == self.generation else { return }
                 // An edit made meanwhile moved the songs along, so this page may repeat one or
                 // miss one. The row that asked won't ask again, so do it here.
                 guard edits == editCount else { continue }
                 let lists = pastEdits.map(\.list) + [entries.map { $0.item.item?.uri }]
-                let missed = Self.listAnswered(by: page.items.map { $0.item?.uri }, at: offset, among: lists)
-                    ?? pastEdits.count
+                let answer = page.items.map { $0.item?.uri }
+                let match = Self.listAnswered(by: answer, at: offset, among: lists)
+                if match == nil, offset + answer.count < page.total ?? 0,
+                   let list = lists.first(where: { $0.count > offset + answer.count && $0.dropFirst(offset).starts(with: answer) }) {
+                    // So many songs were removed that these are all from before that.
+                    ahead = max(offset + 1, list.count - Self.pageOverlap)
+                    continue
+                }
+                if match == nil, ahead != nil {
+                    // Spotify has caught up meanwhile.
+                    ahead = nil
+                    continue
+                }
+                // None fits when it was changed elsewhere, which is looked into when the page shows
+                // again.
+                if match == nil { needsLook = true }
+                let missed = match ?? pastEdits.count
                 var items = Array(page.items.dropFirst(lists[missed].count - offset))
                 // The lists go on the same way, but for what the edits after each one removed.
                 for index in missed..<pastEdits.count {
@@ -392,6 +413,7 @@ final class PlaylistPageModel: ObservableObject {
                 }
                 return
             }
+            loadingMoreFailed = true
         } catch {
             // Leaves the list as it is; scrolling to the end or Try Again asks again.
             if generation == self.generation, !error.isCancellation { loadingMoreFailed = true }

@@ -617,6 +617,12 @@ final class SpotifyPlayerService: ObservableObject {
         }, command)
     }
 
+    /// Something else is about to be started outside these controls (`PlayService`): a Play or
+    /// Pause still waiting was for what's playing now.
+    func willStartPlayback() {
+        lanes.dropWaiting(in: [.playPause])
+    }
+
     /// Playback was changed outside these controls (`PlayService` started an album, say), so
     /// polls already in flight are stale; polls again once Spotify has had a moment to apply it.
     func refreshSoon() {
@@ -627,8 +633,7 @@ final class SpotifyPlayerService: ObservableObject {
         seekedAt = nil
         playbackStarts += 1
         acceptedPlaying = nil
-        // A Play or Pause still waiting was for what played before.
-        lanes.dropWaiting(in: [.seek, .playPause])
+        lanes.dropWaiting(in: [.seek])
         transport.forget()
         send {}
     }

@@ -24,7 +24,11 @@ final class NoActiveDeviceResolver: ActiveDeviceResolver {
 @MainActor
 final class PlayService: ObservableObject {
     /// Asks Spotify Connect for a device when none is active.
-    static let shared = PlayService(deviceResolver: ConnectDeviceResolver.shared, upNext: .shared)
+    static let shared = {
+        let service = PlayService(deviceResolver: ConnectDeviceResolver.shared, upNext: .shared)
+        service.onPlaybackStarting = { SpotifyPlayerService.shared.willStartPlayback() }
+        return service
+    }()
 
     /// The last failure, for a short message on screen; cleared after a few seconds.
     @Published private(set) var errorMessage: String?
@@ -33,6 +37,8 @@ final class PlayService: ObservableObject {
 
     /// Finds a device when none is active.
     var deviceResolver: ActiveDeviceResolver
+    /// Run before each command that changes playback.
+    var onPlaybackStarting: @MainActor () -> Void = {}
 
     private let api: SpotifyAPI
     /// The app's own Up Next list, which holds songs queued here while a song plays (Spotify
@@ -191,6 +197,7 @@ final class PlayService: ObservableObject {
         }
         #endif
         errorMessage = nil
+        if changesPlayback { onPlaybackStarting() }
         var resolvedDevice: String?
         do {
             do {

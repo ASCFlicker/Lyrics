@@ -828,6 +828,21 @@ struct PlaylistPageModelTests {
         #expect(model.songIDs == playlist.songs)
     }
 
+    /// More than a page of songs were removed, so the next page is all songs from before that.
+    @Test(arguments: [true, false]) func theNextPageAfterManyRemovalsGoesOn(isBehind: Bool) async throws {
+        let playlist = StubPlaylist(spotify, songs: songs(300))
+        let model = spotify.playlistPage()
+        await model.loadIfNeeded()
+        if isBehind { playlist.fallBehind() }
+
+        model.remove(at: IndexSet(20..<95))
+        await model.finishEdits()
+        await model.loadMore()
+
+        #expect(model.entries.count > 25)
+        #expect(model.songIDs == Array(playlist.songs.prefix(model.entries.count)))
+    }
+
     /// Removals, drags and pages in any order, with Spotify falling behind and catching up.
     @Test(arguments: 0..<60) func anyEditsAndPagesMatchThePlaylist(seed: UInt64) async throws {
         var numbers = SeededNumbers(state: seed)

@@ -14,6 +14,8 @@ final class ArtistPageModel: ObservableObject {
     @Published private(set) var shelves: [ArtistAlbumGroup: Shelf] = [:]
     /// The sections are still loading.
     @Published private(set) var isLoadingShelves = false
+    /// A section didn't load, so a page without any may not be all there is.
+    @Published private(set) var releasesFailed = false
     /// `nil` until known, or when Spotify wouldn't say (the button is hidden then). Follows
     /// `LibraryStore`, so unfollowing in the Library shows here too.
     @Published private(set) var isFollowing: Bool?
@@ -125,8 +127,12 @@ final class ArtistPageModel: ObservableObject {
             state = .loaded(())
         } catch {
             guard generation == self.generation else { return }
-            // The load this one took over from may have been at them, and leaves this to it.
-            isLoadingShelves = false
+            // The load this one took over from may have been at the sections, and leaves this to it.
+            // One that's cancelled leaves it to the next visit, which loads them again.
+            if !error.isCancellation {
+                isLoadingShelves = false
+                releasesFailed = releasesFailed || (wasIncomplete && artist != nil)
+            }
             if artist != nil {
                 // A refresh that didn't work out. What's shown stays, and is as complete as it was.
                 isIncomplete = wasIncomplete
@@ -141,6 +147,7 @@ final class ArtistPageModel: ObservableObject {
             return
         }
 
+        releasesFailed = false
         defer { if generation == self.generation { isLoadingShelves = false } }
         do {
             try await following
@@ -151,6 +158,8 @@ final class ArtistPageModel: ObservableObject {
                 guard generation == self.generation else { return }
                 if let shelf {
                     shelves[group] = shelf
+                } else {
+                    releasesFailed = true
                 }
             }
             isIncomplete = false

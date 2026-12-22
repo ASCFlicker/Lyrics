@@ -154,6 +154,32 @@ struct LyricsServiceTests {
         #expect(pick([]) == nil)
     }
 
+    /// "Instrumental" is the app's own word, which says nothing about the song's script.
+    @Test func instrumentalMarksDontOutvoteTheWords() {
+        let words = record(plain: "비가 내리는 밤")
+        let mark = record(instrumental: true)
+        #expect(LyricsService.bestLines(in: [words, mark, mark])?.first?.text == "비가 내리는 밤")
+        #expect(LyricsService.bestLines(in: [mark, words]) == [.instrumental])
+        #expect(LyricsService.bestLines(in: [mark]) == [.instrumental])
+    }
+
+    /// LRCLIB's exact match for the song is only plain, but it does show the song's script.
+    @Test func anExactPlainMatchSaysWhichScriptTheSongIsIn() async throws {
+        let copies = [record(synced: romanized), record(synced: romanized), record(synced: hangul)]
+        for (exact, found) in [
+            ("비가 내리는 밤", Array(copies.dropFirst())),
+            ("비가 내리는 밤", copies),
+            // Romanized itself, so what most copies use decides.
+            ("biga naerineun bam", [record(synced: hangul), record(synced: hangul), record(synced: romanized)]),
+        ] {
+            let lrclib = LRCLIB()
+            defer { lrclib.cleanUp() }
+            lrclib.stub.stub("GET", LRCLIB.get, json: json(record(plain: exact)))
+            lrclib.stub.stub("GET", LRCLIB.search, json: json(found))
+            #expect(try await lrclib.service.lyrics(for: track()).first?.text == "비가 내리는 밤")
+        }
+    }
+
     @Test func syncedCopiesComeBeforePlainOnes() {
         let records = [record(plain: "First\nSecond"), record(instrumental: true), record(synced: english)]
         #expect(LyricsService.bestLines(in: records)?.first?.isSynced == true)
@@ -198,6 +224,37 @@ struct LyricsServiceTests {
         lrclib.stub.stub("GET", LRCLIB.get, .init(status: 503))
         lrclib.stub.stub("GET", LRCLIB.search, .init(status: 503))
         #expect(try await lrclib.service.lyrics(for: song).count == 2)
+    }
+
+    /// Search's copy may be timed for another version. Checked twice, as the first check mustn't
+    /// make the saved copy look like one of search's.
+    @Test(arguments: [nil, false]) func savedLyricsAreKeptOverSearchsWhileTheExactLookupIsDown(flag: Bool?) async throws {
+        let lrclib = LRCLIB()
+        defer { lrclib.cleanUp() }
+        let song = track()
+        lrclib.stub.stub("GET", LRCLIB.get, .init(status: 503))
+        lrclib.stub.stub("GET", LRCLIB.search, json: json([record(synced: "[00:07.50]I left the porch light burning")]))
+        var saved = LRCParser.parse(english)
+        for _ in 0..<2 {
+            try lrclib.save(saved, for: song, daysAgo: 100, exactLookupFailed: flag)
+            let service = LyricsService(session: lrclib.stub.session, store: LyricsCache(directory: lrclib.directory))
+            #expect(try await service.lyrics(for: song).first?.time == 10)
+            let kept = try #require(await LyricsCache(directory: lrclib.directory).savedLines(for: song.id))
+            #expect(kept.exactLookupFailed == flag)
+            saved = kept.lines
+        }
+        #expect(lrclib.searches.count == 2)
+    }
+
+    /// A romanized copy saved before the app kept how it was found is what that check is for.
+    @Test func aSavedRomanizedCopyGivesWayToSearchsInTheSongsScript() async throws {
+        let lrclib = LRCLIB()
+        defer { lrclib.cleanUp() }
+        let song = track()
+        try lrclib.save(LRCParser.parse(romanized), for: song, daysAgo: 10)
+        lrclib.stub.stub("GET", LRCLIB.get, .init(status: 503))
+        lrclib.stub.stub("GET", LRCLIB.search, json: json([record(synced: hangul)]))
+        #expect(try await lrclib.service.lyrics(for: song).first?.text == "비가 내리는 밤")
     }
 
     /// The Mac app can stay open for weeks, so lyrics it already looked up get old too.
@@ -318,6 +375,10 @@ struct LyricsServiceTests {
         ("Porch Light (feat. Somebody)", "Porch Light"),
         ("Porch Light [Ft. Somebody & Friends]", "Porch Light"),
         ("Porch Light (feat. Somebody) - Radio Edit", "Porch Light"),
+        ("Porch Light - Album Version (Explicit)", "Porch Light"),
+        ("Porch Light - 40th Anniversary Version", "Porch Light"),
+        ("Porch Light - From \"The French Road Live\"", "Porch Light"),
+        ("Porch Light - From “The Karaoke Night”", "Porch Light"),
         // Only the last part is about the version.
         ("Porch - Light - 2009 Remaster", "Porch - Light"),
     ])
@@ -336,6 +397,14 @@ struct LyricsServiceTests {
         "Porch Light - Instrumental Version",
         "Porch Light - Japanese Version",
         "Porch Light - Somebody Remix",
+        "Porch Light - Swedish Version",
+        "Porch Light - Version Française",
+        "Porch Light - Eng. Version",
+        "Porch Light - Inst. Version",
+        "Porch Light - Swedish Version / 2010 Remaster",
+        "Porch Light - Dub Mix",
+        "Porch Light - From \"The Long Road\" / Instrumental",
+        "Porch Light - From Live at the Hall",
         // Not a note, though it has a word of one in it.
         "Porch Light - Mixtape",
         "Version (Of Me)",

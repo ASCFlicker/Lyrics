@@ -57,7 +57,7 @@ actor LyricsCache {
 
     // MARK: Writing
 
-    func setLines(_ lines: [LyricLine], for trackID: String, exactLookupFailed: Bool = false) {
+    func setLines(_ lines: [LyricLine], for trackID: String, exactLookupFailed: Bool? = false) {
         update(trackID) {
             $0.lines = lines
             $0.linesSavedAt = Date()
