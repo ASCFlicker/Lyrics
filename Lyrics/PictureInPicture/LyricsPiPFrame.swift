@@ -146,6 +146,9 @@ struct LyricsPiPAnimator {
     static let heartbeat: TimeInterval = 2
 
     var reduceMotion = false
+    /// Whether changes play as transitions. Off while nobody can see the window: each change is
+    /// then drawn once, as it looks when it's settled.
+    var animates = true
     private(set) var shown: Shown?
     private(set) var transition: LyricsPiPTransition?
     private var transitionFrom: URL?
@@ -157,7 +160,11 @@ struct LyricsPiPAnimator {
     /// What to draw at `now` to show `target`. `force` draws even if nothing changed, for a
     /// resized window.
     mutating func step(to target: Shown, at now: Date, force: Bool = false) -> Step {
-        if transition == nil, let shown, target != shown {
+        if !animates, transition != nil {
+            // Cut short: draw the target afresh over the half-finished picture.
+            reset()
+        }
+        if animates, transition == nil, let shown, target != shown {
             // Only the background changed when the frame didn't: the art finished loading.
             let kind = target.frame == shown.frame
                 ? .crossfade
@@ -199,6 +206,53 @@ struct LyricsPiPAnimator {
     }
 }
 
+/// How much the iPhone's floating window does at a time, by whether anyone can see it. Drawing
+/// a frame takes the main thread and battery, and the window's loop runs without the window too,
+/// to have a current frame ready for it to start from.
+enum LyricsPiPPace: Equatable {
+    /// The window is up: lines move into place.
+    case full
+    /// The window isn't up but may start at any moment: each change is drawn once.
+    case still
+    /// The screen is locked with the app off screen: nothing is drawn until it's unlocked. The
+    /// app is still kept running meanwhile, or the window would be frozen after that.
+    case locked
+
+    /// The app has to be off screen too for `locked`: on screen it can be seen, whatever was
+    /// last heard about the lock.
+    static func current(isWindowUp: Bool, isScreenLocked: Bool, isInBackground: Bool) -> LyricsPiPPace {
+        if isScreenLocked, isInBackground { return .locked }
+        return isWindowUp ? .full : .still
+    }
+
+    /// How long the loop waits before it looks again: 30 frames a second while lines move,
+    /// otherwise the coordinator's own pace, with a frame drawn only when something changed.
+    func interval(isAnimating: Bool) -> Duration {
+        switch self {
+        case .locked: .seconds(1)
+        case .full, .still: .milliseconds(isAnimating ? 33 : 200)
+        }
+    }
+}
+
+/// What becomes of the iPhone's floating window once nobody is signed in, as it has nothing left
+/// to show. iOS only lets the app close it while the app is in front, and the session can also
+/// end while another app is, so the app then only stops keeping itself awake, and closes the
+/// window when it's next opened.
+enum LyricsPiPSignOut {
+    enum Step: Equatable {
+        case nothing
+        case closeWindow
+        /// Stop the silent audio and the polling, so iOS can suspend the app.
+        case stopKeepingAwake
+    }
+
+    static func step(isWindowUp: Bool, isSignedIn: Bool, isAppActive: Bool) -> Step {
+        guard isWindowUp, !isSignedIn else { return .nothing }
+        return isAppActive ? .closeWindow : .stopKeepingAwake
+    }
+}
+
 /// Keeps Picture in Picture's progress bar and play button in step with the song. The window's
 /// clock counts on by itself, so it's only set again when it's drifted from the song's position
 /// (a seek, or Spotify's own position correcting it) or playback started or stopped.
@@ -214,7 +268,8 @@ enum LyricsPiPTimeline {
 /// How the window moves from one frame to the next.
 struct LyricsPiPTransition: Equatable {
     enum Kind: Equatable {
-        /// Drawn at once: the break dots filling, which already move in small steps.
+        /// Drawn at once: the break dots filling, which already move in small steps, and more or
+        /// fewer lines at the bottom as the Mac's window is resized.
         case instant
         /// The next line moves up into place as the sung one slides away.
         case advance
@@ -263,10 +318,22 @@ struct LyricsPiPTransition: Equatable {
            fromNext == toNext {
             return .instant
         }
+        if onlyLaterLinesAddedOrDropped(from: from, to: to) {
+            return .instant
+        }
         if !reduceMotion, let upcoming = upcomingLine(of: from), upcoming == firstSungLine(of: to) {
             return .advance
         }
         return .crossfade
+    }
+
+    /// Whether the frames differ only in how many later lines they list, which is the window's
+    /// size changing. A repeated line can leave everything but the later lines the same too, but
+    /// those move up then.
+    private static func onlyLaterLinesAddedOrDropped(from: LyricsPiPFrame, to: LyricsPiPFrame) -> Bool {
+        var resized = from
+        resized.later = to.later
+        return resized == to && (to.later.starts(with: from.later) || from.later.starts(with: to.later))
     }
 
     private static func upcomingLine(of frame: LyricsPiPFrame) -> String? {

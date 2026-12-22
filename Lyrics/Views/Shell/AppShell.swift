@@ -37,6 +37,10 @@ struct AppShell: View {
             .onAppear {
                 // Now Playing starts it too, but the app may open on another section one day.
                 coordinator.start()
+                #if os(iOS)
+                // The floating lyrics' return button goes back to the lyrics.
+                LyricsPiPController.shared.onRestore = { [navigation] in navigation.showNowPlaying() }
+                #endif
             }
             .onChange(of: [coordinator.track?.id, coordinator.playerStatus, coordinator.playerHasAnswered.description], initial: true) {
                 navigation.settleLaunch(

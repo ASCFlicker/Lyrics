@@ -1,4 +1,5 @@
 import CoreGraphics
+import SwiftUI
 import Testing
 @testable import Lyrics
 
@@ -74,5 +75,39 @@ struct LyricsMiniWindowLayoutTests {
         #expect(LyricsMiniWindowLayout.layoutSize(for: CGSize(width: 420, height: 180)) == LyricsPiPCard.size)
         #expect(LyricsMiniWindowLayout.layoutSize(for: CGSize(width: 315, height: 600)) == CGSize(width: 630, height: 1200))
         #expect(LyricsMiniWindowLayout.layoutSize(for: CGSize(width: 630, height: 135)) == CGSize(width: 1260, height: 270))
+    }
+
+    @Test func aTallNarrowWindowAsksForMoreLines() {
+        // The strip, and windows a little taller, fit in the usual count.
+        #expect(LyricsMiniWindowLayout.laterLines(for: CGSize(width: 420, height: 180)) == LyricsMiniWindowLayout.fewestLaterLines)
+        #expect(LyricsMiniWindowLayout.laterLines(for: CGSize(width: 1400, height: 1400)) == LyricsMiniWindowLayout.fewestLaterLines)
+        #expect(LyricsMiniWindowLayout.laterLines(for: CGSize(width: 420, height: 1001)) > LyricsMiniWindowLayout.fewestLaterLines)
+        // The most any window can ask for.
+        #expect(LyricsMiniWindowLayout.laterLines(for: CGSize(width: 280, height: 1400)) == 76)
+        // No window yet.
+        #expect(LyricsMiniWindowLayout.laterLines(for: .zero) == LyricsMiniWindowLayout.fewestLaterLines)
+    }
+
+    /// Draws the window's lyrics with as many short lines as it asks for, and looks for one just
+    /// above where they fade out at the bottom.
+    @MainActor
+    @Test(arguments: [CGSize(width: 280, height: 1400), CGSize(width: 280, height: 1001), CGSize(width: 420, height: 800), CGSize(width: 1400, height: 1400)])
+    func theLinesReachTheBottomOfTheWindow(size: CGSize) throws {
+        let layout = LyricsMiniWindowLayout.layoutSize(for: size)
+        /// The pixels from 130 to 50 points above the bottom, which is more than a line's height.
+        func bottom(later: [String]) throws -> [UInt8] {
+            let frame = LyricsPiPFrame(title: "S", artist: "A", content: .lyrics(previous: nil, current: [.init(text: "one")], next: "two"), isPlaying: true, later: later)
+            let image = try #require(ImageRenderer(content: LyricsPiPScene(frame: frame, backdrop: nil, size: layout)).cgImage)
+            let band = try #require(image.cropping(to: CGRect(x: 0, y: layout.height - 130, width: layout.width, height: 80)))
+            var pixels = [UInt8](repeating: 0, count: band.width * band.height)
+            pixels.withUnsafeMutableBytes { buffer in
+                let context = CGContext(data: buffer.baseAddress, width: band.width, height: band.height, bitsPerComponent: 8,
+                                        bytesPerRow: band.width, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)
+                context?.draw(band, in: CGRect(x: 0, y: 0, width: band.width, height: band.height))
+            }
+            return pixels
+        }
+        let lines = (0..<LyricsMiniWindowLayout.laterLines(for: size)).map { "line \($0)" }
+        #expect(try bottom(later: lines) != bottom(later: []))
     }
 }

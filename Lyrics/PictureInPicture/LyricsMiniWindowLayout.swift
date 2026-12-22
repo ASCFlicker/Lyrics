@@ -11,8 +11,11 @@ enum LyricsMiniWindowLayout {
     /// The strip at its smallest: still the sung line and the next.
     static let minimumSize = size(width: 280)
     static let maximumSize = CGSize(width: 1400, height: 1400)
-    /// How many lines after the next one the window asks for; a tall window shows as many as fit.
-    static let laterLines = 16
+    /// The fewest lines after the next one the window asks for; see `laterLines(for:)`.
+    static let fewestLaterLines = 16
+    /// A little less than a later line takes in the layout (about 43 points with its spacing, if
+    /// it doesn't wrap), so counting with it never comes out short.
+    static let laterLineHeight: CGFloat = 38
     /// Space kept from the screen's edges when placing it.
     static let margin: CGFloat = 20
 
@@ -63,5 +66,12 @@ enum LyricsMiniWindowLayout {
         let scale = scale(for: size)
         guard scale > 0 else { return LyricsPiPCard.size }
         return CGSize(width: size.width / scale, height: size.height / scale)
+    }
+
+    /// How many lines after the next one to ask for in a window `size`, enough to reach its
+    /// bottom. The lyrics scale with the width, so a narrow window fits more of them.
+    static func laterLines(for size: CGSize) -> Int {
+        let room = layoutSize(for: size).height - LyricsPiPCard.size.height
+        return max(fewestLaterLines, Int((room / laterLineHeight).rounded(.up)))
     }
 }
