@@ -184,31 +184,46 @@ struct LibraryFilterBar: View {
     }
 }
 
-/// The section's name, and the sort order menu.
+/// The section's name, and the sort order menu: beside it, or under it at large text sizes, where
+/// there's no room for both.
 struct LibrarySectionHeader: View {
     let title: String
     @Binding var sort: LibrarySort
 
     var body: some View {
-        HStack {
-            Text(title)
-                .accessibilityAddTraits(.isHeader)
-            Spacer()
-            Menu {
-                Picker("Sort By", selection: $sort) {
-                    ForEach(LibrarySort.allCases) { sort in
-                        Text(sort.title).tag(sort)
-                    }
-                }
-            } label: {
-                Label(sort.title, systemImage: "arrow.up.arrow.down")
-                    .font(.footnote.weight(.semibold))
+        ViewThatFits(in: .horizontal) {
+            HStack {
+                heading
+                Spacer()
+                sortMenu
             }
-            .menuStyle(.button)
-            .buttonStyle(.borderless)
-            .fixedSize()
-            .accessibilityLabel("Sort by \(sort.title)")
+            VStack(alignment: .leading, spacing: 8) {
+                heading
+                sortMenu
+            }
         }
+    }
+
+    private var heading: some View {
+        Text(title)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private var sortMenu: some View {
+        Menu {
+            Picker("Sort By", selection: $sort) {
+                ForEach(LibrarySort.allCases) { sort in
+                    Text(sort.title).tag(sort)
+                }
+            }
+        } label: {
+            Label(sort.title, systemImage: "arrow.up.arrow.down")
+                .font(.footnote.weight(.semibold))
+        }
+        .menuStyle(.button)
+        .buttonStyle(.borderless)
+        .fixedSize()
+        .accessibilityLabel("Sort by \(sort.title)")
     }
 }
 
