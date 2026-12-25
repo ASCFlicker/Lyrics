@@ -44,10 +44,9 @@ actor SpotifyAPI {
         return response?.devices ?? []
     }
 
-    /// Songs coming up next, in order.
-    func queue() async throws -> [Track] {
-        let response: QueueResponse? = try await get("me/player/queue")
-        return response?.queue ?? []
+    /// What's coming up next, in order.
+    func queue() async throws -> QueueResponse {
+        try await get("me/player/queue") ?? QueueResponse()
     }
 
     // MARK: Playback control (needs Premium and user-modify-playback-state)
@@ -161,7 +160,7 @@ actor SpotifyAPI {
     /// so repeating even a POST is safe.
     private func perform(_ method: String, url: URL, body: Data?) async throws -> Data {
         try checkLimits(for: url)
-        let (token, signIn) = try await tokens.credential()
+        let (token, signIn) = try await credential()
         if let expected = Self.expectedSignIn, expected != signIn { throw CancellationError() }
         // Another request can reach a limit while this one waits for its token.
         try checkLimits(for: url)
@@ -170,7 +169,7 @@ actor SpotifyAPI {
             return try result(data, http, url: url)
         }
         await tokens.invalidate(token)
-        let (fresh, currentSignIn) = try await tokens.credential()
+        let (fresh, currentSignIn) = try await credential()
         // Never replay a command or library edit against a newly connected account.
         guard currentSignIn == signIn else { throw CancellationError() }
         try checkLimits(for: url)
@@ -179,6 +178,17 @@ actor SpotifyAPI {
         // with every request.
         guard response.statusCode != 401 else { throw SpotifyAPIError.unauthorized }
         return try result(retried, response, url: url)
+    }
+
+    /// The token to send with. When its refresh times out or loses its connection, the request
+    /// itself never went out, which that error alone wouldn't tell from a lost answer.
+    private func credential() async throws -> (token: String, signIn: Int) {
+        do {
+            return try await tokens.credential()
+        } catch let error as URLError {
+            if error.code == .cancelled { throw CancellationError() }
+            throw SpotifyPlayerService.wasNotCarriedOut(error) ? error : AuthError.unavailable
+        }
     }
 
     /// Fails while Spotify has asked the app, or this kind of request, to wait.

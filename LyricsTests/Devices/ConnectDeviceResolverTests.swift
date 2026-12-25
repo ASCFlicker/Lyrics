@@ -343,6 +343,28 @@ struct ConnectDeviceResolverTests {
         #expect(transfers == [["dev-phone"]])
     }
 
+    /// Someone picks a device in the device list while the app is still looking for one.
+    @Test func aDeviceMovedToMeanwhileIsWhereItPlays() async throws {
+        stubNothingActive(devices: Self.oneDevice)
+        let store = makeStore()
+        await store.refresh()
+        let device = try #require(store.devices.first)
+        let resolver = ConnectDeviceResolver(store: store, chooser: FakeChooser { _ in nil })
+        let service = PlayService(api: spotify.api, deviceResolver: resolver, onPlaybackChanged: {}, currentSignIn: { 0 })
+        await spotify.tokens.hold(after: 1)
+        let play = Task { await service.play(contextURI: "spotify:album:al1") }
+        #expect(await waitUntil { await spotify.tokens.waiting == 1 })
+        await spotify.tokens.hold(after: 1)
+        #expect(await store.transfer(to: device, play: false))
+        await spotify.tokens.releaseAll()
+
+        #expect(await play.value)
+        #expect(service.errorMessage == nil)
+        #expect(spotify.requests("PUT", "me/player/play").last?.query["device_id"] == "only")
+        // The one made by hand.
+        #expect(transfers == [["only"]])
+    }
+
     @Test func theAppsPlayServiceUsesThisResolver() {
         #expect(PlayService.shared.deviceResolver is ConnectDeviceResolver)
     }

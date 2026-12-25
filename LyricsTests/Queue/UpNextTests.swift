@@ -400,6 +400,28 @@ struct UpNextTests {
 
     // MARK: Failures
 
+    static func queueJSON(_ ids: [String]) -> StubResponse {
+        let items = ids.map { #"{"id": "\#($0)", "uri": "spotify:track:\#($0)", "name": "Song \#($0)", "duration_ms": 200000, "artists": [], "album": {"name": "Album", "images": []}}"# }
+        return .json(#"{"queue": [\#(items.joined(separator: ","))]}"#)
+    }
+
+    /// Spotify's queue had a copy of the song next already, so seeing one there says nothing.
+    @Test(arguments: [(["a", "b"], false), (["a", "a", "b"], true)])
+    func aLostAnswerIsSettledByCountingCopies(queue: [String], wasTaken: Bool) async {
+        spotify.stub("POST", "me/player/queue", .error(503, message: "Down"))
+        spotify.stub("GET", "me/player/queue", Self.queueJSON(queue))
+        let upNext = makeUpNext()
+        let current = Self.song("now")
+        upNext.update(Self.playing(current, left: 120))
+        upNext.spotifyQueueLoaded([Self.song("a"), Self.song("b")], at: clock.now)
+        _ = upNext.hold(Self.song("a"))
+
+        let went = await upNext.update(Self.playing(current, left: 20))?.value
+
+        #expect(went == wasTaken)
+        #expect(upNext.songs.map(\.trackID) == (wasTaken ? [] : ["a"]))
+    }
+
     @Test func aFailedHandOffPutsTheSongBackAndTriesAgainLater() async {
         spotify.stub("POST", "me/player/queue", .error(404, reason: "NO_ACTIVE_DEVICE"), .noContent)
         let upNext = makeUpNext()

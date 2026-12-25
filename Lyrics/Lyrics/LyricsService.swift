@@ -55,8 +55,10 @@ actor LyricsService {
         }
 
         // Synced lyrics, or an exact match, are kept when only part of the check works. Search's
-        // unsynced guess isn't better than an exact match found now.
-        let isWorthKeeping = saved?.lines.first?.isSynced == true || saved?.exactLookupFailed == false
+        // unsynced guess isn't better than an exact match found now, and nor is an instrumental mark,
+        // which is sometimes a mistake.
+        let isWorthKeeping = saved?.lines.first?.isSynced == true
+            || (saved?.exactLookupFailed == false && saved?.lines != [.instrumental])
         let found: Found
         do {
             if saved == nil {
@@ -368,7 +370,8 @@ actor LyricsService {
         }
         if let synced = record.syncedLyrics, !synced.isEmpty {
             let parsed = LRCParser.parse(synced)
-            if !parsed.isEmpty { return parsed }
+            // With only "♪" there's nothing to show, though the plain lyrics may have words.
+            if !LRCParser.markingNoteBreaks(parsed).isEmpty { return parsed }
         }
         if let plain = record.plainLyrics {
             // Whitespace-only lyrics have no lines, which would be saved as "No lyrics" for good.

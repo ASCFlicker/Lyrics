@@ -161,7 +161,15 @@ struct SpotifyDevice: Decodable, Equatable {
 }
 
 struct QueueResponse: Decodable {
+    /// The songs.
     let queue: [Track]
+    /// Something `queue` leaves out, such as a podcast episode, plays before them.
+    let startsWithOther: Bool
+
+    init(queue: [Track] = [], startsWithOther: Bool = false) {
+        self.queue = queue
+        self.startsWithOther = startsWithOther
+    }
 
     enum CodingKeys: String, CodingKey {
         case queue
@@ -172,6 +180,7 @@ struct QueueResponse: Decodable {
         // Podcast episodes have no artists or album; skip them rather than fail the whole queue.
         let items = try container.decodeIfPresent([Lenient<Track>].self, forKey: .queue) ?? []
         queue = items.compactMap(\.value)
+        startsWithOther = items.first.map { $0.value == nil } ?? false
     }
 }
 

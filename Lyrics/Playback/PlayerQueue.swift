@@ -12,6 +12,9 @@ final class PlayerQueue {
 
     /// Songs coming up next, in order. Podcast episodes are left out, as `Track` can't hold them.
     private(set) var upNext: [Track] = []
+    /// What Next plays; `nil` when that isn't a song.
+    var next: Track? { startsWithOther ? nil : upNext.first }
+    private var startsWithOther = false
     /// The playing song's id when `upNext` was fetched; `nil` before the first fetch.
     private(set) var loadedFor: String?
     private(set) var hasLoaded = false
@@ -29,7 +32,7 @@ final class PlayerQueue {
     private let now: () -> Date
     private var fetchedAt = Date.distantPast
     private var generation = 0
-    private var inFlight: (trackID: String?, task: Task<[Track], Error>)?
+    private var inFlight: (trackID: String?, task: Task<QueueResponse, Error>)?
 
     init(api: SpotifyAPI = .shared, now: @escaping () -> Date = Date.init) {
         self.api = api
@@ -44,9 +47,9 @@ final class PlayerQueue {
         if let inFlight {
             if inFlight.trackID == trackID {
                 let generation = self.generation
-                let tracks = try await inFlight.task.value
+                let answer = try await inFlight.task.value
                 guard generation == self.generation else { throw CancellationError() }
-                return tracks
+                return answer.queue
             }
             // The playing song changed while an earlier queue fetch was in flight; replace it.
             inFlight.task.cancel()
@@ -60,7 +63,7 @@ final class PlayerQueue {
         generation += 1
         let generation = self.generation
         let askedAt = now()
-        let task = Task { [api] in demo ? Self.demoQueue : try await api.queue() }
+        let task = Task { [api] in demo ? QueueResponse(queue: Self.demoQueue) : try await api.queue() }
         inFlight = (trackID, task)
         isLoading = true
         defer {
@@ -69,9 +72,11 @@ final class PlayerQueue {
                 isLoading = false
             }
         }
-        let tracks = try await task.value
+        let answer = try await task.value
         guard generation == self.generation else { throw CancellationError() }
+        let tracks = answer.queue
         upNext = tracks
+        startsWithOther = answer.startsWithOther
         loadedFor = trackID
         fetchedAt = now()
         hasLoaded = true
@@ -121,6 +126,7 @@ final class PlayerQueue {
         inFlight?.task.cancel()
         inFlight = nil
         upNext = []
+        startsWithOther = false
         loadedFor = nil
         hasLoaded = false
         isLoading = false

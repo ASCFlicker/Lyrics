@@ -333,7 +333,7 @@ struct QueueView: View {
             guard session == queue.resetCount, track == player.track?.id else { return }
             // Next consumes the queued copy. A direct play would leave it queued too.
             if player.isPlaying, queue.loadedFor == track,
-               row.isNextHandOff(upNext.handedOff, first: queue.upNext.first) {
+               row.isNextHandOff(upNext.handedOff, first: queue.next) {
                 player.skipToNext()
             } else {
                 let playback = QueuePlayback.forQueued(row.track, context: context)

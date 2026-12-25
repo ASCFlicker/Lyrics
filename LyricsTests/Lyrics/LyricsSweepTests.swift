@@ -233,6 +233,31 @@ struct LyricsSweepTests {
         #expect(saved?.exactLookupFailed == isSynced)
     }
 
+    /// Only search answered the first time, with an instrumental mark. Now the exact lookup has words.
+    @Test func wordsReplaceAnInstrumentalGuessWhileSearchIsDown() async throws {
+        let harness = Harness()
+        defer { harness.cleanUp() }
+        let song = track()
+        try harness.save([.instrumental], for: song, savedAt: Date().addingTimeInterval(-10 * 24 * 60 * 60), exactLookupFailed: false)
+        harness.stub.stub("GET", Harness.get, json: json(["trackName": "Song", "artistName": "Artist", "duration": 200, "plainLyrics": "words"]))
+        harness.stub.stub("GET", Harness.search, .init(status: 503))
+
+        #expect(try await harness.service.lyrics(for: song).map(\.text) == ["words"])
+        #expect(await harness.store.savedLines(for: song.id)?.lines.map(\.text) == ["words"])
+    }
+
+    @Test func syncedLyricsWithOnlyMusicNotesGiveWayToThePlainOnes() async throws {
+        let harness = Harness()
+        defer { harness.cleanUp() }
+        harness.stub.stub("GET", Harness.get, json: json([
+            "trackName": "Song", "artistName": "Artist", "duration": 200,
+            "syncedLyrics": "[00:01.00]♪\n[01:00.00]♪", "plainLyrics": "words"
+        ]))
+        harness.stub.stub("GET", Harness.search, json: "[]")
+
+        #expect(try await harness.service.lyrics(for: track()).map(\.text) == ["words"])
+    }
+
     @Test(arguments: ["-9223372036854775808", "9223372036854775807", "-9000000000000", "99999999999999999999999"])
     func anImpossibleOffsetIsIgnored(_ offset: String) {
         let lines = LRCParser.parse("[offset:\(offset)]\n[00:10.00]one\n[00:20.00]two")

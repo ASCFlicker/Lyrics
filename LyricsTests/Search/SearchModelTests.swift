@@ -341,6 +341,24 @@ struct SearchCategoryLoaderTests {
         #expect(loader.stoppedShort == nil)
     }
 
+    /// Spotify had the request already when someone signed in again, so its answer is for the
+    /// account before.
+    @Test func anAnswerFromBeforeSigningInAgainIsDropped() async throws {
+        @MainActor final class SignIn { var generation = 0 }
+        let signIn = SignIn()
+        let first = try await overviewTracks()
+        let loader = SearchCategoryLoader(query: "night", type: .track, firstPage: first, api: spotify.api) { signIn.generation }
+        spotify.stub("GET", "search") { _ in
+            DispatchQueue.main.sync { MainActor.assumeIsolated { signIn.generation = 1 } }
+            return .fixture("search_tracks_page2")
+        }
+
+        await loader.loadMore()
+
+        #expect(loader.items.count == 2)
+        #expect(loader.stoppedShort == .failed)
+    }
+
     @Test func startsFromTheOverviewWithoutARequest() async throws {
         let first = try await overviewTracks()
         let before = spotify.requests.count

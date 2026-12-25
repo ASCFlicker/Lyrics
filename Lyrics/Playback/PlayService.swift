@@ -28,6 +28,7 @@ final class PlayService: ObservableObject {
     static let shared = {
         let service = PlayService(deviceResolver: ConnectDeviceResolver.shared, upNext: .shared)
         service.onPlaybackStarting = { SpotifyPlayerService.shared.willStartPlayback() }
+        SpotifyPlayerService.shared.onResuming = { [weak service] in service?.wasOvertaken() }
         return service
     }()
 
@@ -80,6 +81,12 @@ final class PlayService: ObservableObject {
     func clearMessages() {
         errorMessage = nil
         confirmation = nil
+    }
+
+    /// Play was tapped on the player since the last command here, and nothing was playing to resume,
+    /// so both are after a device. Only the newer one plays on it.
+    func wasOvertaken() {
+        playbackRequest += 1
     }
 
     // MARK: Commands

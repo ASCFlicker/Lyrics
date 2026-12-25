@@ -157,6 +157,8 @@ final class UpNext {
     /// The song most recently handed to Spotify, until it's seen playing (or found gone from
     /// Spotify's queue). The next goes only after it, so the app's songs keep their order.
     private(set) var handedOff: HandOff?
+    /// The songs in Spotify's queue when it was last fetched.
+    private var spotifyQueue: [String] = []
     /// Goes up with each hand-off, so an open queue loads Spotify's queue again.
     private(set) var handOffCount = 0
     /// The player as last reported.
@@ -348,6 +350,7 @@ final class UpNext {
         generation += 1
         songs = []
         taken = []
+        spotifyQueue = []
         handedOff = nil
         retryAt = nil
         reportedFailure = nil
@@ -475,6 +478,7 @@ final class UpNext {
     func spotifyQueueLoaded(_ tracks: [Track], at date: Date) {
         // The demo's made-up queue never lists its songs; its song starting over stands in.
         guard !isDemo else { return }
+        spotifyQueue = tracks.map(\.playURI)
         // While it's on its way, Spotify may not have it yet.
         guard handOffTask == nil, let handedOff, date.timeIntervalSince(handedOff.at) >= Self.settleTime else { return }
         guard !tracks.contains(where: { $0.playURI == handedOff.song.uri }) else { return }
@@ -632,7 +636,7 @@ final class UpNext {
                     if !error.isCancellation, !SpotifyPlayerService.wasNotCarriedOut(error),
                        self?.generation == generation, self?.awaitingAccount == false,
                        self?.handedOff?.song.id == song.id, signIn == SpotifyAuthService.shared.currentSignIn,
-                       let queue = try? await api.queue(), queue.first?.playURI == song.uri {
+                       let queue = try? await api.queue().queue, self?.showsHandOff(of: song.uri, in: queue) == true {
                         failure = nil
                     } else {
                         failure = error
@@ -645,6 +649,13 @@ final class UpNext {
         }
         handOffTask = task
         return task
+    }
+
+    /// Whether `queue`, fetched after a hand-off whose answer was lost, shows Spotify took the
+    /// song: it's next, and not just because a copy of it was there already.
+    private func showsHandOff(of uri: String, in queue: [Track]) -> Bool {
+        queue.first?.playURI == uri
+            && queue.filter { $0.playURI == uri }.count > spotifyQueue.filter { $0 == uri }.count
     }
 
     /// `earlier` is the song handed over before this one and still waited for, if any.

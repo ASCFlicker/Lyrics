@@ -136,6 +136,44 @@ struct PlayerCommandTests {
         #expect(commands.filter { $0 == "play" }.count == 3)
     }
 
+    /// An album was tapped, then Play on the player, and both look for a device.
+    @Test func resumingOvertakesAnAlbumStillLookingForADevice() async {
+        spotify.stub("GET", "me/player", SpotifyPlayerServiceTests.state(isPlaying: false))
+        spotify.stub("GET", "me/player/devices", json: ConnectDeviceResolverTests.oneDevice)
+        spotify.stub("PUT", "me/player", .noContent)
+        spotify.stub("PUT", "me/player/play") { request in
+            request.query["device_id"] == nil ? .error(404, reason: "NO_ACTIVE_DEVICE") : .noContent
+        }
+        let store = DeviceStore(api: spotify.api, isThisDevice: { _ in false }, refreshAfterTransfer: nil, onPlaybackChanged: {})
+        let resolver = ConnectDeviceResolver(store: store, chooser: ConnectDeviceResolverTests.FakeChooser { _ in nil })
+        let player = SpotifyPlayerService(
+            api: spotify.api,
+            auth: SpotifyAuthService(storage: MemoryTokenStorage.signedIn(), session: spotify.session),
+            followsAppVisibility: false,
+            resolveDevice: { await resolver.resolveNoActiveDevice(canAsk: $0, isWanted: $1) }
+        )
+        let service = PlayService(api: spotify.api, deviceResolver: resolver, onPlaybackChanged: {}, currentSignIn: { 0 })
+        service.onPlaybackStarting = { player.willStartPlayback() }
+        player.onResuming = { service.wasOvertaken() }
+        await player.pollOnce()
+        await spotify.tokens.hold(after: 1)
+        let album = Task { await service.play(contextURI: "spotify:album:al1") }
+        #expect(await waitUntil { await spotify.tokens.waiting == 1 })
+        await spotify.tokens.hold(after: 1)
+        player.togglePlayPause()
+        #expect(await waitUntil { spotify.requests("PUT", "me/player/play").count == 2 })
+        try? await Task.sleep(for: .milliseconds(50))
+        await spotify.tokens.releaseAll()
+
+        #expect(await album.value == false)
+        #expect(await waitUntil { spotify.requests("PUT", "me/player/play").count == 3 })
+        #expect(await settled())
+        let played = spotify.requests("PUT", "me/player/play").filter { $0.query["device_id"] != nil }
+        #expect(played.map { $0.json?["context_uri"] as? String } == ["spotify:playlist:pl1"])
+        #expect(service.errorMessage == nil)
+        #expect(player.commandError == nil)
+    }
+
     @Test func aPauseAfterNextWaitsForTheSkip() async {
         let player = await playing(held: ["a"])
 

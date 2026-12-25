@@ -78,6 +78,21 @@ struct QueueRowTapTests {
         #expect(after == [before[0], before[2]])
     }
 
+    /// The token's refresh failed, so the play never went out.
+    @Test(arguments: [URLError.Code.timedOut, .networkConnectionLost, .cancelled])
+    func aSignInThatDoesntAnswerRestoresTheSong(_ code: URLError.Code) async throws {
+        let upNext = try heldList()
+        let before = upNext.songs
+        let taken = try #require(upNext.take(before[1].id))
+        let service = PlayService(api: spotify.api, onPlaybackChanged: {}, currentSignIn: { 0 })
+        await spotify.tokens.fail(with: URLError(code))
+
+        await upNext.playTaken(taken, context: nil, with: service)
+
+        #expect(spotify.requests("PUT", "me/player/play").isEmpty)
+        #expect(upNext.songs == before)
+    }
+
     @Test(arguments: [URLError.Code.timedOut, .networkConnectionLost])
     func aLostReplyDoesntRequeueASongThatMayBePlaying(_ code: URLError.Code) async throws {
         let (before, after) = try await playMiddleSong(.failure(code))

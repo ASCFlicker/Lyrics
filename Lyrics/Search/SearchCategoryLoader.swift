@@ -142,9 +142,12 @@ final class SearchCategoryLoader {
     }
 
     private func fetch(offset: Int, signIn: Int?) async throws -> SearchPage {
-        try await SpotifyAPI.$expectedSignIn.withValue(signIn) {
+        let page = try await SpotifyAPI.$expectedSignIn.withValue(signIn) {
             try await api.search(query, types: [type], offset: offset)[type]
         }
+        // The answer can also arrive after someone else signed in.
+        guard signIn == currentSignIn() else { throw CancellationError() }
+        return page
     }
 
     private func apply(_ page: SearchPage, replacing: Bool) {

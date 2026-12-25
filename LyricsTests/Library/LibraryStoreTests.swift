@@ -23,6 +23,26 @@ struct LibraryStoreTests {
         #expect(spotify.requests.count == 1)
     }
 
+    /// Someone else signs in while the change waits for a token, which is then theirs.
+    @Test(arguments: [true, false])
+    func aChangeIsNeverMadeInTheNextAccount(saved: Bool) async {
+        var signIn = 0
+        spotify.stub(saved ? "PUT" : "DELETE", "me/library", .noContent)
+        let store = LibraryStore(api: spotify.api, isDemo: false) { signIn }
+        await spotify.tokens.hold()
+        let change = Task { try await store.setSaved(saved, uris: ["spotify:track:a"]) }
+        #expect(await waitUntil { await spotify.tokens.waiting == 1 })
+
+        store.clear()
+        signIn = 1
+        await spotify.tokens.switchAccount()
+        await spotify.tokens.releaseAll()
+
+        await #expect(throws: CancellationError.self) { try await change.value }
+        #expect(spotify.requests.isEmpty)
+        #expect(store.savedState(for: "spotify:track:a") == nil)
+    }
+
     @Test func checksManyURIsFortyAtATime() async throws {
         // The requests go out together and may arrive in any order, so each is answered from
         // its own URIs: even-numbered songs are saved.

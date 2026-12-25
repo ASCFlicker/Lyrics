@@ -35,6 +35,7 @@ final class LibraryStore: ObservableObject {
 
     private let api: SpotifyAPI
     private let isDemo: Bool
+    private let currentSignIn: @MainActor () -> Int?
     /// URIs in the order their answers arrived, for trimming the cache.
     private var cacheOrder: [String] = []
     /// Checks in flight, so asking twice for the same URI sends one request.
@@ -54,8 +55,9 @@ final class LibraryStore: ObservableObject {
     private var confirmedStates: [String: Bool?] = [:]
     private let logger = Logger(subsystem: "lyrics.app", category: "LibraryStore")
 
-    init(api: SpotifyAPI = .shared, isDemo: Bool? = nil) {
+    init(api: SpotifyAPI = .shared, isDemo: Bool? = nil, currentSignIn: (@MainActor () -> Int?)? = nil) {
         self.api = api
+        self.currentSignIn = currentSignIn ?? { api === SpotifyAPI.shared ? SpotifyAuthService.shared.currentSignIn : nil }
         #if DEBUG
         self.isDemo = isDemo ?? DemoSong.isActive
         #else
@@ -181,6 +183,7 @@ final class LibraryStore: ObservableObject {
             return
         }
         let earlier = uris.compactMap { lastWrites[$0] }
+        let signIn = currentSignIn()
         // Not tied to the caller's task: a change made on a page that closes still goes out.
         let write = Task {
             for write in earlier { _ = try? await write.value }
@@ -189,10 +192,13 @@ final class LibraryStore: ObservableObject {
                 for chunk in uris.chunked(into: SpotifyAPI.libraryURIsPerRequest) {
                     // Signed out meanwhile: this one was for the account before.
                     guard generation == self.generation else { throw CancellationError() }
-                    if saved {
-                        try await api.saveToLibrary(chunk)
-                    } else {
-                        try await api.removeFromLibrary(chunk)
+                    // Or while the request waited for a token.
+                    try await SpotifyAPI.$expectedSignIn.withValue(signIn) {
+                        if saved {
+                            try await api.saveToLibrary(chunk)
+                        } else {
+                            try await api.removeFromLibrary(chunk)
+                        }
                     }
                     guard generation == self.generation else { return }
                     done += chunk.count

@@ -27,6 +27,8 @@ final class SpotifyPlayerService: ObservableObject {
     @Published private(set) var hasAnswered = false
 
     private let api: SpotifyAPI
+    /// Run when Play goes looking for a device to resume on.
+    var onResuming: @MainActor () -> Void = {}
     /// Finds a device to resume on when none is active; its argument is whether it may ask.
     private let resolveDevice: @MainActor (_ canAsk: Bool, _ isWanted: @escaping @MainActor () -> Bool) async -> String?
     private let upNext: @MainActor () -> UpNext
@@ -508,6 +510,7 @@ final class SpotifyPlayerService: ObservableObject {
     /// the resolver has them share one look. Returns `false` with no song to resume.
     private func resumeOnAnotherDevice() -> Bool {
         guard let track else { return false }
+        onResuming()
         // The song as it is now: Spotify may stop reporting it while a device is picked.
         let context = options?.context
         let positionMs = interpolatedProgressMs

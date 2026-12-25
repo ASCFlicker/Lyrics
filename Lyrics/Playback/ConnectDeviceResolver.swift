@@ -84,8 +84,11 @@ final class ConnectDeviceResolver: ActiveDeviceResolver {
     private func findDevice(for lookup: Lookup) async -> String? {
         defer { if underway === lookup { underway = nil } }
         let transfers = store.transferCount
-        var isCurrent: Bool { lookup.generation == store.generation && transfers == store.transferCount }
-        guard await store.refreshDevices(force: true), isCurrent, lookup.isWanted else { return nil }
+        let hasDevices = await store.refreshDevices(force: true)
+        guard lookup.generation == store.generation, lookup.isWanted else { return nil }
+        // Moved in the device list meanwhile, so that's where to play.
+        if store.transferCount != transfers { return store.transferTarget }
+        guard hasDevices else { return nil }
         let candidates = store.playableDevices
         let device: ConnectDevice
         if candidates.count == 1 {
@@ -93,13 +96,14 @@ final class ConnectDeviceResolver: ActiveDeviceResolver {
         } else {
             guard lookup.canAsk else { return nil }
             // One the person picks is used even if what they asked for has been overtaken.
-            guard let chosen = await chooser.chooseDevice(from: store), chosen.canPlay, isCurrent else { return nil }
+            guard let chosen = await chooser.chooseDevice(from: store), chosen.canPlay,
+                  lookup.generation == store.generation else { return nil }
             device = chosen
         }
         // Makes it the active device, so later commands without a device ID go there too. The
         // retry names the device anyway, so a failed transfer doesn't stop it.
         await store.transfer(to: device, play: false)
-        guard lookup.generation == store.generation, store.transferCount == transfers + 1 else { return nil }
-        return device.deviceID
+        // Not `device`, if it was moved again meanwhile.
+        return lookup.generation == store.generation ? store.transferTarget : nil
     }
 }

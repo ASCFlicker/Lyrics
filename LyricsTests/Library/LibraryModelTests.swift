@@ -334,6 +334,29 @@ struct LibraryModelTests {
         #expect(Set(uris).isSubset(of: all))
     }
 
+    /// The songs already loaded are the last account's, which the next one didn't ask for.
+    @Test(arguments: [true, false])
+    func likedSongsStillLoadingDontPlayInTheNextAccount(shuffled: Bool) async {
+        spotify.stub(
+            "GET", "me/tracks",
+            .json(LibraryTestData.savedTracksPage(0..<50, total: 100, hasNext: true)),
+            .json(LibraryTestData.savedTracksPage(50..<100, total: 100, hasNext: false))
+        )
+        spotify.stub("PUT", "me/player/shuffle", .noContent)
+        spotify.stub("PUT", "me/player/play", .noContent)
+        let (model, store) = makeModel()
+        await model.likedSongs.loadIfNeeded()
+        await spotify.tokens.hold()
+        let play = Task { shuffled ? await model.shuffleLikedSongs() : await model.playLikedSongs() }
+        #expect(await waitUntil { await spotify.tokens.waiting == 1 })
+
+        store.clear()
+        await spotify.tokens.releaseAll()
+        await play.value
+
+        #expect(spotify.requests.allSatisfy { $0.method == "GET" })
+    }
+
     @Test func emptyLikedSongsPlayNothing() async {
         spotify.stub("GET", "me/tracks", json: #"{"items": [], "total": 0}"#)
         let (model, _) = makeModel()

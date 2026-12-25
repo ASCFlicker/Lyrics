@@ -36,6 +36,8 @@ final class DeviceStore: ObservableObject {
     @Published private(set) var generation = 0
     /// Goes up with each transfer sent, so an earlier one ending doesn't undo a later one's state.
     private(set) var transferCount = 0
+    /// Where the last one went, or is going.
+    private(set) var transferTarget: String?
     /// The device the last transfer moved playback to, and how many have succeeded, so a list
     /// asked for before a transfer doesn't show the old device as active again.
     private var movedTo: String?
@@ -105,6 +107,7 @@ final class DeviceStore: ObservableObject {
         hasLoaded = false
         errorMessage = nil
         transferringTo = nil
+        transferTarget = nil
         transferCount += 1
         movedTo = nil
         lastRefresh = .distantPast
@@ -156,6 +159,7 @@ final class DeviceStore: ObservableObject {
     func transfer(to device: ConnectDevice, play: Bool) async -> Bool {
         guard let id = device.deviceID, device.canPlay else { return false }
         transferringTo = id
+        transferTarget = id
         transferCount += 1
         let transfer = transferCount
         let generation = self.generation
