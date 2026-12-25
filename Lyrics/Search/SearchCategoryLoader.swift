@@ -30,6 +30,9 @@ final class SearchCategoryLoader {
     private(set) var total: Int?
 
     @ObservationIgnored private let api: SpotifyAPI
+    /// The list outlives signing in again, but a load doesn't: one started under an earlier
+    /// sign-in mustn't ask for its search with the next one's.
+    @ObservationIgnored private let currentSignIn: @MainActor () -> Int?
     @ObservationIgnored private var nextOffset: Int? = 0
     /// Bumped by `reload`, so a page still loading for the old list is dropped.
     @ObservationIgnored private var generation = 0
@@ -41,10 +44,17 @@ final class SearchCategoryLoader {
     /// Pages in a row with nothing new before waiting for the next scroll.
     static let maxPagesWithoutNew = 4
 
-    init(query: String, type: SearchType, firstPage: SearchPage? = nil, api: SpotifyAPI = .shared) {
+    init(
+        query: String,
+        type: SearchType,
+        firstPage: SearchPage? = nil,
+        api: SpotifyAPI = .shared,
+        currentSignIn: (@MainActor () -> Int?)? = nil
+    ) {
         self.query = query
         self.type = type
         self.api = api
+        self.currentSignIn = currentSignIn ?? { api === SpotifyAPI.shared ? SpotifyAuthService.shared.currentSignIn : nil }
         if let firstPage, firstPage.offset == 0 {
             apply(firstPage, replacing: true)
             state = .loaded(())
@@ -73,7 +83,7 @@ final class SearchCategoryLoader {
         }
         if items.isEmpty { state = .loading }
         do {
-            let page = try await fetch(offset: 0)
+            let page = try await fetch(offset: 0, signIn: currentSignIn())
             guard generation == self.generation else { return }
             stoppedShort = nil
             apply(page, replacing: true)
@@ -114,23 +124,27 @@ final class SearchCategoryLoader {
         stoppedShort = nil
         defer { if generation == self.generation { isLoadingMore = false } }
         let count = items.count
+        let signIn = currentSignIn()
         for _ in 0..<Self.maxPagesWithoutNew {
             guard items.count == count, let offset = nextOffset, offset > 0 else { return }
             do {
-                let page = try await fetch(offset: offset)
+                let page = try await fetch(offset: offset, signIn: signIn)
                 guard generation == self.generation else { return }
                 apply(page, replacing: false)
             } catch {
-                // Leaves the list as it is; scrolling to the end or Try Again asks again.
-                if generation == self.generation, !error.isCancellation { stoppedShort = .failed }
+                // Leaves the list as it is; scrolling to the end or Try Again asks again. Also when
+                // someone signed in again meanwhile, as rows that showed then didn't ask.
+                if generation == self.generation, !error.isCancellation || signIn != currentSignIn() { stoppedShort = .failed }
                 return
             }
         }
         if items.count == count, hasMore { stoppedShort = .nothingNew }
     }
 
-    private func fetch(offset: Int) async throws -> SearchPage {
-        try await api.search(query, types: [type], offset: offset)[type]
+    private func fetch(offset: Int, signIn: Int?) async throws -> SearchPage {
+        try await SpotifyAPI.$expectedSignIn.withValue(signIn) {
+            try await api.search(query, types: [type], offset: offset)[type]
+        }
     }
 
     private func apply(_ page: SearchPage, replacing: Bool) {

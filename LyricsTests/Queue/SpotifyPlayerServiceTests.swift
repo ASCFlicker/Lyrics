@@ -19,7 +19,7 @@ struct SpotifyPlayerServiceTests {
             api: spotify.api,
             auth: SpotifyAuthService(storage: storage, session: spotify.session),
             followsAppVisibility: false,
-            resolveDevice: { [resolver] canAsk in
+            resolveDevice: { [resolver] canAsk, _ in
                 resolver.asked.append(canAsk)
                 return resolver.device
             }

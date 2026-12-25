@@ -181,6 +181,10 @@ final class ArtistPageModel: ObservableObject {
                 let shelf = try await firstShelf(group)
                 guard generation == self.generation else { return }
                 if let shelf {
+                    // Its last tile may have asked for more, or shown it, while this was loading.
+                    if let old = shelves[group], old.isLoadingMore || old.loadingMoreFailed || old.albums.count > shelf.albums.count {
+                        stoppedShort.insert(group)
+                    }
                     shelves[group] = shelf
                 } else {
                     releasesFailed = true

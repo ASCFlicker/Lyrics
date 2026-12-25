@@ -7,14 +7,15 @@ import OSLog
 /// device first".
 @MainActor
 protocol ActiveDeviceResolver: AnyObject {
-    /// A device ID to retry the request on once, or `nil` to give up.
-    func resolveNoActiveDevice() async -> String?
+    /// A device ID to retry the request on once, or `nil` to give up. `isWanted` goes false when
+    /// the request has been overtaken, so playback isn't moved for it any more.
+    func resolveNoActiveDevice(isWanted: @escaping @MainActor () -> Bool) async -> String?
 }
 
 /// Gives up straight away.
 @MainActor
 final class NoActiveDeviceResolver: ActiveDeviceResolver {
-    func resolveNoActiveDevice() async -> String? { nil }
+    func resolveNoActiveDevice(isWanted: @escaping @MainActor () -> Bool) async -> String? { nil }
 }
 
 /// The one place that starts playback from a browse screen: "play this album", "play these
@@ -254,7 +255,7 @@ final class PlayService: ObservableObject {
                 try await SpotifyAPI.$expectedSignIn.withValue(signIn) { try await request(nil) }
             } catch SpotifyAPIError.noActiveDevice {
                 guard isCurrent, !Task.isCancelled else { return (.dropped, nil) }
-                let device = await deviceResolver.resolveNoActiveDevice()
+                let device = await deviceResolver.resolveNoActiveDevice { isCurrent }
                 guard isCurrent, !Task.isCancelled else { return (.dropped, nil) }
                 guard let device else { throw SpotifyAPIError.noActiveDevice }
                 resolvedDevice = device

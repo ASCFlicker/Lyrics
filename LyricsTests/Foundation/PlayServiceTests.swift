@@ -14,7 +14,7 @@ struct PlayServiceTests {
         var device: String?
         var calls = 0
         init(device: String?) { self.device = device }
-        func resolveNoActiveDevice() async -> String? {
+        func resolveNoActiveDevice(isWanted: @escaping @MainActor () -> Bool) async -> String? {
             calls += 1
             return device
         }

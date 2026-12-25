@@ -215,6 +215,24 @@ struct LyricsSweepTests {
         #expect(saved?.exactLookupFailed == false)
     }
 
+    /// The exact lookup is down, so all there is to go on is search, which has another record.
+    @Test(arguments: [true, false])
+    func anExactMatchIsOnlyReplacedBySyncedLyricsWhileTheExactLookupIsDown(isSynced: Bool) async throws {
+        let harness = Harness()
+        defer { harness.cleanUp() }
+        let song = track()
+        try harness.save(LRCParser.plainLines("exact"), for: song, savedAt: Date().addingTimeInterval(-10 * 24 * 60 * 60), exactLookupFailed: false)
+        harness.stub.stub("GET", Harness.get, .init(status: 503))
+        var found: [String: Any] = ["trackName": "Song", "artistName": "Artist", "duration": 200]
+        if isSynced { found["syncedLyrics"] = "[00:10.00]synced" } else { found["instrumental"] = true }
+        harness.stub.stub("GET", Harness.search, json: "[\(json(found))]")
+
+        #expect(try await harness.service.lyrics(for: song).map(\.text) == [isSynced ? "synced" : "exact"])
+        let saved = await harness.store.savedLines(for: song.id)
+        #expect(saved?.lines.map(\.text) == [isSynced ? "synced" : "exact"])
+        #expect(saved?.exactLookupFailed == isSynced)
+    }
+
     @Test(arguments: ["-9223372036854775808", "9223372036854775807", "-9000000000000", "99999999999999999999999"])
     func anImpossibleOffsetIsIgnored(_ offset: String) {
         let lines = LRCParser.parse("[offset:\(offset)]\n[00:10.00]one\n[00:20.00]two")

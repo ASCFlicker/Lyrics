@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// Asks the person which device to play on. The app's shows `DevicePicker` as a sheet; tests
 /// answer straight away.
@@ -18,61 +19,87 @@ final class ConnectDeviceResolver: ActiveDeviceResolver {
 
     private let store: DeviceStore
     private let chooser: DeviceChooser
-    /// The lookup going on, which a second play or queued song waits for rather than giving up
-    /// or stacking pickers.
-    private var underway: (task: Task<String?, Never>, number: Int, generation: Int, canAsk: Bool)?
-    private var lookups = 0
+    private var underway: Lookup?
 
     init(store: DeviceStore, chooser: DeviceChooser) {
         self.store = store
         self.chooser = chooser
     }
 
-    func resolveNoActiveDevice() async -> String? {
-        await resolveNoActiveDevice(canAsk: true)
+    /// One look for a device. Whoever asks while it's going on shares it, so a second play or
+    /// queued song neither gives up nor puts up a second picker.
+    @MainActor
+    private final class Lookup {
+        /// Forgotten when someone else signs in: the devices, and what was to play, aren't theirs.
+        let generation: Int
+        var callers: [Caller] = []
+        var task: Task<String?, Never>?
+
+        init(generation: Int) { self.generation = generation }
+
+        var isWanted: Bool { callers.contains(where: \.isWaiting) }
+        var canAsk: Bool { callers.contains { $0.canAsk && $0.isWaiting } }
+    }
+
+    @MainActor
+    private final class Caller {
+        let canAsk: Bool
+        private let isWanted: @MainActor () -> Bool
+        private let isCancelled = OSAllocatedUnfairLock(initialState: false)
+
+        init(canAsk: Bool, isWanted: @escaping @MainActor () -> Bool) {
+            self.canAsk = canAsk
+            self.isWanted = isWanted
+        }
+
+        nonisolated func cancel() { isCancelled.withLock { $0 = true } }
+        var isWaiting: Bool { !isCancelled.withLock { $0 } && isWanted() }
+    }
+
+    func resolveNoActiveDevice(isWanted: @escaping @MainActor () -> Bool) async -> String? {
+        await resolveNoActiveDevice(canAsk: true, isWanted: isWanted)
     }
 
     /// `canAsk` false gives up rather than show the picker, for a play button outside the app's
-    /// own window (the floating lyrics), where nobody would see it.
-    func resolveNoActiveDevice(canAsk: Bool) async -> String? {
-        while let underway, underway.generation == store.generation {
-            let device = await underway.task.value
-            // One that couldn't show the picker doesn't answer for one that can.
-            if device != nil || underway.canAsk || !canAsk { return device }
-        }
-        lookups += 1
-        let number = lookups
-        // Forgotten when someone else signs in: the devices, and what was to play, aren't theirs.
+    /// own window (the floating lyrics), where nobody would see it. Once `isWanted` is false for
+    /// everyone waiting, as after a newer play, playback isn't moved and nobody is asked.
+    func resolveNoActiveDevice(canAsk: Bool = true, isWanted: @escaping @MainActor () -> Bool = { true }) async -> String? {
         let generation = store.generation
-        // A task of its own, so a caller that's cancelled doesn't end it for the others.
-        let task = Task {
-            let device = await findDevice(canAsk: canAsk, generation: generation)
-            if underway?.number == number { underway = nil }
-            return device
+        let caller = Caller(canAsk: canAsk, isWanted: isWanted)
+        let lookup: Lookup
+        if let underway, underway.generation == generation {
+            lookup = underway
+            lookup.callers.append(caller)
+        } else {
+            lookup = Lookup(generation: generation)
+            lookup.callers = [caller]
+            underway = lookup
+            // A task of its own, so a caller that's cancelled doesn't end it for the others.
+            lookup.task = Task { await findDevice(for: lookup) }
         }
-        underway = (task, number, generation, canAsk)
-        return await task.value
+        let device = await withTaskCancellationHandler { await lookup.task?.value } onCancel: { caller.cancel() }
+        return generation == store.generation && caller.isWaiting ? device : nil
     }
 
-    private func findDevice(canAsk: Bool, generation: Int) async -> String? {
+    private func findDevice(for lookup: Lookup) async -> String? {
+        defer { if underway === lookup { underway = nil } }
         let transfers = store.transferCount
-        guard await store.refreshDevices(force: true), generation == store.generation,
-              transfers == store.transferCount else { return nil }
+        var isCurrent: Bool { lookup.generation == store.generation && transfers == store.transferCount }
+        guard await store.refreshDevices(force: true), isCurrent, lookup.isWanted else { return nil }
         let candidates = store.playableDevices
         let device: ConnectDevice
         if candidates.count == 1 {
             device = candidates[0]
         } else {
-            guard canAsk else { return nil }
-            guard let chosen = await chooser.chooseDevice(from: store), chosen.canPlay,
-                  generation == store.generation, transfers == store.transferCount
-            else { return nil }
+            guard lookup.canAsk else { return nil }
+            // One the person picks is used even if what they asked for has been overtaken.
+            guard let chosen = await chooser.chooseDevice(from: store), chosen.canPlay, isCurrent else { return nil }
             device = chosen
         }
         // Makes it the active device, so later commands without a device ID go there too. The
         // retry names the device anyway, so a failed transfer doesn't stop it.
         await store.transfer(to: device, play: false)
-        guard generation == store.generation, store.transferCount == transfers + 1 else { return nil }
+        guard lookup.generation == store.generation, store.transferCount == transfers + 1 else { return nil }
         return device.deviceID
     }
 }

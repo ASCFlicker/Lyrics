@@ -28,7 +28,7 @@ final class SpotifyPlayerService: ObservableObject {
 
     private let api: SpotifyAPI
     /// Finds a device to resume on when none is active; its argument is whether it may ask.
-    private let resolveDevice: @MainActor (_ canAsk: Bool) async -> String?
+    private let resolveDevice: @MainActor (_ canAsk: Bool, _ isWanted: @escaping @MainActor () -> Bool) async -> String?
     private let upNext: @MainActor () -> UpNext
     /// Which sign-in this is, or `nil` when signed out. A command is only for the one it was
     /// made in.
@@ -155,8 +155,8 @@ final class SpotifyPlayerService: ObservableObject {
         api: SpotifyAPI = .shared,
         auth: SpotifyAuthService,
         followsAppVisibility: Bool = true,
-        resolveDevice: @escaping @MainActor (_ canAsk: Bool) async -> String? = {
-            await ConnectDeviceResolver.shared.resolveNoActiveDevice(canAsk: $0)
+        resolveDevice: @escaping @MainActor (_ canAsk: Bool, _ isWanted: @escaping @MainActor () -> Bool) async -> String? = {
+            await ConnectDeviceResolver.shared.resolveNoActiveDevice(canAsk: $0, isWanted: $1)
         },
         upNext: @escaping @MainActor () -> UpNext = { .shared },
         currentSignIn: (@MainActor () -> Int?)? = nil
@@ -521,10 +521,13 @@ final class SpotifyPlayerService: ObservableObject {
         let drops = skipDrops
         Task { [self] in
             defer { if session == commandSession { isFindingDevice = false } }
-            guard generation == transportGeneration, drops == skipDrops, signIn == currentSignIn() else { return }
-            let device = await resolveDevice(canAsk)
-            guard signIn == currentSignIn(), generation == transportGeneration, drops == skipDrops,
-                  self.track == nil || self.track?.id == track.id else { return }
+            let isWanted: @MainActor () -> Bool = { [self] in
+                signIn == currentSignIn() && generation == transportGeneration && drops == skipDrops
+                    && (self.track == nil || self.track?.id == track.id)
+            }
+            guard isWanted() else { return }
+            let device = await resolveDevice(canAsk, isWanted)
+            guard isWanted() else { return }
             guard let device else {
                 showCommandError(SpotifyAPIError.noActiveDevice.localizedDescription)
                 return

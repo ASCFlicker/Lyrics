@@ -12,7 +12,7 @@ struct SongQuickActionsTests {
     final class PickingResolver: ActiveDeviceResolver {
         let device: String?
         init(device: String?) { self.device = device }
-        func resolveNoActiveDevice() async -> String? { device }
+        func resolveNoActiveDevice(isWanted: @escaping @MainActor () -> Bool) async -> String? { device }
     }
 
     func makeActions(resolver: ActiveDeviceResolver? = nil) -> SongQuickActions {

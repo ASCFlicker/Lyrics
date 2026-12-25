@@ -87,9 +87,13 @@ actor LyricsService {
         return found.lines
     }
 
-    /// Whether synced lyrics saved earlier are better than the ones just found. They don't go bad.
+    /// Whether lyrics saved earlier are better than the ones just found. They don't go bad.
     private static func keeps(_ saved: [LyricLine], exactLookupFailed: Bool?, over found: Found) -> Bool {
-        guard saved.first?.isSynced == true else { return false }
+        guard saved.first?.isSynced == true else {
+            // An exact match, against search's best while the exact lookup is down.
+            return !saved.isEmpty && exactLookupFailed == false
+                && found.exactLookupFailed && found.lines.first?.isSynced != true
+        }
         // The search that found the synced copy failed, or missed it this time.
         guard found.lines.first?.isSynced == true else { return true }
         // Only search's best, which may be timed for another version, against what may be an exact

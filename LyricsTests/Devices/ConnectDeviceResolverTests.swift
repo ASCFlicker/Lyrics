@@ -244,6 +244,105 @@ struct ConnectDeviceResolverTests {
         #expect(chooser.shown.count == 2)
     }
 
+    // MARK: Overtaken
+
+    var transfers: [[String]] {
+        spotify.requests("PUT", "me/player").compactMap { $0.json?["device_ids"] as? [String] }
+    }
+
+    @Test func aLookupForAnEarlierAccountDoesntMoveTheNextOnesPlayback() async {
+        spotify.stub("GET", "me/player/devices", json: Self.oneDevice)
+        spotify.stub("PUT", "me/player", .noContent)
+        let store = makeStore()
+        let resolver = ConnectDeviceResolver(store: store, chooser: FakeChooser { _ in nil })
+        await spotify.tokens.hold()
+        let quiet = Task { await resolver.resolveNoActiveDevice(canAsk: false) }
+        #expect(await waitUntil { await spotify.tokens.waiting == 1 })
+        // Runs once the caller below has joined the quiet lookup.
+        let signIn = Task { @MainActor in
+            store.reset()
+            await spotify.tokens.switchAccount()
+            await spotify.tokens.releaseAll()
+        }
+
+        #expect(await resolver.resolveNoActiveDevice(canAsk: true) == nil)
+        await signIn.value
+        #expect(await quiet.value == nil)
+        #expect(transfers.isEmpty)
+    }
+
+    /// The first play looks for a device while a newer one plays without needing to.
+    @Test(arguments: [Self.oneDevice, #"{"devices": [{"id": "a", "name": "A", "type": "Computer"}, {"id": "b", "name": "B", "type": "Speaker", "is_active": true}]}"#])
+    func anOvertakenPlayNeitherMovesPlaybackNorAsks(devices: String) async {
+        spotify.stub("PUT", "me/player/play", .error(404, reason: "NO_ACTIVE_DEVICE"), .noContent)
+        spotify.stub("GET", "me/player/devices", json: devices)
+        spotify.stub("PUT", "me/player", .noContent)
+        let chooser = FakeChooser { _ in nil }
+        let resolver = ConnectDeviceResolver(store: makeStore(), chooser: chooser)
+        let service = PlayService(api: spotify.api, deviceResolver: resolver, onPlaybackChanged: {}, currentSignIn: { 0 })
+        await spotify.tokens.hold(after: 1)
+        let first = Task { await service.play(contextURI: "spotify:album:al1") }
+        #expect(await waitUntil { await spotify.tokens.waiting == 1 })
+        await spotify.tokens.hold(after: 1)
+        #expect(await service.play(contextURI: "spotify:album:al2"))
+        await spotify.tokens.releaseAll()
+
+        #expect(await first.value == false)
+        #expect(chooser.shown.isEmpty)
+        #expect(transfers.isEmpty)
+        #expect(service.errorMessage == nil)
+    }
+
+    @Test func aCancelledPlayDoesntMovePlayback() async {
+        stubNothingActive(devices: Self.oneDevice)
+        let resolver = ConnectDeviceResolver(store: makeStore(), chooser: FakeChooser { _ in nil })
+        let service = PlayService(api: spotify.api, deviceResolver: resolver, onPlaybackChanged: {}, currentSignIn: { 0 })
+        await spotify.tokens.hold(after: 1)
+        let play = Task { await service.play(contextURI: "spotify:album:al1") }
+        #expect(await waitUntil { await spotify.tokens.waiting == 1 })
+        play.cancel()
+        await spotify.tokens.releaseAll()
+
+        #expect(await play.value == false)
+        #expect(transfers.isEmpty)
+    }
+
+    /// One of two that share a lookup is cancelled; the other still gets its device.
+    @Test func cancellingOneOfTwoLeavesTheOther() async {
+        spotify.stub("GET", "me/player/devices", json: Self.oneDevice)
+        spotify.stub("PUT", "me/player", .noContent)
+        let resolver = ConnectDeviceResolver(store: makeStore(), chooser: FakeChooser { _ in nil })
+        await spotify.tokens.hold()
+        let first = Task { await resolver.resolveNoActiveDevice() }
+        #expect(await waitUntil { await spotify.tokens.waiting == 1 })
+        let second = Task { await resolver.resolveNoActiveDevice() }
+        try? await Task.sleep(for: .milliseconds(50))
+        first.cancel()
+        await spotify.tokens.releaseAll()
+
+        #expect(await first.value == nil)
+        #expect(await second.value == "only")
+        #expect(transfers == [["only"]])
+    }
+
+    /// Picked by the person, so it's where playback goes, whatever they'd asked to play first.
+    @Test func aDevicePickedForAnOvertakenPlayIsStillUsed() async {
+        spotify.stub("GET", "me/player/devices", fixture: "devices")
+        spotify.stub("PUT", "me/player", .noContent)
+        let store = makeStore()
+        let chooser = WaitingChooser()
+        let resolver = ConnectDeviceResolver(store: store, chooser: chooser)
+        var isWanted = true
+        let play = Task { await resolver.resolveNoActiveDevice(isWanted: { isWanted }) }
+        #expect(await waitUntil { chooser.shown == 1 })
+        isWanted = false
+        chooser.pick(store.devices.first { $0.deviceID == "dev-phone" })
+
+        // Not for the play that was overtaken, though.
+        #expect(await play.value == nil)
+        #expect(transfers == [["dev-phone"]])
+    }
+
     @Test func theAppsPlayServiceUsesThisResolver() {
         #expect(PlayService.shared.deviceResolver is ConnectDeviceResolver)
     }

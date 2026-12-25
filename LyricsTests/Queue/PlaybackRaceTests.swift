@@ -102,6 +102,32 @@ struct PlaybackRaceTests {
 
     final class SignIn { var generation: Int? = 0 }
 
+    /// Never answers, so a request stays on its way.
+    final class SilentProtocol: URLProtocol {
+        private static let lock = NSLock()
+        nonisolated(unsafe) private static var started = false
+        static var hasStarted: Bool { lock.withLock { started } }
+
+        override class func canInit(with request: URLRequest) -> Bool { true }
+        override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+        override func startLoading() { Self.lock.withLock { Self.started = true } }
+        override func stopLoading() {}
+    }
+
+    /// Spotify may have started the song, so it mustn't go back in the list to play again.
+    @Test func cancellingAPlayThatWasSentLeavesItsOutcomeUnknown() async {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [SilentProtocol.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        let service = PlayService(api: SpotifyAPI(session: session, tokens: spotify.tokens), onPlaybackChanged: {}, currentSignIn: { 0 })
+        let play = Task { await service.playQueued(.track("spotify:track:a")) }
+        #expect(await waitUntil { SilentProtocol.hasStarted })
+        play.cancel()
+
+        #expect(await play.value == .unknown)
+    }
+
     @Test func aLateNoDeviceErrorDoesNotAskTheNewAccountForADevice() async {
         spotify.stub("PUT", "me/player/play", .error(404, reason: "NO_ACTIVE_DEVICE"))
         let signIn = SignIn()

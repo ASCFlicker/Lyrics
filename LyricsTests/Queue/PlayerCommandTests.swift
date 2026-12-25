@@ -33,7 +33,7 @@ struct PlayerCommandTests {
             api: spotify.api,
             auth: SpotifyAuthService(storage: MemoryTokenStorage.signedIn(), session: spotify.session),
             followsAppVisibility: false,
-            resolveDevice: { _ in nil },
+            resolveDevice: { _, _ in nil },
             upNext: { upNext },
             currentSignIn: { [signIn] in signIn.generation }
         )
@@ -86,7 +86,7 @@ struct PlayerCommandTests {
             api: spotify.api,
             auth: SpotifyAuthService(storage: MemoryTokenStorage.signedIn(), session: spotify.session),
             followsAppVisibility: false,
-            resolveDevice: { _ in
+            resolveDevice: { _, _ in
                 selection.asked = true
                 selection.player?.willStartPlayback()
                 return "other"
@@ -213,7 +213,7 @@ struct PlayerCommandTests {
             api: spotify.api,
             auth: SpotifyAuthService(storage: MemoryTokenStorage.signedIn(), session: spotify.session),
             followsAppVisibility: false,
-            resolveDevice: { _ in Issue.record("The old play request was superseded"); return "other" }
+            resolveDevice: { _, _ in Issue.record("The old play request was superseded"); return "other" }
         )
         await player.pollOnce()
         await spotify.tokens.hold()

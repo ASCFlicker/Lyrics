@@ -313,6 +313,34 @@ struct SearchCategoryLoaderTests {
         #expect(loader.items.last?.id == "spotify:track:tr11")
     }
 
+    /// Its next page is all repeats, so it goes on to the one after, but by then someone has
+    /// signed in again. The list stays, and goes on when it's asked to.
+    @Test func aLoadFromBeforeSigningInAgainStopsThere() async {
+        var signIn = 0
+        let first = SearchPage(
+            items: [.track(UpNextTests.song("tr11")), .track(UpNextTests.song("tr1"))],
+            offset: 0, limit: 10, total: 25, hasMore: true
+        )
+        let loader = SearchCategoryLoader(query: "night", type: .track, firstPage: first, api: spotify.api) { signIn }
+        spotify.stub("GET", "search", .fixture("search_tracks_page2"), .fixture("search_tracks_last"))
+        await spotify.tokens.hold(after: 1)
+        let more = Task { await loader.loadMore(after: 1) }
+        #expect(await waitUntil { await spotify.tokens.waiting == 1 })
+        #expect(spotify.requests("GET", "search").count == 1)
+
+        signIn = 1
+        await spotify.tokens.switchAccount()
+        await spotify.tokens.releaseAll()
+        await more.value
+        #expect(spotify.requests("GET", "search").count == 1)
+        #expect(loader.items.count == 2)
+        #expect(loader.stoppedShort == .failed)
+
+        await loader.loadMore()
+        #expect(loader.items.last?.id == "spotify:track:tr21")
+        #expect(loader.stoppedShort == nil)
+    }
+
     @Test func startsFromTheOverviewWithoutARequest() async throws {
         let first = try await overviewTracks()
         let before = spotify.requests.count
