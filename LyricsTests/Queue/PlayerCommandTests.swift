@@ -100,6 +100,42 @@ struct PlayerCommandTests {
         #expect(commands == ["play"])
     }
 
+    /// The second tap overtakes the first, and shares its look for a device.
+    @Test func playTappedAgainWhileFindingADeviceStillPlays() async {
+        spotify.stub("GET", "me/player", SpotifyPlayerServiceTests.state(isPlaying: false))
+        spotify.stub("GET", "me/player/devices", json: ConnectDeviceResolverTests.oneDevice)
+        spotify.stub("PUT", "me/player", .noContent)
+        spotify.stub("PUT", "me/player/play") { request in
+            request.query["device_id"] == nil ? .error(404, reason: "NO_ACTIVE_DEVICE") : .noContent
+        }
+        let store = DeviceStore(api: spotify.api, isThisDevice: { _ in false }, refreshAfterTransfer: nil, onPlaybackChanged: {})
+        let resolver = ConnectDeviceResolver(store: store, chooser: ConnectDeviceResolverTests.FakeChooser { _ in nil })
+        let player = SpotifyPlayerService(
+            api: spotify.api,
+            auth: SpotifyAuthService(storage: MemoryTokenStorage.signedIn(), session: spotify.session),
+            followsAppVisibility: false,
+            resolveDevice: { await resolver.resolveNoActiveDevice(canAsk: $0, isWanted: $1) }
+        )
+        await player.pollOnce()
+        // Play goes out and is refused; the list of devices waits.
+        await spotify.tokens.hold(after: 1)
+        player.togglePlayPause()
+        #expect(await waitUntil { await spotify.tokens.waiting == 1 })
+        #expect(!player.isPlaying)
+        await spotify.tokens.hold(after: 1)
+        player.togglePlayPause()
+        #expect(await waitUntil { spotify.requests("PUT", "me/player/play").count == 2 })
+        try? await Task.sleep(for: .milliseconds(50))
+        await spotify.tokens.releaseAll()
+
+        #expect(await waitUntil { spotify.requests("PUT", "me/player/play").count == 3 })
+        #expect(spotify.requests("PUT", "me/player/play").last?.query["device_id"] == "only")
+        #expect(player.commandError == nil)
+        #expect(await settled())
+        // Once, though it was tapped twice.
+        #expect(commands.filter { $0 == "play" }.count == 3)
+    }
+
     @Test func aPauseAfterNextWaitsForTheSkip() async {
         let player = await playing(held: ["a"])
 

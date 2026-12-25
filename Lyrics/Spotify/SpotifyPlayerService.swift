@@ -75,8 +75,6 @@ final class SpotifyPlayerService: ObservableObject {
     /// Sends once Spotify has turned shuffle on or off as asked here, which changes what comes
     /// next. (`options` changes at the tap, before Spotify knows.)
     let shuffleApplied = PassthroughSubject<Void, Never>()
-    /// Looking for a device to resume on, maybe by asking.
-    private var isFindingDevice = false
     private let errorTimer = MessageTimer()
     /// Numbers the polls as they're sent. One may be sent beside the loop's (after a command, or
     /// on coming back), and the answer to an earlier one mustn't replace a later one's.
@@ -268,7 +266,6 @@ final class SpotifyPlayerService: ObservableObject {
         lanes.dropAllWaiting()
         lanes = CommandLanes()
         pendingCommands = 0
-        isFindingDevice = false
         waitingForSkippedTrack = false
         lastPollDate = .distantPast
         lastIdleCheckDate = .distantPast
@@ -507,20 +504,18 @@ final class SpotifyPlayerService: ObservableObject {
 
     /// Resumes the song on a device found by the resolver: the only one there is, or the one
     /// picked. Runs outside the command that failed, since commands hold back the polls and
-    /// picking can take a while. Returns `false` with no song to resume.
+    /// picking can take a while. Tapping Play again meanwhile takes over from the first tap, and
+    /// the resolver has them share one look. Returns `false` with no song to resume.
     private func resumeOnAnotherDevice() -> Bool {
-        guard let track, !isFindingDevice else { return false }
-        isFindingDevice = true
+        guard let track else { return false }
         // The song as it is now: Spotify may stop reporting it while a device is picked.
         let context = options?.context
         let positionMs = interpolatedProgressMs
         let canAsk = !isOutOfSight
         let signIn = currentSignIn()
-        let session = commandSession
         let generation = transportGeneration
         let drops = skipDrops
         Task { [self] in
-            defer { if session == commandSession { isFindingDevice = false } }
             let isWanted: @MainActor () -> Bool = { [self] in
                 signIn == currentSignIn() && generation == transportGeneration && drops == skipDrops
                     && (self.track == nil || self.track?.id == track.id)

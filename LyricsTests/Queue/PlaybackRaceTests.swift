@@ -154,6 +154,29 @@ struct PlaybackRaceTests {
         #expect(spotify.requests("PUT", "me/player/play").count == 1)
     }
 
+    /// Something else was tapped before Spotify had turned shuffle on.
+    @Test(arguments: [true, false]) func aShuffleOvertakenByAnotherPlayDoesntReplaceIt(isContext: Bool) async {
+        spotify.stub("PUT", "me/player/shuffle", .noContent)
+        spotify.stub("PUT", "me/player/play", .noContent)
+        let service = PlayService(api: spotify.api, onPlaybackChanged: {}, currentSignIn: { 0 })
+        await spotify.tokens.hold()
+        let shuffle = Task {
+            if isContext {
+                await service.shuffle(contextURI: "spotify:album:al1")
+            } else {
+                await service.shuffle(trackURIs: ["spotify:track:a", "spotify:track:b"])
+            }
+        }
+        #expect(await waitUntil { await spotify.tokens.waiting == 1 })
+        let play = Task { await service.play(contextURI: "spotify:album:al2") }
+        #expect(await waitUntil { await spotify.tokens.waiting == 2 })
+        await spotify.tokens.releaseAll()
+        await shuffle.value
+
+        #expect(await play.value)
+        #expect(spotify.requests("PUT", "me/player/play").map { $0.json?["context_uri"] as? String } == ["spotify:album:al2"])
+    }
+
     @Test func aShuffleEndingAfterAnotherSignInPlaysNothing() async {
         spotify.stub("PUT", "me/player/shuffle", .noContent)
         spotify.stub("PUT", "me/player/play", .noContent)

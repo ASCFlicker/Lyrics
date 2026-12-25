@@ -192,27 +192,32 @@ final class PlayService: ObservableObject {
 
     /// Turns shuffle on, then plays the context from a random spot, like a Shuffle button.
     func shuffle(contextURI: String) async {
-        let signIn = currentSignIn()
-        let (shuffled, device) = await runWithDevice("Shuffle") { [api] device in
-            try await api.setShuffle(true, deviceID: device)
-        }
-        guard shuffled == .accepted, signIn == currentSignIn() else { return }
-        await run("Play") { [api] retryDevice in
-            try await api.play(contextURI: contextURI, deviceID: retryDevice ?? device)
+        await shuffle { [api] device in
+            try await api.play(contextURI: contextURI, deviceID: device)
         }
     }
 
     /// Turns shuffle on, then plays the list from a random track.
     func shuffle(trackURIs: [String]) async {
         guard !trackURIs.isEmpty else { return }
+        let (uris, start) = Self.window(of: trackURIs, around: Int.random(in: 0..<trackURIs.count))
+        await shuffle { [api] device in
+            try await api.play(uris: uris, offset: .position(start), deviceID: device)
+        }
+    }
+
+    /// Turns shuffle on, then runs `play`, unless something else was played or someone else
+    /// signed in meanwhile.
+    private func shuffle(thenPlay play: @escaping (_ deviceID: String?) async throws -> Void) async {
         let signIn = currentSignIn()
-        let (shuffled, device) = await runWithDevice("Shuffle") { [api] device in
+        var number = playbackRequest
+        let (shuffled, device) = await runWithDevice("Shuffle") { [self] device in
+            number = playbackRequest
             try await api.setShuffle(true, deviceID: device)
         }
-        guard shuffled == .accepted, signIn == currentSignIn() else { return }
-        let (uris, start) = Self.window(of: trackURIs, around: Int.random(in: 0..<trackURIs.count))
-        await run("Play") { [api] retryDevice in
-            try await api.play(uris: uris, offset: .position(start), deviceID: retryDevice ?? device)
+        guard shuffled == .accepted, signIn == currentSignIn(), number == playbackRequest else { return }
+        await run("Play") { retryDevice in
+            try await play(retryDevice ?? device)
         }
     }
 
