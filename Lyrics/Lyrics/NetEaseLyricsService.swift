@@ -75,10 +75,11 @@ actor NetEaseLyricsService {
             return exact.romanized
         }
 
-        for start in lines.indices where key.hasPrefix(lines[start].key) {
+        for start in lines.indices where !lines[start].key.isEmpty && key.hasPrefix(lines[start].key) {
             var joined = ""
             var parts: [String] = []
             for line in lines[start...] {
+                guard !line.key.isEmpty else { break }
                 joined += line.key
                 parts.append(line.romanized)
                 if joined == key { return parts.joined(separator: " ") }
@@ -91,7 +92,9 @@ actor NetEaseLyricsService {
             let syllables = line.romanized.split(separator: " ")
             guard syllables.count == line.key.count else { continue }
             let offset = line.key.distance(from: line.key.startIndex, to: range.lowerBound)
-            return syllables[offset ..< offset + key.count].joined(separator: " ")
+            let length = line.key.distance(from: range.lowerBound, to: range.upperBound)
+            guard offset + length <= syllables.count else { continue }
+            return syllables[offset ..< offset + length].joined(separator: " ")
         }
         return nil
     }

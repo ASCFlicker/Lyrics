@@ -312,7 +312,7 @@ struct SpotifyPlayerServiceTests {
         #expect(await waitUntil { await spotify.tokens.waiting > waiting })
         // The Play goes through first, which lets what waits behind it go.
         await spotify.tokens.releaseAll()
-        await album.value
+        _ = await album.value
 
         #expect(await waitUntil { spotify.requests("PUT", "me/player/play").count == 2 })
         try? await Task.sleep(for: .milliseconds(200))

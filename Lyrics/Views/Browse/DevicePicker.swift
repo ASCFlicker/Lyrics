@@ -46,6 +46,7 @@ struct DevicePicker: View {
                 }
         }
         .task { await store.refresh(force: true) }
+        .onChange(of: store.generation) { onClose() }
         #if os(macOS)
         .frame(minWidth: 360, idealWidth: 400, minHeight: 320, idealHeight: 420)
         #endif
@@ -65,7 +66,7 @@ struct DevicePicker: View {
             List {
                 Section {
                     ForEach(store.devices) { device in
-                        DeviceRow(device: device, isTransferring: store.transferringTo == device.deviceID)
+                        DeviceRow(device: device, isTransferring: store.isTransferring(to: device))
                             .rowTap { pick(device) }
                             .disabled(!device.canPlay || store.transferringTo != nil)
                     }

@@ -20,7 +20,9 @@ private struct Host: View {
 
     var body: some View {
         Color.black
-            .modifier(LyricsTranslationModifier(lines: song.lines, trackID: song.trackID, languages: song.languages, model: song.model, currentIndex: 0, translated: $song.translated))
+            .modifier(LyricsTranslationModifier(lines: song.lines, trackID: song.trackID, languages: song.languages,
+                                                model: song.model, preferred: song.model ?? .fast,
+                                                currentIndex: 0, translated: $song.translated))
     }
 }
 

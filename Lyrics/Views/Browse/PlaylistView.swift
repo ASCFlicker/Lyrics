@@ -26,7 +26,8 @@ struct PlaylistView: View {
     /// Asks which songs are in Liked Songs as their rows show, so Like says Like or Liked.
     @State private var likeChecks = LikeCheckBatcher()
 
-    init(id: String, service: PlaylistService = .shared) {
+    init(id: String, service: PlaylistService? = nil) {
+        let service = service ?? .shared
         self.id = id
         self.service = service
         _model = StateObject(wrappedValue: service.page(for: id))
@@ -130,6 +131,18 @@ struct PlaylistView: View {
                         .listRowSeparator(.hidden)
                         .listRowBackground(Color.clear)
                 }
+            case .visible where model.entries.isEmpty && model.hasMore:
+                // Removing the last visible song leaves no row to ask for the next page.
+                // Keep the task on a stable List row. Switching the button to a spinner
+                // would otherwise cancel its own request, then immediately start another.
+                VStack {
+                    LibraryPagingRow(isLoading: model.isLoadingMore, hasFailed: model.loadingMoreFailed, hasPaused: true) {
+                        Task { await model.loadMore() }
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                .listRowSeparator(.hidden)
+                .task { if !model.loadingMoreFailed { await model.loadMore() } }
             case .visible where model.entries.isEmpty:
                 EmptyStateView(title: "No Songs Yet", systemImage: "music.note.list", message: "Add songs from any song's menu with Add to Playlist.")
                     .listRowSeparator(.hidden)
@@ -137,7 +150,7 @@ struct PlaylistView: View {
             case .visible:
                 Section {
                     ForEach(Array(model.entries.enumerated()), id: \.element.id) { index, entry in
-                        row(entry, at: index)
+                        row(entry)
                             .onAppear {
                                 Task { await model.loadMore(after: index) }
                                 if let track = entry.item.track {
@@ -164,12 +177,17 @@ struct PlaylistView: View {
 
     private var deleteAction: ((IndexSet) -> Void)? {
         guard model.canEditSongs else { return nil }
-        return { model.remove(at: $0) }
+        let displayed = model.entries
+        return { offsets in
+            let ids = Set(offsets.compactMap { displayed.indices.contains($0) ? displayed[$0].id : nil })
+            model.remove(at: IndexSet(model.entries.indices.filter { ids.contains(model.entries[$0].id) }))
+        }
     }
 
     private var moveAction: ((IndexSet, Int) -> Void)? {
         guard model.canEditSongs else { return nil }
-        return { model.move(from: $0, to: $1) }
+        let displayed = model.entries
+        return { model.move(from: $0, to: $1, in: displayed) }
     }
 
     private func header(_ playlist: SimplifiedPlaylist) -> some View {
@@ -221,23 +239,23 @@ struct PlaylistView: View {
     /// One entry, with its swipes. A row takes one set of actions per edge, so Remove goes in
     /// with Like rather than in a swipe of its own.
     @ViewBuilder
-    private func row(_ entry: PlaylistEntry, at index: Int) -> some View {
+    private func row(_ entry: PlaylistEntry) -> some View {
         let swipes = RowSwipes.playlistEntry(entry.item, canEditSongs: model.canEditSongs)
         switch entry.item.item {
         case .track(let track):
             SwipeableTrackRow(track: track) {
-                Task { await model.play(at: index) }
+                play(entry)
             } moreTrailing: {
                 if swipes.trailing.contains(.remove) {
-                    removeButton(at: index)
+                    Button("Remove", systemImage: "trash", role: .destructive) { remove(entry) }
                 }
             }
         case .episode(let episode):
             PlaylistEpisodeRow(
                 episode: episode,
                 swipes: swipes,
-                onPlay: { Task { await model.play(at: index) } },
-                onRemove: { model.remove(at: [index]) }
+                onPlay: { play(entry) },
+                onRemove: { remove(entry) }
             )
         case nil:
             Label("Unavailable song", systemImage: "nosign")
@@ -254,10 +272,17 @@ struct PlaylistView: View {
         return LikeCheckBatcher.songs(around: index, count: entries.count) { entries[$0].item.track }
     }
 
-    private func removeButton(at index: Int) -> some View {
-        Button("Remove", systemImage: "trash", role: .destructive) {
-            model.remove(at: [index])
+    /// A swipe or a tap can outlive the position the row had when it appeared.
+    private func play(_ entry: PlaylistEntry) {
+        Task {
+            guard let index = model.entries.firstIndex(where: { $0.id == entry.id }) else { return }
+            await model.play(at: index)
         }
+    }
+
+    private func remove(_ entry: PlaylistEntry) {
+        guard let index = model.entries.firstIndex(where: { $0.id == entry.id }) else { return }
+        model.remove(at: [index])
     }
 
     @ToolbarContentBuilder

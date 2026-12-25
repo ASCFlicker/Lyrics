@@ -158,8 +158,9 @@ final class PlaybackCoordinator: ObservableObject {
         SpotifyAuthService.shared.$signInGeneration
             .removeDuplicates()
             .dropFirst()
-            .sink { _ in
-                Self.resetAccountState(keepingUpNext: true)
+            .sink { [weak self] _ in
+                self?.player.signInChanged()
+                Self.resetAccountState(keepingUpNext: UpNext.shared.accountID != nil)
                 // Signing in again to the same account keeps the songs queued in the app.
                 UpNext.shared.accountMayHaveChanged()
                 Self.checkUpNextAccount()
@@ -203,6 +204,8 @@ final class PlaybackCoordinator: ObservableObject {
     }
 
     private static func resetAccountState(keepingUpNext: Bool = false) {
+        PlayService.shared.clearMessages()
+        PlaylistService.shared.reset()
         PlayerQueue.shared.reset()
         if !keepingUpNext {
             UpNext.shared.reset()
@@ -403,6 +406,7 @@ final class PlaybackCoordinator: ObservableObject {
         }
 
         let (languages, romanized) = await Romanizer.reading(of: lines)
+        guard !Task.isCancelled else { return }
         // Like the playing song, Latin-script titles aren't sent to NetEase.
         if !romanized.isEmpty {
             _ = await NetEaseLyricsService.shared.romanization(for: next, lines: lines)

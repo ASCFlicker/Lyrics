@@ -499,6 +499,7 @@ extension LyricsPiPController: AVPictureInPictureSampleBufferPlaybackDelegate {
             logger.debug("Window asked to \(playing ? "play" : "pause", privacy: .public)")
             guard SpotifyAuthService.shared.canControlPlayback else {
                 syncTimeline()
+                pictureInPicture?.invalidatePlaybackState()
                 return
             }
             if playing {

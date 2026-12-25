@@ -179,14 +179,17 @@ struct RecordedRequest: Sendable {
 actor StubTokens: SpotifyAccessTokenProvider {
     private(set) var invalidated: [String] = []
     var token = "test-token"
-    /// Set to make `validAccessToken` fail, as when nobody is signed in.
+    private var signIn = 0
+
+    func switchAccount() { signIn += 1 }
+    /// Set to make `credential` fail, as when nobody is signed in.
     var error: Error?
     /// While holding: how many more requests go through before the rest wait.
     private var passesLeft: Int?
     /// Requests waiting to be released, oldest first.
     private var held: [CheckedContinuation<Void, Never>] = []
 
-    func validAccessToken() async throws -> String {
+    func credential() async throws -> (token: String, signIn: Int) {
         if let passes = passesLeft {
             if passes > 0 {
                 passesLeft = passes - 1
@@ -196,7 +199,7 @@ actor StubTokens: SpotifyAccessTokenProvider {
         }
         // Read after a held request is released, so a test can make it fail meanwhile.
         if let error { throw error }
-        return token
+        return (token, signIn)
     }
 
     /// Lets the next `count` requests through, then holds the rest until they're released.

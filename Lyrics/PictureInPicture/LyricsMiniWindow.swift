@@ -57,6 +57,8 @@ final class LyricsMiniWindowController: NSObject, ObservableObject {
         isShown = false
         UserDefaults.standard.set(false, forKey: Self.shownKey)
         panel?.orderOut(nil)
+        animator.reset()
+        scene = nil
         updateActivity()
         if !NSApp.isHidden, !hasOtherWindows {
             NSApp.terminate(nil)

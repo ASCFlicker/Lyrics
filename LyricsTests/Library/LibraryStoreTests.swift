@@ -144,6 +144,32 @@ struct LibraryStoreTests {
         #expect(uris.allSatisfy { store.savedState(for: $0) == true })
     }
 
+    @Test func aRepeatedURIIsWrittenAndAnnouncedOnce() async throws {
+        spotify.stub("PUT", "me/library", .noContent, .error(500))
+        let store = makeStore()
+        var changes: [LibraryChange] = []
+        let listening = store.changes.sink { changes.append($0) }
+        defer { listening.cancel() }
+        let uri = "spotify:artist:ar1"
+
+        try await store.setSaved(true, uris: Array(repeating: uri, count: 41))
+
+        #expect(spotify.requests.map { $0.query["uris"] } == [uri])
+        #expect(changes == [LibraryChange(uris: [uri], saved: true)])
+        #expect(!store.isChanging(uri))
+    }
+
+    @Test func immediateForcedChecksDoNotReuseFinishedRequests() async throws {
+        spotify.stub("GET", "me/library/contains", .json("[false]"), .json("[true]"))
+        let store = makeStore()
+        let uri = "spotify:artist:ar1"
+        try await store.refresh([uri])
+        #expect(store.savedState(for: uri) == false)
+        try await store.refresh([uri], force: true)
+        #expect(store.savedState(for: uri) == true)
+        #expect(spotify.requests.count == 2)
+    }
+
     @Test func theCacheKeepsTheNewestAnswers() {
         let store = makeStore()
         let uris = (0..<(LibraryStore.cacheLimit + 10)).map { "spotify:track:\($0)" }

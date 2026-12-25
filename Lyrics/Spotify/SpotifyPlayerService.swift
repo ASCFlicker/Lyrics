@@ -27,9 +27,12 @@ final class SpotifyPlayerService: ObservableObject {
     @Published private(set) var hasAnswered = false
 
     private let api: SpotifyAPI
-    private let auth: SpotifyAuthService
     /// Finds a device to resume on when none is active; its argument is whether it may ask.
     private let resolveDevice: @MainActor (_ canAsk: Bool) async -> String?
+    private let upNext: @MainActor () -> UpNext
+    /// Which sign-in this is, or `nil` when signed out. A command is only for the one it was
+    /// made in.
+    private let currentSignIn: @MainActor () -> Int?
     private let logger = Logger(subsystem: "lyrics.app", category: "SpotifyPlayer")
     private var pollTask: Task<Void, Never>?
     private var lastServerProgressMs: Int = 0
@@ -42,7 +45,20 @@ final class SpotifyPlayerService: ObservableObject {
     /// Commands still waiting for Spotify to reflect them; until then polls would undo the
     /// optimistic state.
     private var pendingCommands = 0
-    private let lanes = CommandLanes()
+    private var lanes = CommandLanes()
+    /// A stopped session's in-flight work must never settle a later session's commands.
+    private var commandSession = 0
+    private var waitingForSkippedTrack = false
+    /// The skips on their way, ending with whether any may have left the song that was playing.
+    /// One can take a moment (it first hands over a song from Up Next), and a Pause overtaking it
+    /// would be undone by it, so Play, Pause, seeks and further skips wait for it.
+    private var skipUnderway: Task<Bool, Never>?
+    private var skipCount = 0
+    /// How often each kind's waiting commands were dropped, so one waiting for a skip, which its
+    /// lane counts as sent, is dropped too.
+    private var dropCounts: [CommandLanes.Lane: Int] = [:]
+    /// Bumped when a skip not sent yet no longer should be: something else is about to play.
+    private var skipDrops = 0
     /// Play, Pause, seeks and skips on their way, and the settings changed (shuffle, repeat and
     /// volume), to put back the ones Spotify refuses.
     private var transport = CommandLedger<SongPosition>()
@@ -141,11 +157,14 @@ final class SpotifyPlayerService: ObservableObject {
         followsAppVisibility: Bool = true,
         resolveDevice: @escaping @MainActor (_ canAsk: Bool) async -> String? = {
             await ConnectDeviceResolver.shared.resolveNoActiveDevice(canAsk: $0)
-        }
+        },
+        upNext: @escaping @MainActor () -> UpNext = { .shared },
+        currentSignIn: (@MainActor () -> Int?)? = nil
     ) {
         self.api = api
-        self.auth = auth
         self.resolveDevice = resolveDevice
+        self.upNext = upNext
+        self.currentSignIn = currentSignIn ?? { auth.currentSignIn }
         guard followsAppVisibility else { return }
         let center = NotificationCenter.default
         #if os(macOS)
@@ -231,6 +250,13 @@ final class SpotifyPlayerService: ObservableObject {
     }
     #endif
 
+    /// Signing in again can replace a live session without a logout first.
+    func signInChanged() {
+        let wasPolling = pollTask != nil
+        stop()
+        if wasPolling { start() }
+    }
+
     func stop() {
         pollTask?.cancel()
         pollTask = nil
@@ -238,9 +264,20 @@ final class SpotifyPlayerService: ObservableObject {
         // someone else, who would otherwise see a recently paused song for the rest of its hold.
         commandGeneration += 1
         transportGeneration += 1
+        commandSession += 1
         lanes.dropAllWaiting()
+        lanes = CommandLanes()
+        pendingCommands = 0
+        isFindingDevice = false
+        waitingForSkippedTrack = false
+        lastPollDate = .distantPast
+        lastIdleCheckDate = .distantPast
+        skipDrops += 1
+        skipCount += 1
+        skipUnderway = nil
         transport.forget()
         settings.forget()
+        playbackStarts += 1
         acceptedPlaying = nil
         accountName = nil
         accountSignIn = nil
@@ -250,13 +287,13 @@ final class SpotifyPlayerService: ObservableObject {
         statusMessage = nil
         commandError = nil
         currentlyPlaying = nil
-        track = nil
         options = nil
         isPlaying = false
         pausedSince = nil
         seekedAt = nil
         backgroundedAt = nil
         freezeProgress(at: 0)
+        track = nil
     }
 
     /// A podcast episode is playing: nothing with lyrics, but Spotify is playing, unlike when
@@ -422,18 +459,19 @@ final class SpotifyPlayerService: ObservableObject {
 
     /// Shows a command that changes what plays or where as done, and sends it. If Spotify refuses
     /// it, the song goes back to where it is without it, counting on if it's playing.
+    @discardableResult
     private func sendTransport(
         in lane: CommandLanes.Lane?,
         recover: (@MainActor (Error) -> Bool)? = nil,
         change: ((inout SongPosition) -> Void)? = nil,
         _ command: @escaping @MainActor () async throws -> Void
-    ) {
+    ) -> Task<CommandOutcome, Never>? {
         transportGeneration += 1
         let id = transportGeneration
         let trackID = track?.id
         transport.send(id, in: lane, shown: position, change: change ?? { _ in })
         change?(&position)
-        send(in: lane, ended: { [weak self] outcome in
+        return send(in: lane, ended: { [weak self] outcome in
             guard let self, var known = transport.end(id, outcome), track?.id == trackID else { return }
             // Left meanwhile: it's only known up to then.
             known.backgroundedAt = known.backgroundedAt ?? backgroundedAt
@@ -447,13 +485,13 @@ final class SpotifyPlayerService: ObservableObject {
         let durationMs = track?.durationMs
         let waits = lanes.isBusy(.playPause)
         let starts = playbackStarts
+        let drops = skipDrops
         sendTransport(
             in: .playPause,
             recover: { [weak self, generation = transportGeneration + 1] error in
                 // Spotify's player went idle (paused a while ago, say): find a device to resume on.
-                guard let self, shouldPlay, transportGeneration == generation,
-                      error as? SpotifyAPIError == .noActiveDevice
-                else { return false }
+                guard let self, shouldPlay, error as? SpotifyAPIError == .noActiveDevice else { return false }
+                guard transportGeneration == generation, skipDrops == drops else { return true }
                 return resumeOnAnotherDevice()
             },
             change: { $0.set(isPlaying: shouldPlay, positionMs: $0.position(at: now, durationMs: durationMs), at: now) }
@@ -477,9 +515,17 @@ final class SpotifyPlayerService: ObservableObject {
         let context = options?.context
         let positionMs = interpolatedProgressMs
         let canAsk = !isOutOfSight
-        Task {
-            defer { isFindingDevice = false }
-            guard let device = await resolveDevice(canAsk) else {
+        let signIn = currentSignIn()
+        let session = commandSession
+        let generation = transportGeneration
+        let drops = skipDrops
+        Task { [self] in
+            defer { if session == commandSession { isFindingDevice = false } }
+            guard generation == transportGeneration, drops == skipDrops, signIn == currentSignIn() else { return }
+            let device = await resolveDevice(canAsk)
+            guard signIn == currentSignIn(), generation == transportGeneration, drops == skipDrops,
+                  self.track == nil || self.track?.id == track.id else { return }
+            guard let device else {
                 showCommandError(SpotifyAPIError.noActiveDevice.localizedDescription)
                 return
             }
@@ -491,7 +537,10 @@ final class SpotifyPlayerService: ObservableObject {
             let starts = playbackStarts
             sendTransport(in: .playPause, change: change) { [weak self, api] in
                 self?.acceptedPlaying = nil
-                try await Self.resume(track, context: context, at: positionMs, on: device, api: api)
+                try await Self.resume(track, context: context, at: positionMs, on: device, api: api) {
+                    self?.currentSignIn() == signIn && self?.skipDrops == drops
+                        && self?.transportGeneration == generation + 1
+                }
                 if self?.playbackStarts == starts { self?.acceptedPlaying = true }
             }
         }
@@ -502,12 +551,13 @@ final class SpotifyPlayerService: ObservableObject {
     /// where Spotify can start one at a song. A device that was idle may have nothing, or
     /// something else, to resume. Local files can't be started by their address, so for those
     /// Spotify is asked to resume whatever it has.
-    nonisolated static func resume(
+    static func resume(
         _ track: Track,
         context: PlaybackContext?,
         at positionMs: Int,
         on device: String,
-        api: SpotifyAPI
+        api: SpotifyAPI,
+        isCurrent: () -> Bool = { true }
     ) async throws {
         switch QueuePlayback.forQueued(track, context: context) {
         case .track(let uri) where uri.hasPrefix("spotify:local:"):
@@ -517,55 +567,96 @@ final class SpotifyPlayerService: ObservableObject {
         case .context(let contextURI, let uri):
             do {
                 try await api.play(contextURI: contextURI, offset: .uri(uri), positionMs: positionMs, deviceID: device)
-            } catch SpotifyAPIError.server(let status, _) where (400..<500).contains(status) {
+            } catch where QueuePlayback.shouldFallBack(after: error) {
                 // The song isn't in the playlist (it was queued by hand, say).
+                guard isCurrent() else { throw CommandDropped() }
                 try await api.play(uris: [uri], positionMs: positionMs, deviceID: device)
             }
         }
     }
 
-    /// Sends a skip. Anything still waiting to be sent was for the song it leaves: a seek would
-    /// land in the next one.
-    private func skip(_ command: @escaping @MainActor () async throws -> Void) {
+    /// Sends a skip, once any before it has ended. Anything still waiting to be sent was for the
+    /// song it leaves: a seek would land in the next one. `command` calls what it's passed before
+    /// the skip itself if it did something else first, to stop if the skip is no longer wanted.
+    private func skip(_ command: @escaping @MainActor (_ checkWanted: @MainActor () throws -> Void) async throws -> Void) {
         seekedAt = nil
         playbackStarts += 1
         acceptedPlaying = nil
         // Before what waited is dropped, so there's a skip to be refused, which puts back what
         // was shown for them.
-        sendTransport(in: nil, command)
-        lanes.dropWaiting(in: [.seek, .playPause])
+        let previous = skipUnderway
+        let signIn = currentSignIn()
+        let drops = skipDrops
+        // Dropping a queued Play must not make the next tap a Play when the user
+        // already resumed and then skipped. Record that intent for any rollback.
+        let wasPlaying = isPlaying
+        let sent = sendTransport(in: nil, change: { state in
+            if wasPlaying { state.isPlaying = true }
+        }) { [self] in
+            let checkWanted: @MainActor () throws -> Void = { [self] in
+                guard signIn == currentSignIn(), drops == skipDrops else { throw CommandDropped() }
+            }
+            _ = await previous?.value
+            try checkWanted()
+            try await command(checkWanted)
+        }
+        if let sent {
+            skipCount += 1
+            let number = skipCount
+            skipUnderway = Task {
+                let leftBefore = await previous?.value ?? false
+                let outcome = await sent.value
+                let left = leftBefore || outcome == .accepted || outcome == .unknown
+                if skipCount == number {
+                    skipUnderway = nil
+                    if left { waitingForSkippedTrack = true }
+                }
+                return left
+            }
+        }
+        dropWaiting(in: [.seek, .playPause])
+    }
+
+    /// Drops the commands of these kinds not sent yet, whether they wait for one before them or
+    /// for a skip.
+    private func dropWaiting(in kinds: Set<CommandLanes.Lane>) {
+        for kind in kinds { dropCounts[kind, default: 0] += 1 }
+        lanes.dropWaiting(in: kinds)
     }
 
     func skipToNext() {
-        let upNext = UpNext.shared
+        let upNext = self.upNext()
         #if DEBUG
         if DemoSong.isActive {
             // The demo can't skip, but the song the skip would play leaves Up Next.
             Task { await upNext.handOffBeforeSkipping() }
         }
         #endif
-        skip { [api] in
+        skip { [api] checkWanted in
             // A song queued in the app hasn't gone to Spotify yet; give it over first, so the
             // skip lands on it, and give Spotify a moment, as it doesn't promise to apply a
             // queue request before a skip sent after it.
             if await upNext.handOffBeforeSkipping() {
                 try? await Task.sleep(for: .milliseconds(300))
             }
+            // An album may have been started meanwhile, or another account signed in.
+            try checkWanted()
             try await api.next()
         }
     }
 
     /// Restarts the song unless it just started, like most players.
     func skipToPrevious() {
-        if interpolatedProgressMs > 3000 {
+        if skipUnderway == nil, !waitingForSkippedTrack, interpolatedProgressMs > 3000 {
             seek(to: 0)
         } else {
-            skip { [api] in try await api.previous() }
+            skip { [api] _ in try await api.previous() }
         }
     }
 
     func seek(to positionMs: Int) {
-        let clamped = min(max(0, positionMs), track?.durationMs ?? positionMs)
+        guard !waitingForSkippedTrack else { return }
+        let clamped = max(0, min(positionMs, track?.durationMs ?? positionMs))
         let now = Date()
         seekedAt = now
         sendTransport(in: .seek, change: { $0.set(positionMs: clamped, at: now) }) { [api] in
@@ -617,10 +708,12 @@ final class SpotifyPlayerService: ObservableObject {
         }, command)
     }
 
-    /// Something else is about to be started outside these controls (`PlayService`): a Play or
-    /// Pause still waiting was for what's playing now.
+    /// Something else is about to be started outside these controls (`PlayService`): a Play,
+    /// Pause or skip still waiting was for what's playing now.
     func willStartPlayback() {
-        lanes.dropWaiting(in: [.playPause])
+        dropWaiting(in: [.playPause, .seek])
+        seekedAt = nil
+        skipDrops += 1
     }
 
     /// Playback was changed outside these controls (`PlayService` started an album, say), so
@@ -633,7 +726,7 @@ final class SpotifyPlayerService: ObservableObject {
         seekedAt = nil
         playbackStarts += 1
         acceptedPlaying = nil
-        lanes.dropWaiting(in: [.seek])
+        dropWaiting(in: [.seek])
         transport.forget()
         send {}
     }
@@ -645,51 +738,81 @@ final class SpotifyPlayerService: ObservableObject {
 
     /// Runs `command`, in order with the others in `lane`, and tells `ended` how it went, to put
     /// back what was shown for it if Spotify refused; the polls would too, but they may be failing
-    /// for the same reason. `recover` may take the failure on instead of it being shown.
+    /// for the same reason. `recover` may take the failure on instead of it being shown. Returns
+    /// a command without a lane, which nothing keeps from being sent at once.
+    @discardableResult
     private func send(
         in lane: CommandLanes.Lane? = nil,
         ended: (@MainActor (CommandOutcome) -> Void)? = nil,
         recover: (@MainActor (Error) -> Bool)? = nil,
         _ command: @escaping @MainActor () async throws -> Void
-    ) {
+    ) -> Task<CommandOutcome, Never>? {
         #if DEBUG
         // The demo already applied the command locally; there's no Spotify to tell.
         if DemoSong.isActive {
             ended?(.accepted)
-            return
+            return nil
         }
         #endif
         commandGeneration += 1
         pendingCommands += 1
         commandError = nil
-        let run: @MainActor () async -> Void = { [self] in
+        // After a logout or another sign-in, a command made before it isn't for the account there
+        // now, so it isn't sent, nor is its outcome shown.
+        let signIn = currentSignIn()
+        let session = commandSession
+        let seek = lane == .seek ? seekedAt : nil
+        let skip = lane == .playPause || lane == .seek ? skipUnderway : nil
+        let drops = lane.flatMap { dropCounts[$0] }
+        let run: @MainActor () async -> CommandOutcome = { [self] in
+            var outcome = CommandOutcome.accepted
             do {
-                try await command()
-                ended?(.accepted)
-            } catch {
-                logger.error("Playback command failed: \(error.localizedDescription, privacy: .public)")
-                ended?(Self.wasNotCarriedOut(error) ? .refused : .unknown)
-                if recover?(error) != true {
-                    showCommandError(error.localizedDescription)
+                if let skip {
+                    let leftSong = await skip.value
+                    // A seek was for the song still shown then, which the skip left.
+                    guard drops == lane.flatMap({ dropCounts[$0] }), !(lane == .seek && leftSong) else {
+                        throw CommandDropped()
+                    }
                 }
-                // A seek that failed won't be applied, so the poll below should put Spotify's
-                // position back rather than wait for it.
-                seekedAt = nil
+                guard session == commandSession, signIn == currentSignIn() else { throw CommandDropped() }
+                try await SpotifyAPI.$expectedSignIn.withValue(signIn) { try await command() }
+                guard session == commandSession else { return .dropped }
+                if signIn != currentSignIn() { outcome = .dropped }
+                ended?(outcome)
+            } catch {
+                guard session == commandSession else { return .dropped }
+                if let seek, seekedAt == seek { seekedAt = nil }
+                if error is CommandDropped || signIn != currentSignIn() {
+                    outcome = .dropped
+                    ended?(outcome)
+                } else {
+                    logger.error("Playback command failed: \(error.localizedDescription, privacy: .public)")
+                    outcome = Self.wasNotCarriedOut(error) ? .refused : .unknown
+                    ended?(outcome)
+                    if recover?(error) != true {
+                        showCommandError(error.localizedDescription)
+                    }
+                }
             }
-            Task { await commandEnded() }
+            Task { await commandEnded(session: session) }
+            return outcome
         }
         if let lane {
             lanes.run(in: lane, dropped: { [self] in
                 pendingCommands -= 1
                 ended?(.dropped)
-            }, run)
-        } else {
-            Task { await run() }
+            }, { _ = await run() })
+            return nil
         }
+        return Task { await run() }
     }
 
-    private func commandEnded() async {
+    /// Thrown by a command that turned out not to be wanted any more before it was sent.
+    private struct CommandDropped: Error {}
+
+    private func commandEnded(session: Int) async {
         try? await Task.sleep(nanoseconds: 500_000_000)
+        guard session == commandSession else { return }
         pendingCommands -= 1
         // Once every command is in, sync with Spotify's real state (also reverts the
         // optimistic one if a command failed).
@@ -775,7 +898,7 @@ final class SpotifyPlayerService: ObservableObject {
     /// Internal for tests, which poll by hand.
     func pollOnce() async {
         lastPollDate = Date()
-        guard auth.isAuthenticated else {
+        guard let signIn = currentSignIn() else {
             currentlyPlaying = nil
             track = nil
             options = nil
@@ -787,9 +910,9 @@ final class SpotifyPlayerService: ObservableObject {
         // iOS soon suspends the app off screen; the poll when it comes back catches up.
         guard let shownSince = onScreenSince else { return }
 
+        let session = commandSession
         // Fetched again after every sign-in, and at most every 30 s while it fails (e.g. the 403
         // for accounts missing from the app's user list), so it doesn't double the request rate.
-        let signIn = auth.signInGeneration
         if accountSignIn != signIn || (accountName == nil && Date().timeIntervalSince(lastAccountFetchDate) >= 30) {
             let isNewSignIn = accountSignIn != nil && accountSignIn != signIn
             accountSignIn = signIn
@@ -802,7 +925,8 @@ final class SpotifyPlayerService: ObservableObject {
                 failure = error
             }
             // A logout or another sign-in while this was in flight makes the answer stale.
-            if signIn == auth.signInGeneration, auth.isAuthenticated {
+            guard session == commandSession, !Task.isCancelled else { return }
+            if signIn == currentSignIn() {
                 accountName = user.map { $0.displayName ?? $0.id }
                 if isNewSignIn, user == nil || user?.id != accountID {
                     // Signed in again, as someone else for all the app knows: a paused song that
@@ -813,7 +937,7 @@ final class SpotifyPlayerService: ObservableObject {
             }
             // The session ended meanwhile, which the sign-in page says, or someone else signed
             // in, whom the next poll is for.
-            guard signIn == auth.signInGeneration, auth.isAuthenticated else { return }
+            guard signIn == currentSignIn() else { return }
             if let failure, failure is AuthError || failure is URLError {
                 // Spotify can't be reached or won't give a token, so there's no use in asking for
                 // the player too: with a stalled network that would take as long again.
@@ -840,8 +964,7 @@ final class SpotifyPlayerService: ObservableObject {
                     && self.pendingCommands == 0
                     && self.lastAnsweredPoll <= number
                     && self.onScreenSince == shownSince
-                    && self.auth.isAuthenticated
-                    && self.auth.signInGeneration == signIn
+                    && self.currentSignIn() == signIn
             }
             // A command (or logout) happened while this request was in flight, so its answer is
             // stale. So is one to a request sent before the app last came on screen, which may
@@ -849,6 +972,7 @@ final class SpotifyPlayerService: ObservableObject {
             guard isCurrent() else { return }
             lastAnsweredPoll = number
             backgroundedAt = nil
+            waitingForSkippedTrack = false
             // The position was true somewhere between sending and receiving; the middle is the best guess.
             await apply(
                 state?.nowPlaying,
@@ -857,23 +981,13 @@ final class SpotifyPlayerService: ObservableObject {
             )
             guard isCurrent() else { return }
             options = Self.options(from: state, keeping: options, showingSong: track != nil)
-        } catch SpotifyAPIError.unauthorized {
-            guard generation == commandGeneration else { return }
-            do {
-                _ = try await auth.validAccessToken()
-                guard generation == commandGeneration else { return }
-                statusMessage = nil
-            } catch {
-                logger.error("Token refresh failed: \(error.localizedDescription, privacy: .public)")
-                // A refresh Spotify refused signs out, which stops this and clears the status; it
-                // shouldn't come back to greet the next sign-in.
-                guard generation == commandGeneration else { return }
-                statusMessage = error.localizedDescription
-            }
         } catch {
             // Includes the cancellation from a logout, which shouldn't greet the next sign-in, and
             // requests cut off by a suspension.
-            guard generation == commandGeneration, onScreenSince == shownSince, lastAnsweredPoll < number else { return }
+            guard !error.isCancellation, !Task.isCancelled, generation == commandGeneration,
+                  onScreenSince == shownSince, lastAnsweredPoll < number,
+                  signIn == currentSignIn()
+            else { return }
             logger.error("Player state failed: \(error.localizedDescription, privacy: .public)")
             statusMessage = error.localizedDescription
         }

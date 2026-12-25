@@ -217,7 +217,7 @@ struct QueueView: View {
 
     /// A song in Spotify's queue, or one just handed to it: it stays where Spotify has it.
     private func fixedRow(_ row: QueueOrder.Row) -> some View {
-        SwipeableTrackRow(track: row.track) { play(row.track) }
+        SwipeableTrackRow(track: row.track) { play(row) }
             .padding(.vertical, 6)
     }
 
@@ -315,22 +315,31 @@ struct QueueView: View {
     /// meanwhile, and goes back if it doesn't play.
     private func playHeld(_ song: QueuedSong) {
         guard let taken = upNext.take(song.id) else { return }
-        let playback = QueuePlayback.forQueued(taken.song.track, context: player.options?.context)
+        let context = player.options?.context
+        let session = queue.resetCount
         Task {
-            await playback.play(with: playService)
-            if playService.errorMessage != nil {
-                upNext.putBack(taken.song, at: taken.index)
-            }
-            queue.invalidate()
+            await upNext.playTaken(taken, context: context, with: playService)
+            if session == queue.resetCount { queue.invalidate() }
         }
     }
 
-    private func play(_ track: Track) {
-        let playback = QueuePlayback.forQueued(track, context: player.options?.context)
+    private func play(_ row: QueueOrder.Row) {
+        let session = queue.resetCount
+        let track = player.track?.id
+        let context = player.options?.context
         Task {
-            await playback.play(with: playService)
-            // Playing it changed what comes next.
-            queue.invalidate()
+            guard session == queue.resetCount else { return }
+            if case .sent = row { await load(maxAge: 0) }
+            guard session == queue.resetCount, track == player.track?.id else { return }
+            // Next consumes the queued copy. A direct play would leave it queued too.
+            if player.isPlaying, queue.loadedFor == track,
+               row.isNextHandOff(upNext.handedOff, first: queue.upNext.first) {
+                player.skipToNext()
+            } else {
+                let playback = QueuePlayback.forQueued(row.track, context: context)
+                await playback.play(with: playService)
+            }
+            if session == queue.resetCount { queue.invalidate() }
         }
     }
 }

@@ -18,7 +18,10 @@ final class ConnectDeviceResolver: ActiveDeviceResolver {
 
     private let store: DeviceStore
     private let chooser: DeviceChooser
-    private var isChoosing = false
+    /// The lookup going on, which a second play or queued song waits for rather than giving up
+    /// or stacking pickers.
+    private var underway: (task: Task<String?, Never>, number: Int, generation: Int, canAsk: Bool)?
+    private var lookups = 0
 
     init(store: DeviceStore, chooser: DeviceChooser) {
         self.store = store
@@ -32,23 +35,44 @@ final class ConnectDeviceResolver: ActiveDeviceResolver {
     /// `canAsk` false gives up rather than show the picker, for a play button outside the app's
     /// own window (the floating lyrics), where nobody would see it.
     func resolveNoActiveDevice(canAsk: Bool) async -> String? {
-        await store.refresh(force: true)
+        while let underway, underway.generation == store.generation {
+            let device = await underway.task.value
+            // One that couldn't show the picker doesn't answer for one that can.
+            if device != nil || underway.canAsk || !canAsk { return device }
+        }
+        lookups += 1
+        let number = lookups
+        // Forgotten when someone else signs in: the devices, and what was to play, aren't theirs.
+        let generation = store.generation
+        // A task of its own, so a caller that's cancelled doesn't end it for the others.
+        let task = Task {
+            let device = await findDevice(canAsk: canAsk, generation: generation)
+            if underway?.number == number { underway = nil }
+            return device
+        }
+        underway = (task, number, generation, canAsk)
+        return await task.value
+    }
+
+    private func findDevice(canAsk: Bool, generation: Int) async -> String? {
+        let transfers = store.transferCount
+        guard await store.refreshDevices(force: true), generation == store.generation,
+              transfers == store.transferCount else { return nil }
         let candidates = store.playableDevices
         let device: ConnectDevice
         if candidates.count == 1 {
             device = candidates[0]
         } else {
             guard canAsk else { return nil }
-            // A second play while the picker is up gives up rather than stacking pickers.
-            guard !isChoosing else { return nil }
-            isChoosing = true
-            defer { isChoosing = false }
-            guard let chosen = await chooser.chooseDevice(from: store), chosen.canPlay else { return nil }
+            guard let chosen = await chooser.chooseDevice(from: store), chosen.canPlay,
+                  generation == store.generation, transfers == store.transferCount
+            else { return nil }
             device = chosen
         }
         // Makes it the active device, so later commands without a device ID go there too. The
         // retry names the device anyway, so a failed transfer doesn't stop it.
         await store.transfer(to: device, play: false)
+        guard generation == store.generation, store.transferCount == transfers + 1 else { return nil }
         return device.deviceID
     }
 }

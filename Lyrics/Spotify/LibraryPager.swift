@@ -16,6 +16,8 @@ final class LibraryPager<Item: Decodable & Sendable>: ObservableObject {
     @Published private(set) var isLoadingMore = false
     /// A later page failed to load, so the list stops short of its end until it's tried again.
     @Published private(set) var loadingMoreFailed = false
+    /// Several pages in a row had no new rows to ask for the next one.
+    @Published private(set) var loadingMorePaused = false
     /// Spotify's count of everything in the list, when it gives one.
     @Published private(set) var total: Int?
 
@@ -37,7 +39,7 @@ final class LibraryPager<Item: Decodable & Sendable>: ObservableObject {
     /// the rows that wanted it may still be up, and wouldn't.
     private var stoppedLoadingMore = false
     private var reloadWaiters: [CheckedContinuation<Void, Never>] = []
-    /// Bumped when an item is put in or taken out here, which shifts where the next page starts.
+    /// Bumped when a change made here could invalidate an answer on its way.
     private var localChanges = 0
     /// Items removed from further down than the list has loaded that Spotify's count, now or in
     /// the answer on its way, may or may not have included.
@@ -66,6 +68,13 @@ final class LibraryPager<Item: Decodable & Sendable>: ObservableObject {
 
     // MARK: Loading
 
+    /// Keep the first occurrence of each row, including when Spotify repeats it on one page.
+    private func newItems(_ incoming: [Item], after previous: [Item] = []) -> [Item] {
+        guard let itemID else { return incoming }
+        var known = Set(previous.map(itemID))
+        return incoming.filter { known.insert(itemID($0)).inserted }
+    }
+
     /// Loads the list if it hasn't been, didn't load last time, or is out of date.
     func loadIfNeeded() async {
         switch state {
@@ -91,16 +100,17 @@ final class LibraryPager<Item: Decodable & Sendable>: ObservableObject {
     /// wrong, if anything; a list that had loaded stays up.
     @discardableResult
     func reload() async -> String? {
-        await loadFirstPage(keepingPlace: false)
+        await loadFirstPage(keepingPlace: false, retryAfterEdit: true)
     }
 
     /// `keepingPlace` puts the newest items on top of a longer list instead of replacing it.
     @discardableResult
-    private func loadFirstPage(keepingPlace: Bool) async -> String? {
+    private func loadFirstPage(keepingPlace: Bool, retryAfterEdit: Bool = false) async -> String? {
         generation += 1
         let generation = generation
         let wasStale = isStale || isReloadingStale
         let settledRemovals = uncertainRemovals
+        let changes = localChanges
         isStale = false
         isReloading = true
         isReloadingStale = wasStale
@@ -111,11 +121,19 @@ final class LibraryPager<Item: Decodable & Sendable>: ObservableObject {
         isLoadingMore = false
         if items.isEmpty { state = .loading }
         do {
-            let page = try await firstPage(api)
+            var page = try await firstPage(api)
             guard generation == self.generation else {
                 await reloadFinished()
                 return nil
             }
+            // Keep a removal, insertion or rename made while this answer was on its way.
+            // A pull-to-refresh should still pick up other changes. Retry once, leaving
+            // any further edits marked stale for the next visit.
+            if changes != localChanges, state.value != nil {
+                guard retryAfterEdit, !Task.isCancelled else { return nil }
+                return await loadFirstPage(keepingPlace: keepingPlace)
+            }
+            if let incoming = page?.items { page?.items = newItems(incoming) }
             if keepingPlace, let page, let merged = Self.merging(page, into: items, itemID: itemID, totals: (total, page.total), uncertain: uncertainRemovals) {
                 lastPage = lastPage?.movingNext(by: merged.count - items.count)
                 items = merged
@@ -126,6 +144,7 @@ final class LibraryPager<Item: Decodable & Sendable>: ObservableObject {
             total = page?.total
             uncertainRemovals -= settledRemovals
             loadingMoreFailed = false
+            loadingMorePaused = false
             state = .loaded(())
             return nil
         } catch {
@@ -184,6 +203,7 @@ final class LibraryPager<Item: Decodable & Sendable>: ObservableObject {
     @discardableResult
     func loadMore() async -> Bool {
         await reloadFinished()
+        guard !Task.isCancelled else { return false }
         if let moreTask {
             return await moreTask.value
         }
@@ -191,6 +211,7 @@ final class LibraryPager<Item: Decodable & Sendable>: ObservableObject {
         let generation = generation
         isLoadingMore = true
         loadingMoreFailed = false
+        loadingMorePaused = false
         let task = Task<Bool, Never> { [weak self] in
             guard let self else { return false }
             defer {
@@ -204,23 +225,22 @@ final class LibraryPager<Item: Decodable & Sendable>: ObservableObject {
                 while let page = self.lastPage, page.hasMore {
                     let changes = self.localChanges
                     let next = try await self.nextPage(self.api, page)
-                    guard generation == self.generation, let next else { return false }
+                    guard generation == self.generation else { return false }
                     // Something was put in or taken out meanwhile, so this page may start in the
                     // wrong place: asks again from the right one.
                     guard changes == self.localChanges else { continue }
+                    guard let next else { throw SpotifyAPIError.badResponse }
                     self.lastPage = next
                     let count = self.items.count
-                    if let itemID = self.itemID {
-                        let known = Set(self.items.map(itemID))
-                        self.items += next.items.filter { !known.contains(itemID($0)) }
-                    } else {
-                        self.items += next.items
-                    }
+                    self.items += self.newItems(next.items, after: self.items)
                     self.total = next.total ?? self.total
                     if self.items.count > count { return true }
                     // Only repeats: no new row would show to ask for the page after.
                     pagesWithoutNew += 1
-                    guard pagesWithoutNew < Self.maxPagesWithoutNew else { return false }
+                    guard pagesWithoutNew < Self.maxPagesWithoutNew else {
+                        self.loadingMorePaused = next.hasMore
+                        return false
+                    }
                 }
                 return false
             } catch {
@@ -237,8 +257,13 @@ final class LibraryPager<Item: Decodable & Sendable>: ObservableObject {
 
     /// Loads pages one after another until the list has at least `count` items or ends.
     func loadAll(upTo count: Int) async {
+        await reloadFinished()
+        guard !Task.isCancelled else { return }
         await loadIfNeeded()
-        while items.count < count, hasMore, !Task.isCancelled {
+        while !Task.isCancelled {
+            // A refresh can replace even a complete list with one that has more pages.
+            await reloadFinished()
+            guard items.count < count, hasMore else { return }
             let generation = generation
             let addedAny = await loadMore()
             // Loaded again meanwhile: goes on from the new list.
@@ -286,7 +311,10 @@ final class LibraryPager<Item: Decodable & Sendable>: ObservableObject {
         guard let itemID, let index = items.firstIndex(where: { itemID($0) == itemID(item) }) else { return }
         items[index] = item
         // An answer on its way may still have the old ones.
-        if isReloading { isStale = true }
+        if isReloading {
+            localChanges += 1
+            isStale = true
+        }
     }
 
     private func shift(by count: Int) {

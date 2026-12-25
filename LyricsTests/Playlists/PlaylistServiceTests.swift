@@ -37,9 +37,45 @@ struct PlaylistServiceTests {
         while await spotify.tokens.waiting < 2 { await Task.yield() }
         await spotify.tokens.releaseAll()
 
-        #expect(await before.value == "me")
+        #expect(await before.value == nil)
         #expect(await after.value == "me")
         #expect(spotify.requests("GET", "me").count == 2)
+    }
+
+    @Test func latePlaylistResponsesArentAnnouncedToTheNextAccount() async {
+        spotify.stub("POST", "me/playlists", json: PlaylistJSON.playlist(id: "new", items: nil), status: 201)
+        spotify.stub("POST", "playlists/pl1/items", .json(#"{"snapshot_id":"added"}"#))
+        var signIn = 0
+        let service = spotify.playlistService { signIn }
+        var updates: [PlaylistUpdate] = []
+        let listening = service.updates.sink { updates.append($0) }
+        defer { listening.cancel() }
+        await spotify.tokens.hold()
+        let create = Task { try await service.create(name: "Mix", description: nil, isPublic: false) }
+        let add = Task { try await service.add(uris: ["spotify:track:a"], to: "pl1") }
+        #expect(await waitUntil { await spotify.tokens.waiting == 2 })
+
+        signIn += 1
+        await spotify.tokens.releaseAll()
+        _ = try? await create.value
+        _ = try? await add.value
+        #expect(updates.isEmpty)
+        #expect(service.changes.isEmpty)
+        #expect(service.addedSnapshots.isEmpty)
+    }
+
+    @Test func changingAccountsDuringCredentialLookupCannotSendAnEditWithTheNewToken() async {
+        spotify.stub("POST", "playlists/pl1/items", .json(#"{"snapshot_id":"added"}"#))
+        var account = 0
+        let service = spotify.playlistService { account }
+        await spotify.tokens.hold()
+        let add = Task { try await service.add(uris: ["spotify:track:a"], to: "pl1") }
+        #expect(await waitUntil { await spotify.tokens.waiting == 1 })
+        account += 1
+        await spotify.tokens.switchAccount()
+        await spotify.tokens.releaseAll()
+        await #expect(throws: CancellationError.self) { try await add.value }
+        #expect(spotify.requests("POST", "playlists/pl1/items").isEmpty)
     }
 
     @Test func aFailedUserFetchIsTriedAgainNextTime() async throws {
@@ -85,6 +121,20 @@ struct PlaylistServiceTests {
         #expect(!picker.hasMore)
     }
 
+    @Test func pickerSkipsRepeatedPlaylistsWithoutChangingTheOffset() async {
+        spotify.stub("GET", "me", json: PlaylistJSON.me)
+        let mine = PlaylistJSON.simplified(id: "mine", owner: "me")
+        let shared = PlaylistJSON.simplified(id: "shared", owner: "friend", collaborative: true)
+        spotify.stub("GET", "me/playlists",
+                     .json(PlaylistJSON.playlistsPage([mine, mine], offset: 0, next: true)),
+                     .json(PlaylistJSON.playlistsPage([mine, shared, shared], offset: 2, next: false)))
+        let picker = PlaylistPickerModel(service: spotify.playlistService())
+        await picker.loadIfNeeded()
+
+        #expect(picker.playlists.map(\.id) == ["mine", "shared"])
+        #expect(spotify.requests("GET", "me/playlists").map { $0.query["offset"] } == ["0", "2"])
+    }
+
     @Test func aPickerPageThatFailsSaysSoUntilItsTriedAgain() async throws {
         spotify.stub("GET", "me", json: PlaylistJSON.me)
         let first = (0..<PlaylistPickerModel.screenful).map { PlaylistJSON.simplified(id: "mine\($0)", owner: "me") }
@@ -105,6 +155,25 @@ struct PlaylistServiceTests {
         #expect(!picker.loadingMoreFailed)
         #expect(picker.playlists.last?.id == "last")
         #expect(spotify.requests("GET", "me/playlists").map { $0.query["offset"] } == ["0", "20", "20"])
+    }
+
+    /// Closed while it was filling the first screen.
+    @Test func aPickerInterruptedPartwayStartsFromTheFirstPageAgain() async {
+        spotify.stub("GET", "me", json: PlaylistJSON.me)
+        let first = StubResponse.json(PlaylistJSON.playlistsPage([PlaylistJSON.simplified(id: "mine1", owner: "me")], offset: 0, next: true))
+        spotify.stub(
+            "GET", "me/playlists",
+            first, .failure(.cancelled), first,
+            .json(PlaylistJSON.playlistsPage([PlaylistJSON.simplified(id: "mine2", owner: "me")], offset: 1, next: false))
+        )
+        let picker = PlaylistPickerModel(service: spotify.playlistService())
+        await picker.loadIfNeeded()
+        #expect(picker.state.isIdle)
+
+        await picker.loadIfNeeded()
+
+        #expect(picker.playlists.map(\.id) == ["mine1", "mine2"])
+        #expect(spotify.requests("GET", "me/playlists").map { $0.query["offset"] } == ["0", "1", "0", "1"])
     }
 
     @Test func aNewPlaylistGoesToTheTop() async throws {
@@ -169,6 +238,23 @@ struct PlaylistServiceTests {
         await picker.reload()
         #expect(picker.state.value != nil)
         #expect(picker.playlists.map(\.id) == ["mine"])
+    }
+
+    @Test func aPickerOpenedByThePreviousUserCannotListTheNextAccountsPlaylists() async {
+        spotify.stub("GET", "me", json: PlaylistJSON.me)
+        var account: Int? = 0
+        let service = spotify.playlistService { account }
+        let picker = PlaylistPickerModel(service: service)
+        await spotify.tokens.hold()
+        let loading = Task { await picker.loadIfNeeded() }
+        #expect(await waitUntil { await spotify.tokens.waiting == 1 })
+        account = nil
+        service.reset()
+        await spotify.tokens.releaseAll()
+        await loading.value
+        #expect(picker.state.isIdle)
+        #expect(!picker.isCurrentSignIn)
+        #expect(spotify.requests("GET", "me/playlists").isEmpty)
     }
 
     @Test func aPickerClosedBeforeTheUserIsKnownStartsOver() async throws {

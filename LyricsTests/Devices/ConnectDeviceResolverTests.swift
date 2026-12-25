@@ -44,6 +44,15 @@ struct ConnectDeviceResolverTests {
         #expect(transfer.json?["play"] as? Bool == false)
     }
 
+    @Test func aFailedDiscoveryDoesntAutoSelectACachedDevice() async {
+        spotify.stub("GET", "me/player/devices", .json(Self.oneDevice), .failure(.timedOut))
+        let store = makeStore()
+        await store.refresh()
+        let resolver = ConnectDeviceResolver(store: store, chooser: FakeChooser { _ in nil })
+        #expect(await resolver.resolveNoActiveDevice(canAsk: false) == nil)
+        #expect(spotify.requests("PUT", "me/player").isEmpty)
+    }
+
     @Test func severalDevicesAsk() async throws {
         spotify.stub("GET", "me/player/devices", fixture: "devices")
         spotify.stub("PUT", "me/player", .noContent)
@@ -123,6 +132,116 @@ struct ConnectDeviceResolverTests {
 
         #expect(service.errorMessage == SpotifyAPIError.noActiveDevice.errorDescription)
         #expect(spotify.requests("PUT", "me/player/play").count == 1)
+    }
+
+    // MARK: Two at once
+
+    /// Leaves the picker up until the test answers it.
+    final class WaitingChooser: DeviceChooser {
+        private(set) var shown = 0
+        private var waiting: [CheckedContinuation<ConnectDevice?, Never>] = []
+
+        func chooseDevice(from store: DeviceStore) async -> ConnectDevice? {
+            shown += 1
+            return await withCheckedContinuation { waiting.append($0) }
+        }
+
+        func pick(_ device: ConnectDevice?) {
+            let answered = waiting
+            waiting = []
+            answered.forEach { $0.resume(returning: device) }
+        }
+    }
+
+    /// Spotify plays and queues only on a named device.
+    func stubNothingActive(devices: String) {
+        spotify.stub("GET", "me/player/devices", json: devices)
+        spotify.stub("PUT", "me/player", .noContent)
+        for (method, path) in [("PUT", "me/player/play"), ("POST", "me/player/queue")] {
+            spotify.stub(method, path) { request in
+                request.query["device_id"] == nil ? .error(404, message: "No active device found", reason: "NO_ACTIVE_DEVICE") : .noContent
+            }
+        }
+    }
+
+    @Test func aSecondPlayWhileTheDeviceIsLookedForStillPlays() async {
+        stubNothingActive(devices: Self.oneDevice)
+        let resolver = ConnectDeviceResolver(store: makeStore(), chooser: FakeChooser { _ in nil })
+        let service = PlayService(api: spotify.api, deviceResolver: resolver) {}
+        // The first play is refused, and its look at the devices waits.
+        await spotify.tokens.hold(after: 1)
+        let first = Task { await service.play(contextURI: "spotify:album:al1") }
+        #expect(await waitUntil { await spotify.tokens.waiting == 1 })
+        await spotify.tokens.hold(after: 1)
+        let second = Task { await service.play(contextURI: "spotify:album:al2") }
+        #expect(await waitUntil { spotify.requests("PUT", "me/player/play").count == 2 })
+        try? await Task.sleep(for: .milliseconds(100))
+        await spotify.tokens.releaseAll()
+        _ = await first.value
+
+        #expect(await second.value)
+        #expect(service.errorMessage == nil)
+        let played = spotify.requests("PUT", "me/player/play").filter { $0.query["device_id"] != nil }
+        #expect(played.map { $0.json?["context_uri"] as? String } == ["spotify:album:al2"])
+    }
+
+    @Test func aSecondPlayBehindThePickerGoesToTheDevicePicked() async throws {
+        stubNothingActive(devices: #"{"devices": [{"id": "a", "name": "A", "type": "Computer"}, {"id": "b", "name": "B", "type": "Speaker"}]}"#)
+        let store = makeStore()
+        let chooser = WaitingChooser()
+        let service = PlayService(api: spotify.api, deviceResolver: ConnectDeviceResolver(store: store, chooser: chooser)) {}
+        let first = Task { await service.play(contextURI: "spotify:album:al1") }
+        #expect(await waitUntil { chooser.shown == 1 })
+        let second = Task { await service.play(contextURI: "spotify:album:al2") }
+        #expect(await waitUntil { spotify.requests("PUT", "me/player/play").count == 2 })
+        // Time for the second to give up, if it's going to.
+        try await Task.sleep(for: .milliseconds(100))
+        chooser.pick(store.playableDevices.last)
+        _ = await first.value
+
+        #expect(await second.value)
+        #expect(chooser.shown == 1)
+        #expect(service.errorMessage == nil)
+        let played = spotify.requests("PUT", "me/player/play").filter { $0.query["device_id"] != nil }
+        #expect(played.map { $0.json?["context_uri"] as? String } == ["spotify:album:al2"])
+        #expect(played.map { $0.query["device_id"] } == ["b"])
+    }
+
+    @Test func twoSongsQueuedWithNothingActiveBothGo() async {
+        stubNothingActive(devices: Self.oneDevice)
+        let resolver = ConnectDeviceResolver(store: makeStore(), chooser: FakeChooser { _ in nil })
+        let service = PlayService(api: spotify.api, deviceResolver: resolver) {}
+        await spotify.tokens.hold()
+        let first = Task { await service.addToQueue(uri: "spotify:episode:e1") }
+        let second = Task { await service.addToQueue(uri: "spotify:episode:e2") }
+        #expect(await waitUntil { await spotify.tokens.waiting == 2 })
+        await spotify.tokens.releaseAll()
+
+        #expect(await first.value)
+        #expect(await second.value)
+        #expect(service.errorMessage == nil)
+        let queued = spotify.requests("POST", "me/player/queue").filter { $0.query["device_id"] == "only" }
+        #expect(Set(queued.compactMap { $0.query["uri"] }) == ["spotify:episode:e1", "spotify:episode:e2"])
+    }
+
+    /// The floating lyrics can't show the picker, but a play in the app right after can.
+    @Test func aLookupThatCouldntAskDoesntStopOneThatCan() async {
+        stubNothingActive(devices: Self.noDevices)
+        let chooser = FakeChooser { _ in nil }
+        let resolver = ConnectDeviceResolver(store: makeStore(), chooser: chooser)
+        await spotify.tokens.hold()
+        let quiet = Task { await resolver.resolveNoActiveDevice(canAsk: false) }
+        #expect(await waitUntil { await spotify.tokens.waiting == 1 })
+        let asking = Task { await resolver.resolveNoActiveDevice(canAsk: true) }
+        try? await Task.sleep(for: .milliseconds(50))
+        await spotify.tokens.releaseAll()
+
+        #expect(await quiet.value == nil)
+        #expect(await asking.value == nil)
+        #expect(chooser.shown.count == 1)
+        // Neither lookup is left behind for the next.
+        #expect(await resolver.resolveNoActiveDevice() == nil)
+        #expect(chooser.shown.count == 2)
     }
 
     @Test func theAppsPlayServiceUsesThisResolver() {

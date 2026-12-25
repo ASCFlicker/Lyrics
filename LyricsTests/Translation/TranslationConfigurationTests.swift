@@ -1,4 +1,5 @@
 import Foundation
+import NaturalLanguage
 import Testing
 import Translation
 @testable import Lyrics
@@ -50,5 +51,34 @@ struct TranslationConfigurationTests {
         #expect(LyricsTranslation.recovery(isInstalled: true, restarts: 0) == .tryAgain)
         #expect(LyricsTranslation.recovery(isInstalled: true, restarts: LyricsTranslation.maxRestarts - 1) == .tryAgain)
         #expect(LyricsTranslation.recovery(isInstalled: true, restarts: LyricsTranslation.maxRestarts) == .skipForSong)
+    }
+
+    @Test func identicalWordsFromDifferentLanguagesStayIndependent() {
+        let groups = [
+            LyricsTranslation.SourceGroup(language: .german, source: Locale.Language(identifier: "de"),
+                                          lines: [LyricLine(id: 0, time: 1, text: "Gift")]),
+            LyricsTranslation.SourceGroup(language: .english, source: Locale.Language(identifier: "en"),
+                                          lines: [LyricLine(id: 1, time: 2, text: "Gift")])
+        ]
+        let result = LyricsTranslation.lyrics(for: groups, waiting: [.english], trackID: "song",
+                                              from: [.german: [LyricsTranslation.key("Gift"): "poison"]])
+        #expect(result.lines == [0: "poison"])
+        #expect(result.pending == [1])
+    }
+
+    @Test func requestDetectsSameCountLyricChanges() {
+        let first = LyricsTranslationModifier.Request(
+            trackID: "t1",
+            lines: [LyricLine(id: 0, time: 1, text: "你好"), LyricLine(id: 1, time: 2, text: "世界")],
+            languages: [0: .simplifiedChinese, 1: .simplifiedChinese],
+            model: .fast
+        )
+        let changed = LyricsTranslationModifier.Request(
+            trackID: "t1",
+            lines: [LyricLine(id: 0, time: 1, text: "こんにちは"), LyricLine(id: 1, time: 2, text: "世界")],
+            languages: [0: .simplifiedChinese, 1: .simplifiedChinese],
+            model: .fast
+        )
+        #expect(first != changed)
     }
 }

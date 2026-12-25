@@ -33,6 +33,8 @@ final class SearchCategoryLoader {
     @ObservationIgnored private var nextOffset: Int? = 0
     /// Bumped by `reload`, so a page still loading for the old list is dropped.
     @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var isRefreshing = false
+    @ObservationIgnored private var resumePaging = false
 
     /// Starts loading more this many rows before the end.
     static let prefetchDistance = 3
@@ -59,6 +61,16 @@ final class SearchCategoryLoader {
     func reload() async {
         generation += 1
         let generation = generation
+        // A superseded page cannot clear its own flag or append to the refreshed results.
+        resumePaging = resumePaging || isLoadingMore
+        isLoadingMore = false
+        isRefreshing = true
+        defer {
+            if generation == self.generation {
+                isRefreshing = false
+                resumePaging = false
+            }
+        }
         if items.isEmpty { state = .loading }
         do {
             let page = try await fetch(offset: 0)
@@ -66,6 +78,12 @@ final class SearchCategoryLoader {
             stoppedShort = nil
             apply(page, replacing: true)
             state = .loaded(())
+            // Visible rows may keep their identity across a refresh and never appear again.
+            if resumePaging, !Task.isCancelled {
+                isRefreshing = false
+                resumePaging = false
+                await loadMore()
+            }
         } catch {
             guard generation == self.generation else { return }
             if error.isCancellation {
@@ -86,6 +104,10 @@ final class SearchCategoryLoader {
     /// Loads the next page, and the one after while a page only repeats what's shown: no new
     /// row would appear then to ask for it.
     func loadMore() async {
+        if isRefreshing {
+            resumePaging = true
+            return
+        }
         guard hasMore, !isLoadingMore, state.value != nil else { return }
         let generation = generation
         isLoadingMore = true
@@ -116,7 +138,7 @@ final class SearchCategoryLoader {
         var known = replacing ? [] : Set(items.map(\.id))
         let fresh = page.items.filter { known.insert($0.id).inserted }
         items = replacing ? fresh : items + fresh
-        total = page.total ?? total
+        total = replacing ? page.total : (page.total ?? total)
         nextOffset = page.nextOffset
     }
 }

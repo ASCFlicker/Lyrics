@@ -18,6 +18,21 @@ struct SearchModelTests {
         SearchModel(api: spotify.api, history: makeSearchHistory(), debounce: debounce)
     }
 
+    @Test func interruptedTransportStopsSearchingAndAllowsRetry() async {
+        spotify.stub("GET", "search", .failure(.cancelled), .fixture("search_all"))
+        let model = makeModel(debounce: .zero)
+        model.query = "night"
+        await model.waitForSearch()
+        #expect(!model.isSearching)
+        guard case .failed = model.state else {
+            Issue.record("The interrupted query must offer a retry")
+            return
+        }
+        model.retry()
+        await model.waitForSearch()
+        #expect(model.resultsQuery == "night")
+    }
+
     @Test func typingSendsOneRequestAfterThePause() async throws {
         spotify.stub("GET", "search", fixture: "search_all")
         let model = makeModel()
@@ -99,6 +114,20 @@ struct SearchModelTests {
 
         #expect(spotify.requests("GET", "search").count == 1)
         #expect(model.resultsQuery == "night")
+    }
+
+    @Test func whitespaceDoesNotReplaceAnInFlightQuery() async {
+        spotify.stub("GET", "search", fixture: "search_all")
+        let model = makeModel(debounce: .zero)
+        await spotify.tokens.hold()
+        model.query = "night"
+        #expect(await waitUntil { await spotify.tokens.waiting == 1 })
+        model.query = " night "
+        #expect(model.isSearching)
+        await spotify.tokens.releaseAll()
+        await model.waitForSearch()
+        #expect(model.resultsQuery == "night")
+        #expect(spotify.requests.count == 1)
     }
 
     @Test func spacesAtTheEndDontSearchAgain() async throws {
@@ -251,6 +280,37 @@ struct SearchCategoryLoaderTests {
         spotify.stub("GET", "search", fixture: "search_all")
         let page = try await spotify.api.search("night")[.track]
         return page
+    }
+
+    @Test func reloadWhilePagingAllowsFurtherPages() async throws {
+        let first = try await overviewTracks()
+        let loader = SearchCategoryLoader(query: "night", type: .track, firstPage: first, api: spotify.api)
+        await spotify.tokens.hold()
+        let more = Task { await loader.loadMore() }
+        #expect(await waitUntil { await spotify.tokens.waiting == 1 })
+        let refresh = Task { await loader.reload() }
+        #expect(await waitUntil { await spotify.tokens.waiting == 2 })
+        spotify.stub("GET", "search") { request in
+            .fixture(request.query["offset"] == "10" ? "search_tracks_page2" : "search_all")
+        }
+        await spotify.tokens.releaseAll()
+        await more.value
+        await refresh.value
+        #expect(!loader.isLoadingMore)
+        #expect(loader.items.last?.id == "spotify:track:tr11")
+    }
+
+    @Test func aVisibleRowCanRequestMoreDuringRefresh() async throws {
+        let first = try await overviewTracks()
+        let loader = SearchCategoryLoader(query: "night", type: .track, firstPage: first, api: spotify.api)
+        spotify.stub("GET", "search", .fixture("search_all"), .fixture("search_tracks_page2"))
+        await spotify.tokens.hold()
+        let refresh = Task { await loader.reload() }
+        #expect(await waitUntil { await spotify.tokens.waiting == 1 })
+        await loader.loadMore(after: 1)
+        await spotify.tokens.releaseAll()
+        await refresh.value
+        #expect(loader.items.last?.id == "spotify:track:tr11")
     }
 
     @Test func startsFromTheOverviewWithoutARequest() async throws {

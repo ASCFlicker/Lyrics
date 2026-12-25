@@ -35,7 +35,7 @@ struct LibraryLikedSongsView: View {
                 }
                 .listRowSeparator(.hidden)
             case .loaded:
-                if pager.items.isEmpty {
+                if pager.items.isEmpty && !pager.hasMore {
                     EmptyStateView(title: "No Liked Songs", systemImage: "heart", message: "Songs you like in Spotify show up here.")
                         .listRowSeparator(.hidden)
                 } else {
@@ -49,7 +49,7 @@ struct LibraryLikedSongsView: View {
                             Task { await pager.loadMore(after: index) }
                         }
                     }
-                    LibraryPagingRow(isLoading: pager.isLoadingMore, hasFailed: pager.loadingMoreFailed) {
+                    LibraryPagerFooter(pager: pager) {
                         Task { await pager.loadMore() }
                     }
                 }

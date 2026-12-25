@@ -18,6 +18,14 @@ extension SpotifyAPI {
         try await get("playlists/\(id)", query: [Self.withEpisodes])
     }
 
+    /// Request only the version when disambiguating a stale page before a move.
+    func playlistSnapshot(id: String) async throws -> String? {
+        let snapshot: PlaylistSnapshot? = try await get("playlists/\(id)", query: [
+            URLQueryItem(name: "fields", value: "snapshot_id")
+        ])
+        return snapshot?.snapshotID
+    }
+
     /// `GET /playlists/{id}/items` from `offset`. Paged by offset rather than by Spotify's `next`
     /// link, so a page asked for after removing songs still lines up with what's on screen.
     func playlistItems(id: String, offset: Int, limit: Int = SpotifyAPI.playlistPageLimit) async throws -> Page<PlaylistItem>? {

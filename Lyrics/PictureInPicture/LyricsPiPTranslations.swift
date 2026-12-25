@@ -24,22 +24,18 @@ final class LyricsPiPTranslations {
     /// What's saved or was translated here, for `loaded`.
     private var saved: [Int: String] = [:]
     private var loaded: Request?
+    private var needsReload = false
     private var loading: Task<Void, Never>?
 
-    private struct Request: Equatable {
-        let trackID: String
-        let lineCount: Int
-        let languageCount: Int
-        let preferred: LyricsTranslation.Model
-    }
+    typealias Request = LyricsTranslation.Input
 
     /// A Now Playing view came on screen or went away.
     func setNowPlayingVisible(_ visible: Bool) {
         if nowPlaying.update(visible: visible) {
             // The last one went away (the Mac's main window closed, say), maybe partway through
-            // translating this song, which `load` left to it. Starting over from what's saved
-            // translates the rest here.
-            loaded = nil
+            // translating this song, which `load` left to it. Re-check what's saved and
+            // translate the rest here without flashing out what's already showing.
+            needsReload = true
         }
     }
 
@@ -56,27 +52,28 @@ final class LyricsPiPTranslations {
             return [:]
         }
         let preferred = UserDefaults.standard.string(forKey: "translationModel").flatMap(LyricsTranslation.Model.init) ?? .fast
-        let request = Request(trackID: trackID, lineCount: coordinator.lines.count, languageCount: coordinator.lineLanguages.count, preferred: preferred)
-        if request != loaded {
-            load(request)
+        let request = Request(trackID: trackID, lines: coordinator.lines, languages: coordinator.lineLanguages, preferred: preferred)
+        if request != loaded || needsReload {
+            load(request, keepingSaved: request == loaded)
         }
-        return Self.shown(enabled: enabled, trackID: trackID, live: live, saved: loaded == request ? saved : [:])
+        return Self.shown(enabled: enabled, trackID: trackID, live: live, saved: saved, request: request)
     }
 
     private func reset() {
-        if loading != nil || loaded != nil || !saved.isEmpty {
+        if loading != nil || loaded != nil || needsReload || !saved.isEmpty {
             loading?.cancel()
             loading = nil
             loaded = nil
+            needsReload = false
             saved = [:]
         }
     }
 
     /// What the window shows: Now Playing's translations when they're for `trackID`, over
     /// those saved for it.
-    nonisolated static func shown(enabled: Bool, trackID: String?, live: TranslatedLyrics, saved: [Int: String]) -> [Int: String] {
+    nonisolated static func shown(enabled: Bool, trackID: String?, live: TranslatedLyrics, saved: [Int: String], request: Request? = nil) -> [Int: String] {
         guard enabled, let trackID else { return [:] }
-        guard live.trackID == trackID else { return saved }
+        guard live.trackID == trackID, live.input == request else { return saved }
         return saved.merging(live.lines) { _, live in live }
     }
 
@@ -86,30 +83,35 @@ final class LyricsPiPTranslations {
         isVisible && liveTrackID == trackID
     }
 
-    private func load(_ request: Request) {
+    private func load(_ request: Request, keepingSaved: Bool) {
         loading?.cancel()
         loaded = request
-        saved = [:]
-        let lines = coordinator.lines
-        let languages = coordinator.lineLanguages
+        needsReload = false
+        if !keepingSaved {
+            saved = [:]
+        }
+        let lines = request.lines
+        let languages = request.languages
         loading = Task { [weak self] in
-            guard let model = await LyricsTranslation.model(for: Set(languages.values), preferred: request.preferred) else { return }
+            guard let model = await LyricsTranslation.model(for: Set(languages.values), preferred: request.preferred) else {
+                if !Task.isCancelled, let self, self.loaded == request { self.saved = [:] }
+                return
+            }
             let first = await LyricsTranslation.saved(lines: lines, trackID: request.trackID, languages: languages, model: model)
             guard !Task.isCancelled, let self, self.loaded == request else { return }
-            self.saved = first
-            let wanted = LyricsTranslation.groups(in: lines, languages: languages).flatMap(\.lines).count
-            guard first.count < wanted else { return }
+            self.saved = first.lines
+            guard !first.isComplete else { return }
 
             // Give Now Playing, if it's on screen, the chance to translate this song itself.
             try? await Task.sleep(for: Self.nowPlayingGrace)
             guard !Task.isCancelled, self.loaded == request else { return }
-            if Self.leavesTranslatingToNowPlaying(isVisible: self.nowPlaying.isVisible, liveTrackID: self.live.trackID, trackID: request.trackID) {
+            if self.live.input == request, Self.leavesTranslatingToNowPlaying(isVisible: self.nowPlaying.isVisible, liveTrackID: self.live.trackID, trackID: request.trackID) {
                 return
             }
             await LyricsTranslation.prepare(lines: lines, trackID: request.trackID, languages: languages, preferred: request.preferred)
             let all = await LyricsTranslation.saved(lines: lines, trackID: request.trackID, languages: languages, model: model)
             guard !Task.isCancelled, self.loaded == request else { return }
-            self.saved = all
+            self.saved = all.lines
         }
     }
 }
@@ -138,14 +140,27 @@ extension LyricsTranslation {
         return models.contains(preferred) ? preferred : models.first
     }
 
-    /// The translations saved for a song by `model`, by line id.
-    static func saved(lines: [LyricLine], trackID: String, languages: [Int: NLLanguage], model: Model) async -> [Int: String] {
+    private static func readTranslations(trackID: String, key: String) async -> [String: String] {
+        await LyricsCache.shared.translations(for: trackID, key: key)
+    }
+
+    /// The translations saved for a song by `model`, by line id, and whether every translatable
+    /// text already has a saved entry (including unchanged words omitted from `lines`).
+    static func saved(
+        lines: [LyricLine], trackID: String, languages: [Int: NLLanguage], model: Model,
+        read: (String, String) async -> [String: String] = readTranslations
+    ) async -> (lines: [Int: String], isComplete: Bool) {
         let groups = groups(in: lines, languages: languages)
-        var byText: [String: String] = [:]
+        var resultLines: [Int: String] = [:]
+        var isComplete = true
         for group in groups {
-            let saved = await LyricsCache.shared.translations(for: trackID, key: cacheKey(source: group.source, model: model))
-            byText.merge(saved) { _, new in new }
+            let saved = await read(trackID, cacheKey(source: group.source, model: model))
+            if !group.texts.allSatisfy({ saved[$0] != nil }) {
+                isComplete = false
+            }
+            let groupLines = lyrics(for: [group], waiting: [], trackID: trackID, from: [group.language: saved]).lines
+            resultLines.merge(groupLines) { _, new in new }
         }
-        return lyrics(for: groups, waiting: [], trackID: trackID, from: byText).lines
+        return (resultLines, isComplete)
     }
 }

@@ -158,7 +158,8 @@ struct SearchCategoryView: View {
         List {
             ForEach(Array(loader.items.enumerated()), id: \.element.id) { index, item in
                 SearchResultRow(item: item) { SearchHistory.shared.add(loader.query) }
-                    .task { await loader.loadMore(after: index) }
+                    // Not `.task`, which scrolling the row away cancels, and the page with it.
+                    .onAppear { Task { await loader.loadMore(after: index) } }
             }
             LibraryPagingRow(isLoading: loader.isLoadingMore, hasFailed: loader.stoppedShort == .failed, hasPaused: loader.stoppedShort == .nothingNew) {
                 Task { await loader.loadMore() }

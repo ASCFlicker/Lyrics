@@ -5,6 +5,10 @@ import Foundation
 actor SpotifyAPI {
     static let shared = SpotifyAPI()
 
+    /// Bound by the caller before hopping to the API actor. Every request in a
+    /// multi-part edit must use credentials for the account that initiated it.
+    @TaskLocal static var expectedSignIn: Int?
+
     static let baseURL = URL(string: "https://api.spotify.com/v1/")!
 
     private let session: URLSession
@@ -157,13 +161,18 @@ actor SpotifyAPI {
     /// so repeating even a POST is safe.
     private func perform(_ method: String, url: URL, body: Data?) async throws -> Data {
         try checkLimits(for: url)
-        let token = try await tokens.validAccessToken()
+        let (token, signIn) = try await tokens.credential()
+        if let expected = Self.expectedSignIn, expected != signIn { throw CancellationError() }
+        // Another request can reach a limit while this one waits for its token.
+        try checkLimits(for: url)
         let (data, http) = try await respond(to: method, url: url, body: body, token: token)
         guard http.statusCode == 401 else {
             return try result(data, http, url: url)
         }
         await tokens.invalidate(token)
-        let fresh = try await tokens.validAccessToken()
+        let (fresh, currentSignIn) = try await tokens.credential()
+        // Never replay a command or library edit against a newly connected account.
+        guard currentSignIn == signIn else { throw CancellationError() }
         try checkLimits(for: url)
         let (retried, response) = try await respond(to: method, url: url, body: body, token: fresh)
         // The fresh token is left alone, or a token Spotify keeps refusing would be refreshed
@@ -224,9 +233,17 @@ actor SpotifyAPI {
         }
     }
 
+    /// Reject invalid delays before adding to a date or converting to whole seconds.
+    nonisolated static func retryDelay(from response: HTTPURLResponse) -> TimeInterval? {
+        guard let header = response.value(forHTTPHeaderField: "Retry-After"),
+              let wait = TimeInterval(header), wait >= 0, wait <= Date.distantFuture.timeIntervalSince1970
+        else { return nil }
+        return wait
+    }
+
     private func result(_ data: Data, _ http: HTTPURLResponse, url: URL) throws -> Data {
         if http.statusCode == 429 {
-            let wait = http.value(forHTTPHeaderField: "Retry-After").flatMap(TimeInterval.init) ?? 5
+            let wait = Self.retryDelay(from: http) ?? 5
             let until = Date().addingTimeInterval(wait)
             let reason = (try? decoder.decode(SpotifyErrorResponse.self, from: data))?.error.reason
             // Never sooner than an earlier answer asked for.
@@ -304,15 +321,26 @@ private struct PlayRequest: Encodable {
 
 /// Hands `SpotifyAPI` an access token. The app's is `SpotifyAuthTokens`; tests stub it.
 protocol SpotifyAccessTokenProvider: Sendable {
-    func validAccessToken() async throws -> String
+    func credential() async throws -> (token: String, signIn: Int)
     /// Spotify rejected `token`, so the next request should get a fresh one.
     func invalidate(_ token: String) async
 }
 
 /// Tokens from the signed-in Spotify account.
 struct SpotifyAuthTokens: SpotifyAccessTokenProvider {
-    func validAccessToken() async throws -> String {
-        try await SpotifyAuthService.shared.validAccessToken()
+    @MainActor
+    func credential() async throws -> (token: String, signIn: Int) {
+        let auth = SpotifyAuthService.shared
+        guard let signIn = auth.currentSignIn else { throw CancellationError() }
+        let token: String
+        do {
+            token = try await auth.validAccessToken()
+        } catch {
+            guard signIn == auth.currentSignIn else { throw CancellationError() }
+            throw error
+        }
+        guard signIn == auth.currentSignIn else { throw CancellationError() }
+        return (token, signIn)
     }
 
     func invalidate(_ token: String) async {

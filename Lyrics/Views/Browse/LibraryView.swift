@@ -315,7 +315,7 @@ struct LibraryPagedRows<Item: Decodable & Sendable, ID: Hashable, Row: View>: Vi
             ErrorStateView(message: message, retry: retry)
             .listRowSeparator(.hidden)
         case .loaded:
-            if pager.items.isEmpty {
+            if pager.items.isEmpty && !pager.hasMore {
                 EmptyStateView(title: "No \(empty.title)", systemImage: Self.emptySymbol(empty), message: Self.emptyMessage(empty))
                     .listRowSeparator(.hidden)
             } else {
@@ -326,7 +326,7 @@ struct LibraryPagedRows<Item: Decodable & Sendable, ID: Hashable, Row: View>: Vi
                             Task { await pager.loadMore(after: entry.index) }
                         }
                 }
-                LibraryPagingRow(isLoading: pager.isLoadingMore, hasFailed: pager.loadingMoreFailed, retry: retry)
+                LibraryPagerFooter(pager: pager, retry: retry)
             }
         }
     }
@@ -359,6 +359,20 @@ struct LibraryPagedRows<Item: Decodable & Sendable, ID: Hashable, Row: View>: Vi
         case .artists: "Artists you follow in Spotify show up here."
         case .podcasts: "Podcasts you follow in Spotify show up here."
         }
+    }
+}
+
+/// With no rows left after a removal, the footer itself asks for the next page.
+struct LibraryPagerFooter<Item: Decodable & Sendable>: View {
+    @ObservedObject var pager: LibraryPager<Item>
+    let retry: () -> Void
+
+    var body: some View {
+        LibraryPagingRow(isLoading: pager.isLoadingMore, hasFailed: pager.loadingMoreFailed,
+                         hasPaused: pager.loadingMorePaused || pager.items.isEmpty, retry: retry)
+            .task(id: pager.items.isEmpty) {
+                if pager.items.isEmpty, !pager.loadingMorePaused, !pager.loadingMoreFailed { await pager.loadMore() }
+            }
     }
 }
 

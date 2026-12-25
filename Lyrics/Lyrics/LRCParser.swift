@@ -129,11 +129,14 @@ enum LRCParser {
         return minutes * 60 + seconds + fraction
     }
 
-    /// The milliseconds in an `[offset:+500]` header, or nil if `line` isn't one.
+    /// The milliseconds in an `[offset:+500]` header, or nil if `line` isn't one. Over an hour
+    /// is a mistake that would move every line out of reach of any song.
     private static func offsetMilliseconds(in line: String) -> Int? {
         let prefix = "[offset:"
         guard line.lowercased().hasPrefix(prefix), line.hasSuffix("]") else { return nil }
+        let hour = 60 * 60 * 1000
         return Int(line.dropFirst(prefix.count).dropLast().trimmingCharacters(in: .whitespaces))
+            .flatMap { (-hour...hour).contains($0) ? $0 : nil }
     }
 
     /// A line's text without enhanced LRC's word timings (`<00:12.34>`, `<00:12:34>`), and

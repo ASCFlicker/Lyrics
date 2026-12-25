@@ -31,9 +31,17 @@ final class DeviceStore: ObservableObject {
     /// How long after a transfer to list the devices again, once Spotify has caught up.
     private let refreshAfterTransfer: Duration?
     private var lastRefresh: Date = .distantPast
-    private var inFlight: Task<Void, Never>?
+    private var inFlight: (task: Task<Bool, Never>, forced: Bool)?
     /// Bumped on `reset()` so an in-flight refresh or post-transfer refresh doesn't restore an old account's devices.
-    private var generation = 0
+    @Published private(set) var generation = 0
+    /// Goes up with each transfer sent, so an earlier one ending doesn't undo a later one's state.
+    private(set) var transferCount = 0
+    /// The device the last transfer moved playback to, and how many have succeeded, so a list
+    /// asked for before a transfer doesn't show the old device as active again.
+    private var movedTo: String?
+    private var moveCount = 0
+    /// How many transfers have failed, so a list asked for before one doesn't clear its error.
+    private var failedTransferCount = 0
     private let logger = Logger(subsystem: "lyrics.app", category: "Devices")
 
     init(
@@ -52,6 +60,10 @@ final class DeviceStore: ObservableObject {
         devices.first(where: \.isActive)
     }
 
+    func isTransferring(to device: ConnectDevice) -> Bool {
+        transferringTo != nil && transferringTo == device.deviceID
+    }
+
     /// The active device when it's another one, for "Playing on Living Room".
     var remoteActiveDevice: ConnectDevice? {
         activeDevice.flatMap { matchesThisDevice($0) ? nil : $0 }
@@ -64,57 +76,71 @@ final class DeviceStore: ObservableObject {
 
     // MARK: Loading
 
-    /// Lists the devices again, unless that happened in the last few seconds. A refresh already
-    /// on its way is joined rather than repeated.
     func refresh(force: Bool = false) async {
+        _ = await refreshDevices(force: force)
+    }
+
+    /// Automatic device selection needs a successful discovery, even when there is
+    /// a cached list. A forced request replaces an older background refresh.
+    func refreshDevices(force: Bool) async -> Bool {
         if let inFlight {
-            await inFlight.value
-            return
+            if !force || inFlight.forced { return await inFlight.task.value }
+            inFlight.task.cancel()
         }
-        guard force || Date().timeIntervalSince(lastRefresh) >= Self.minimumRefreshInterval else { return }
+        guard force || Date().timeIntervalSince(lastRefresh) >= Self.minimumRefreshInterval else { return false }
         let generation = self.generation
         let task = Task { await load(generation: generation) }
-        inFlight = task
-        await task.value
-        if generation == self.generation {
-            inFlight = nil
-        }
+        inFlight = (task, force)
+        let loaded = await task.value
+        if inFlight?.task == task { inFlight = nil }
+        return loaded
     }
 
     /// Forgets the loaded devices, as after signing out or switching accounts.
     func reset() {
         generation += 1
-        inFlight?.cancel()
+        inFlight?.task.cancel()
         inFlight = nil
         devices = []
         hasLoaded = false
         errorMessage = nil
         transferringTo = nil
+        transferCount += 1
+        movedTo = nil
         lastRefresh = .distantPast
     }
 
-    private func load(generation: Int) async {
+    private func load(generation: Int) async -> Bool {
+        guard generation == self.generation, !Task.isCancelled else { return false }
         lastRefresh = Date()
         #if DEBUG
         if DemoSong.isActive {
-            guard generation == self.generation else { return }
             if !hasLoaded { devices = Self.demoDevices }
             hasLoaded = true
-            return
+            return true
         }
         #endif
+        let moves = moveCount
+        let failures = failedTransferCount
         do {
             let list = try await api.connectDevices()
-            guard generation == self.generation else { return }
-            set(list)
+            guard generation == self.generation, !Task.isCancelled else { return false }
+            if moves != moveCount, let movedTo {
+                guard list.contains(where: { $0.deviceID == movedTo }) else { return false }
+                set(list)
+                markActive(movedTo)
+            } else {
+                set(list)
+            }
             hasLoaded = true
-            errorMessage = nil
+            if failures == failedTransferCount { errorMessage = nil }
+            return true
         } catch {
-            guard generation == self.generation else { return }
-            // The view asking went away or the session reset; neither is a failure to show.
-            guard !error.isCancellation else { return }
+            guard generation == self.generation, moves == moveCount, failures == failedTransferCount,
+                  !Task.isCancelled, !error.isCancellation else { return false }
             logger.error("Listing devices failed: \(error.localizedDescription, privacy: .public)")
             errorMessage = error.localizedDescription
+            return false
         }
     }
 
@@ -130,7 +156,12 @@ final class DeviceStore: ObservableObject {
     func transfer(to device: ConnectDevice, play: Bool) async -> Bool {
         guard let id = device.deviceID, device.canPlay else { return false }
         transferringTo = id
-        defer { transferringTo = nil }
+        transferCount += 1
+        let transfer = transferCount
+        let generation = self.generation
+        defer {
+            if transfer == transferCount { transferringTo = nil }
+        }
         #if DEBUG
         if DemoSong.isActive {
             markActive(id)
@@ -138,21 +169,28 @@ final class DeviceStore: ObservableObject {
         }
         #endif
         do {
-            try await api.transferPlayback(to: id, play: play)
+            try await SpotifyAPI.$expectedSignIn.withValue(SpotifyAuthService.shared.currentSignIn) {
+                try await api.transferPlayback(to: id, play: play)
+            }
+            guard generation == self.generation, transfer == transferCount else { return false }
             errorMessage = nil
+            movedTo = id
+            moveCount += 1
             markActive(id)
             onPlaybackChanged()
             if let refreshAfterTransfer {
-                let generation = self.generation
                 Task {
                     try? await Task.sleep(for: refreshAfterTransfer)
-                    guard generation == self.generation else { return }
+                    guard generation == self.generation, transfer == transferCount else { return }
                     await refresh(force: true)
                 }
             }
             return true
         } catch {
             logger.error("Transfer failed: \(error.localizedDescription, privacy: .public)")
+            // Nor does an earlier transfer's failure say anything about a later one.
+            guard generation == self.generation, transfer == transferCount else { return false }
+            failedTransferCount += 1
             errorMessage = error.localizedDescription
             return false
         }

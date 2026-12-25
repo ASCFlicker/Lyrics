@@ -62,6 +62,13 @@ struct SearchAPITests {
         #expect(results[.track] == .empty)
     }
 
+    @Test func invalidPaginationCannotRepeatOrOverflow() {
+        for (offset, limit) in [(10, 0), (-1, 10), (10, -1), (10, Int.max), (Int.max, 1)] {
+            let page = SearchPage(items: [], offset: offset, limit: limit, total: nil, hasMore: true)
+            #expect(page.nextOffset == nil)
+        }
+    }
+
     @Test func pagingStopsAtSpotifysOffsetCeiling() {
         let page = SearchPage(items: [], offset: 990, limit: 10, total: 5000, hasMore: true)
         #expect(page.nextOffset == nil)

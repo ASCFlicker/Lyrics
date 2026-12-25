@@ -256,8 +256,10 @@ enum LyricsPiPBackdrop {
 
     static func make(from artwork: CGImage) -> CGImage? {
         let input = CIImage(cgImage: artwork)
+        let longest = max(input.extent.width, input.extent.height)
+        guard input.extent.width > 0, input.extent.height > 0, longest.isFinite else { return nil }
         // The blur only needs a small image, which keeps this quick.
-        let scale = 120 / max(input.extent.width, input.extent.height)
+        let scale = 120 / longest
         let small = input.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
         let blurred = small
             .clampedToExtent()

@@ -39,11 +39,15 @@ final class PlayService: ObservableObject {
     var deviceResolver: ActiveDeviceResolver
     /// Run before each command that changes playback.
     var onPlaybackStarting: @MainActor () -> Void = {}
+    /// Newer play requests supersede a pending device selection or context retry.
+    private var playbackRequest = 0
 
     private let api: SpotifyAPI
     /// The app's own Up Next list, which holds songs queued here while a song plays (Spotify
     /// can't reorder its queue). Without one, as in most tests, songs go straight to Spotify.
     private let upNext: UpNext?
+    /// Which sign-in this is, or `nil` when signed out: what one asked for isn't played for the next.
+    private let currentSignIn: @MainActor () -> Int?
     /// Run after each command that changed playback; the app's makes Now Playing poll soon.
     private let onPlaybackChanged: @MainActor () -> Void
     private let confirmationTimer: MessageTimer
@@ -60,9 +64,11 @@ final class PlayService: ObservableObject {
         onPlaybackChanged: @escaping @MainActor () -> Void = { SpotifyPlayerService.shared.refreshSoon() },
         confirmationDuration: Duration = .seconds(2),
         errorDuration: Duration = .seconds(4),
-        upNext: UpNext? = nil
+        upNext: UpNext? = nil,
+        currentSignIn: @escaping @MainActor () -> Int? = { SpotifyAuthService.shared.currentSignIn }
     ) {
         self.api = api
+        self.currentSignIn = currentSignIn
         self.upNext = upNext
         self.deviceResolver = deviceResolver ?? NoActiveDeviceResolver()
         self.onPlaybackChanged = onPlaybackChanged
@@ -70,22 +76,55 @@ final class PlayService: ObservableObject {
         errorTimer = MessageTimer(errorDuration)
     }
 
+    func clearMessages() {
+        errorMessage = nil
+        confirmation = nil
+    }
+
     // MARK: Commands
 
     /// Plays a context (album, playlist, artist, show), from `offset` when given.
-    func play(contextURI: String, offset: PlayOffset? = nil) async {
+    /// Returns whether it worked.
+    @discardableResult
+    func play(contextURI: String, offset: PlayOffset? = nil) async -> Bool {
         await run("Play") { [api] device in
             try await api.play(contextURI: contextURI, offset: offset, deviceID: device)
         }
     }
 
+    /// Preserve the outcome of this specific command. A timeout can mean Spotify
+    /// already started the song, so only a definite refusal warrants a retry.
+    func playQueued(_ playback: QueuePlayback) async -> CommandOutcome {
+        let signIn = currentSignIn()
+        return await runWithDevice("Play") { [self] device in
+            let number = playbackRequest
+            let uri: String
+            switch playback {
+            case .track(let track):
+                uri = track
+            case .context(let context, let track):
+                do {
+                    try await api.play(contextURI: context, offset: .uri(track), deviceID: device)
+                    return
+                } catch where QueuePlayback.shouldFallBack(after: error) {
+                    guard signIn == currentSignIn(), number == playbackRequest, !Task.isCancelled else {
+                        throw CancellationError()
+                    }
+                    uri = track
+                }
+            }
+            try await api.play(uris: [uri], offset: .position(0), deviceID: device)
+        }.outcome
+    }
+
     /// Plays a list of track or episode URIs, starting at `index`. For lists with no context
     /// URI, such as Liked Songs. Lists longer than `maxURIs` are cut to a window that starts a
-    /// little before `index`.
-    func play(trackURIs: [String], startingAt index: Int = 0) async {
-        guard !trackURIs.isEmpty else { return }
+    /// little before `index`. Returns whether it worked.
+    @discardableResult
+    func play(trackURIs: [String], startingAt index: Int = 0) async -> Bool {
+        guard !trackURIs.isEmpty else { return false }
         let (uris, start) = Self.window(of: trackURIs, around: index)
-        await run("Play") { [api] device in
+        return await run("Play") { [api] device in
             try await api.play(uris: uris, offset: .position(start), deviceID: device)
         }
     }
@@ -113,16 +152,19 @@ final class PlayService: ObservableObject {
         // Also when the last one is on its way, which this waits for. When they can't go yet
         // (offline, say, or before it's known who signed in), it goes on its own.
         if let upNext {
+            let signIn = currentSignIn()
             await upNext.handOffAll()
+            guard signIn == currentSignIn() else { return false }
         }
         return await sendToQueue(uri: uri)
     }
 
     private func sendToQueue(uri: String) async -> Bool {
+        let signIn = currentSignIn()
         let added = await run("Add to queue", changesPlayback: false) { [api] device in
             try await api.addToQueue(uri: uri, deviceID: device)
         }
-        if added {
+        if added, signIn == currentSignIn() {
             show(confirmation: Self.addedToQueue)
         }
         return added
@@ -149,10 +191,11 @@ final class PlayService: ObservableObject {
 
     /// Turns shuffle on, then plays the context from a random spot, like a Shuffle button.
     func shuffle(contextURI: String) async {
+        let signIn = currentSignIn()
         let (shuffled, device) = await runWithDevice("Shuffle") { [api] device in
             try await api.setShuffle(true, deviceID: device)
         }
-        guard shuffled, errorMessage == nil else { return }
+        guard shuffled == .accepted, signIn == currentSignIn() else { return }
         await run("Play") { [api] retryDevice in
             try await api.play(contextURI: contextURI, deviceID: retryDevice ?? device)
         }
@@ -161,10 +204,11 @@ final class PlayService: ObservableObject {
     /// Turns shuffle on, then plays the list from a random track.
     func shuffle(trackURIs: [String]) async {
         guard !trackURIs.isEmpty else { return }
+        let signIn = currentSignIn()
         let (shuffled, device) = await runWithDevice("Shuffle") { [api] device in
             try await api.setShuffle(true, deviceID: device)
         }
-        guard shuffled, errorMessage == nil else { return }
+        guard shuffled == .accepted, signIn == currentSignIn() else { return }
         let (uris, start) = Self.window(of: trackURIs, around: Int.random(in: 0..<trackURIs.count))
         await run("Play") { [api] retryDevice in
             try await api.play(uris: uris, offset: .position(start), deviceID: retryDevice ?? device)
@@ -181,42 +225,50 @@ final class PlayService: ObservableObject {
         changesPlayback: Bool = true,
         _ request: @escaping (_ deviceID: String?) async throws -> Void
     ) async -> Bool {
-        await runWithDevice(name, changesPlayback: changesPlayback, request).succeeded
+        await runWithDevice(name, changesPlayback: changesPlayback, request).outcome == .accepted
     }
 
     private func runWithDevice(
         _ name: String,
         changesPlayback: Bool = true,
         _ request: @escaping (_ deviceID: String?) async throws -> Void
-    ) async -> (succeeded: Bool, deviceID: String?) {
+    ) async -> (outcome: CommandOutcome, deviceID: String?) {
         #if DEBUG
         if DemoSong.isActive {
             // The demo has no Spotify to tell.
             show(confirmation: "\(name) (demo)")
-            return (true, nil)
+            return (.accepted, nil)
         }
         #endif
         errorMessage = nil
-        if changesPlayback { onPlaybackStarting() }
+        if changesPlayback {
+            playbackRequest += 1
+            onPlaybackStarting()
+        }
+        let number = playbackRequest
+        let signIn = currentSignIn()
+        var isCurrent: Bool { signIn == currentSignIn() && (!changesPlayback || number == playbackRequest) }
         var resolvedDevice: String?
         do {
             do {
-                try await request(nil)
+                try await SpotifyAPI.$expectedSignIn.withValue(signIn) { try await request(nil) }
             } catch SpotifyAPIError.noActiveDevice {
-                guard let device = await deviceResolver.resolveNoActiveDevice() else {
-                    throw SpotifyAPIError.noActiveDevice
-                }
+                guard isCurrent, !Task.isCancelled else { return (.dropped, nil) }
+                let device = await deviceResolver.resolveNoActiveDevice()
+                guard isCurrent, !Task.isCancelled else { return (.dropped, nil) }
+                guard let device else { throw SpotifyAPIError.noActiveDevice }
                 resolvedDevice = device
-                try await request(device)
+                try await SpotifyAPI.$expectedSignIn.withValue(signIn) { try await request(device) }
             }
-            if changesPlayback {
-                onPlaybackChanged()
-            }
-            return (true, resolvedDevice)
+            if changesPlayback, isCurrent { onPlaybackChanged() }
+            return (.accepted, resolvedDevice)
         } catch {
             logger.error("\(name, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
-            show(error: error.localizedDescription)
-            return (false, resolvedDevice)
+            if isCurrent, !error.isCancellation { show(error: error.localizedDescription) }
+            // Thrown before anything is sent, or once Spotify has refused it.
+            if error is CancellationError { return (.dropped, resolvedDevice) }
+            let outcome: CommandOutcome = SpotifyPlayerService.wasNotCarriedOut(error) ? .refused : .unknown
+            return (outcome, resolvedDevice)
         }
     }
 

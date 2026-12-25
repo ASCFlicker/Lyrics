@@ -13,6 +13,8 @@ struct TranslatedLyrics: Equatable {
     /// A translation request failed during this song (for example, a language download was
     /// declined), which the view mentions briefly.
     var failed = false
+    /// The exact input that produced the live lines shared with floating lyrics.
+    var input: LyricsTranslation.Input?
 }
 
 enum LyricsTranslation {
@@ -198,6 +200,15 @@ enum LyricsTranslation {
         target.languageCode.flatMap { Locale.current.localizedString(forLanguageCode: $0.identifier) }
     }
 
+    struct Input: Equatable {
+        let trackID: String
+        let lines: [LyricLine]
+        let languages: [Int: NLLanguage]
+        let preferred: Model
+    }
+
+    typealias Translations = [NLLanguage: [String: String]]
+
     // MARK: Lines
 
     /// A song's lines in one language that needs translating, which share one session and one
@@ -287,12 +298,12 @@ enum LyricsTranslation {
 
     /// Lyrics as shown: translations by line id, plus the lines of `waiting` languages still
     /// without one. Lines that come back unchanged (just a name, say) show none.
-    static func lyrics(for groups: [SourceGroup], waiting: Set<NLLanguage>, trackID: String, from byText: [String: String]) -> TranslatedLyrics {
+    static func lyrics(for groups: [SourceGroup], waiting: Set<NLLanguage>, trackID: String, from translations: Translations) -> TranslatedLyrics {
         var result = TranslatedLyrics(trackID: trackID)
         for group in groups {
             for line in group.lines {
                 let text = key(line.text)
-                if let translation = byText[text] {
+                if let translation = translations[group.language]?[text] {
                     if translation.caseInsensitiveCompare(text) != .orderedSame {
                         result.lines[line.id] = translation
                     }
@@ -363,22 +374,24 @@ struct LyricsTranslationModifier: ViewModifier {
     let languages: [Int: NLLanguage]
     /// `nil` turns translation off. Every language in the song uses this one.
     let model: LyricsTranslation.Model?
+    let preferred: LyricsTranslation.Model
     /// The line being sung (or the next one, between lines), where translation starts.
     let currentIndex: Int
     @Binding var translated: TranslatedLyrics
 
     @State private var configuration: TranslationSession.Configuration?
-    /// The last configuration handed to `translationTask`, kept after `configuration` goes back
-    /// to nil, so the next one is never equal to it.
-    @State private var lastConfiguration: TranslationSession.Configuration?
+    /// The last configuration made for each language and model, by cache key, kept after
+    /// `configuration` goes back to nil, so the next one is never equal to one that ran. Not only
+    /// the very last: `translationTask` may never have seen it, if its song was skipped at once.
+    @State private var lastConfigurations: [String: TranslationSession.Configuration] = [:]
     /// This song's languages to translate, in the order they're translated.
     @State private var groups: [LyricsTranslation.SourceGroup] = []
     /// This song's languages that failed earlier, which show only what's already saved.
     @State private var skippedGroups: [LyricsTranslation.SourceGroup] = []
     /// The language `configuration` is for; `nil` once every language is done.
     @State private var activeLanguage: NLLanguage?
-    /// This track's translations so far, by line text.
-    @State private var byText: [String: String] = [:]
+    /// Identical words in different source languages can have different meanings.
+    @State private var translations: LyricsTranslation.Translations = [:]
     /// Cache keys of languages whose translation failed (a declined download, say). Later songs
     /// only show what's saved for them until the model changes, so turning translation off and
     /// on tries again.
@@ -391,11 +404,12 @@ struct LyricsTranslationModifier: ViewModifier {
     /// Waits for the next line, to start again if the session is stuck.
     @State private var stallWatch: Task<Void, Never>?
 
-    private struct Request: Equatable {
+    struct Request: Equatable {
         let trackID: String?
-        let lineCount: Int
+        let lines: [LyricLine]
         let languages: [Int: NLLanguage]
         let model: LyricsTranslation.Model?
+        var preferred: LyricsTranslation.Model = .fast
     }
 
     func body(content: Content) -> some View {
@@ -403,7 +417,7 @@ struct LyricsTranslationModifier: ViewModifier {
             .translationTask(configuration) { session in
                 await translate(using: session)
             }
-            .task(id: Request(trackID: trackID, lineCount: lines.count, languages: languages, model: model)) {
+            .task(id: Request(trackID: trackID, lines: lines, languages: languages, model: model, preferred: preferred)) {
                 await refresh()
             }
             .onChange(of: model) { oldModel, newModel in
@@ -427,7 +441,7 @@ struct LyricsTranslationModifier: ViewModifier {
         generation += 1
         restarts = 0
         stallWatch?.cancel()
-        byText = [:]
+        translations = [:]
         groups = []
         skippedGroups = []
         activeLanguage = nil
@@ -439,7 +453,7 @@ struct LyricsTranslationModifier: ViewModifier {
 
         var usable: [LyricsTranslation.SourceGroup] = []
         var skipped: [LyricsTranslation.SourceGroup] = []
-        var saved: [String: String] = [:]
+        var saved: LyricsTranslation.Translations = [:]
         for group in LyricsTranslation.groups(in: lines, languages: languages) {
             let key = LyricsTranslation.cacheKey(source: group.source, model: model)
             // A language that failed for an earlier song isn't asked for again, but what's
@@ -453,7 +467,7 @@ struct LyricsTranslationModifier: ViewModifier {
             let groupSaved = await LyricsCache.shared.translations(for: trackID, key: key)
             for text in group.texts {
                 if let translation = groupSaved[text] {
-                    saved[text] = translation
+                    saved[group.language, default: [:]][text] = translation
                 }
             }
             if failed {
@@ -465,7 +479,7 @@ struct LyricsTranslationModifier: ViewModifier {
         guard !Task.isCancelled else { return }
         groups = LyricsTranslation.ordered(usable, from: currentIndex, in: lines)
         skippedGroups = skipped
-        byText = saved
+        translations = saved
         startGroup(from: 0, model: model, trackID: trackID)
     }
 
@@ -473,7 +487,7 @@ struct LyricsTranslationModifier: ViewModifier {
     /// this song's translation when none does.
     private func startGroup(from index: Int, model: LyricsTranslation.Model, trackID: String) {
         let next = groups.dropFirst(index).first { group in
-            group.lines.contains { byText[LyricsTranslation.key($0.text)] == nil }
+            group.lines.contains { translations[group.language]?[LyricsTranslation.key($0.text)] == nil }
         }
         activeLanguage = next?.language
         show(trackID: trackID)
@@ -482,8 +496,9 @@ struct LyricsTranslationModifier: ViewModifier {
             return
         }
 
-        let nextConfiguration = LyricsTranslation.configuration(source: next.source, model: model, after: lastConfiguration)
-        lastConfiguration = nextConfiguration
+        let key = LyricsTranslation.cacheKey(source: next.source, model: model)
+        let nextConfiguration = LyricsTranslation.configuration(source: next.source, model: model, after: lastConfigurations[key])
+        lastConfigurations[key] = nextConfiguration
         configuration = nextConfiguration
     }
 
@@ -492,7 +507,8 @@ struct LyricsTranslationModifier: ViewModifier {
     private func show(trackID: String) {
         let active = groups.firstIndex { $0.language == activeLanguage } ?? groups.count
         let waiting = Set(groups[active...].map(\.language))
-        var shown = LyricsTranslation.lyrics(for: groups + skippedGroups, waiting: waiting, trackID: trackID, from: byText)
+        var shown = LyricsTranslation.lyrics(for: groups + skippedGroups, waiting: waiting, trackID: trackID, from: translations)
+        shown.input = .init(trackID: trackID, lines: lines, languages: languages, preferred: preferred)
         shown.failed = translated.failed
         translated = shown
     }
@@ -510,7 +526,7 @@ struct LyricsTranslationModifier: ViewModifier {
         let generation = generation
         let groupTexts = group.texts
         // Start a line early, so the one just sung (still on screen) is included.
-        let texts = LyricsTranslation.texts(in: lines, from: currentIndex - 1).filter { groupTexts.contains($0) && byText[$0] == nil }
+        let texts = LyricsTranslation.texts(in: lines, from: currentIndex - 1).filter { groupTexts.contains($0) && translations[group.language]?[$0] == nil }
         guard !texts.isEmpty else {
             startGroup(from: groupIndex + 1, model: model, trackID: trackID)
             return
@@ -518,7 +534,7 @@ struct LyricsTranslationModifier: ViewModifier {
 
         // With a language still to download, the system is asking first, which can take any time.
         let isInstalled = await LyricsTranslation.isInstalled(group.source, for: model)
-        guard generation == self.generation else { return }
+        guard generation == self.generation, !Task.isCancelled else { return }
         if isInstalled {
             watchForStall(in: groupIndex, model: model, trackID: trackID)
         }
@@ -532,7 +548,7 @@ struct LyricsTranslationModifier: ViewModifier {
                 guard generation == self.generation else { break }
                 guard let index = response.clientIdentifier.flatMap(Int.init), texts.indices.contains(index) else { continue }
                 fresh[texts[index]] = response.targetText
-                byText[texts[index]] = response.targetText
+                translations[group.language, default: [:]][texts[index]] = response.targetText
                 show(trackID: trackID)
                 watchForStall(in: groupIndex, model: model, trackID: trackID)
             }
@@ -583,7 +599,7 @@ struct LyricsTranslationModifier: ViewModifier {
             let group = groups[groupIndex]
             LyricsTranslation.logger.error("Translation from \(group.source.minimalIdentifier, privacy: .public) stopped partway")
             // The stuck session may never end to save these itself.
-            let done = byText.filter { group.texts.contains($0.key) }
+            let done = translations[group.language] ?? [:]
             await LyricsCache.shared.addTranslations(done, for: trackID, key: LyricsTranslation.cacheKey(source: group.source, model: model))
             guard !Task.isCancelled, generation == self.generation else { return }
             if LyricsTranslation.recovery(isInstalled: true, restarts: restarts) == .tryAgain {

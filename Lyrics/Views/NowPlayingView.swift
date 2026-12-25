@@ -124,6 +124,7 @@ struct NowPlayingView: View {
             trackID: coordinator.track?.id,
             languages: coordinator.lineLanguages,
             model: showTranslation ? activeTranslationModel : nil,
+            preferred: translationModel,
             currentIndex: coordinator.current.lowerBound,
             // Publish directly from the binding setter so rapid updates aren't dropped across nested AppKit runs.
             translated: Binding(

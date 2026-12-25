@@ -53,7 +53,10 @@ final class AlbumPageModel: ObservableObject {
             // ends with them.
             await load()
         default:
-            if let interrupted = interruptedPaging, let album {
+            // A new visit can start before the previous visit's cancelled page returns.
+            // Resume from the last page that actually made it onto the screen.
+            if let interrupted = interruptedPaging ?? (isLoadingMoreTracks ? unfinishedPaging : nil), let album {
+                generation += 1
                 interruptedPaging = nil
                 await loadRemainingTracks(after: interrupted.page, pages: interrupted.pages, album: album, generation: generation)
             }
@@ -132,9 +135,10 @@ final class AlbumPageModel: ObservableObject {
         var page = first
         var pages = loaded
         while page.hasMore, pages < Self.maxTrackPages {
-            let next: Page<Track>?
+            let next: Page<Track>
             do {
-                next = try await api.nextPage(after: page)
+                guard let response = try await api.nextPage(after: page) else { throw SpotifyAPIError.badResponse }
+                next = response
             } catch {
                 if generation == self.generation {
                     if error.isCancellation {
@@ -147,7 +151,7 @@ final class AlbumPageModel: ObservableObject {
                 return
             }
             // A pull to refresh started over meanwhile; its own paging fills the list.
-            guard generation == self.generation, let next else { return }
+            guard generation == self.generation else { return }
             tracks += next.items.map { $0.inAlbum(album) }
             page = next
             pages += 1
