@@ -422,6 +422,23 @@ struct UpNextTests {
         #expect(upNext.songs.map(\.trackID) == (wasTaken ? [] : ["a"]))
     }
 
+    /// A queue fetched before the song changed may list copies that have played since.
+    @Test func aCopyListedBeforeTheSongChangedIsNotCounted() async {
+        spotify.stub("POST", "me/player/queue", .error(503, message: "Down"))
+        spotify.stub("GET", "me/player/queue", Self.queueJSON(["a", "b"]))
+        let upNext = makeUpNext()
+        upNext.update(Self.playing(Self.song("before"), left: 120))
+        upNext.spotifyQueueLoaded([Self.song("a"), Self.song("b")], at: clock.now)
+        let current = Self.song("now")
+        upNext.update(Self.playing(current, left: 120))
+        _ = upNext.hold(Self.song("a"))
+
+        let went = await upNext.update(Self.playing(current, left: 20))?.value
+
+        #expect(went == true)
+        #expect(upNext.songs.isEmpty)
+    }
+
     @Test func aFailedHandOffPutsTheSongBackAndTriesAgainLater() async {
         spotify.stub("POST", "me/player/queue", .error(404, reason: "NO_ACTIVE_DEVICE"), .noContent)
         let upNext = makeUpNext()

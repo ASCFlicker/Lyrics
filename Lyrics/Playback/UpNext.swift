@@ -157,7 +157,7 @@ final class UpNext {
     /// The song most recently handed to Spotify, until it's seen playing (or found gone from
     /// Spotify's queue). The next goes only after it, so the app's songs keep their order.
     private(set) var handedOff: HandOff?
-    /// The songs in Spotify's queue when it was last fetched.
+    /// The songs in Spotify's queue when last fetched since the song changed.
     private var spotifyQueue: [String] = []
     /// Goes up with each hand-off, so an open queue loads Spotify's queue again.
     private(set) var handOffCount = 0
@@ -433,6 +433,8 @@ final class UpNext {
     func update(_ state: UpNextPlayerState) -> Task<Bool, Never>? {
         let previous = player
         player = state
+        // Copies listed before may have played or gone since.
+        if state.track?.id != previous.track?.id { spotifyQueue = [] }
         var needsQueueCheck = false
         if let handedOff, let track = state.track {
             let isHandedOff = track.playURI == handedOff.song.uri || track.id == handedOff.song.trackID
