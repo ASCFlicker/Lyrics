@@ -41,7 +41,7 @@ enum PlaylistJSON {
 
 @MainActor
 extension StubSpotify {
-    func playlistService(generation: @escaping @MainActor () -> Int = { 0 }) -> PlaylistService {
+    func playlistService(generation: @escaping @MainActor () -> Int? = { 0 }) -> PlaylistService {
         PlaylistService(api: api, signInGeneration: generation, isDemo: false)
     }
 

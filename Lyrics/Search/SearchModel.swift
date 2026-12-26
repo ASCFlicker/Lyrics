@@ -9,7 +9,7 @@ final class SearchModel {
     /// What's in the search field.
     var query = "" {
         didSet {
-            if query != oldValue { queryChanged() }
+            if trimmedQuery != oldValue.trimmingCharacters(in: .whitespacesAndNewlines) { queryChanged() }
         }
     }
 
@@ -31,12 +31,12 @@ final class SearchModel {
 
     init(
         api: SpotifyAPI = .shared,
-        history: SearchHistory = .shared,
+        history: SearchHistory? = nil,
         debounce: Duration = .milliseconds(300),
         isDemo: Bool? = nil
     ) {
         self.api = api
-        self.history = history
+        self.history = history ?? .shared
         self.debounce = debounce
         #if DEBUG
         self.isDemo = isDemo ?? DemoSong.isActive
@@ -90,15 +90,17 @@ final class SearchModel {
         let query = trimmedQuery
         guard !query.isEmpty else {
             task?.cancel()
+            inFlightQuery = nil
             task = nil
             isSearching = false
             state = .idle
             resultsQuery = nil
             return
         }
-        // Only spaces changed at the ends: nothing new to look for.
+        // The user returned to the results still on screen.
         if query == resultsQuery, state.value != nil {
             task?.cancel()
+            inFlightQuery = nil
             isSearching = false
             return
         }
@@ -107,19 +109,20 @@ final class SearchModel {
 
     private func search(_ query: String, after delay: Duration?) {
         task?.cancel()
+        inFlightQuery = nil
         isSearching = true
         task = Task { [weak self] in
             if let delay {
                 try? await Task.sleep(for: delay)
-                guard !Task.isCancelled else { return }
             }
+            guard !Task.isCancelled else { return }
             await self?.load(query)
         }
     }
 
     private func load(_ query: String) async {
         inFlightQuery = query
-        defer { if inFlightQuery == query { inFlightQuery = nil } }
+        defer { if !Task.isCancelled, inFlightQuery == query { inFlightQuery = nil } }
         if state.value == nil {
             state = .loading
         }
@@ -130,8 +133,13 @@ final class SearchModel {
             resultsQuery = query
         } catch {
             // Cancelled because the query changed: the newer search takes over.
-            guard !Task.isCancelled, !error.isCancellation else { return }
-            state = .failed(error.localizedDescription)
+            guard !Task.isCancelled else { return }
+            if error.isCancellation {
+                // The transport stopped independently. No newer task will replace the spinner.
+                state = .failed("Search was interrupted. Try again.")
+            } else {
+                state = .failed(error.localizedDescription)
+            }
             resultsQuery = query
         }
         isSearching = false

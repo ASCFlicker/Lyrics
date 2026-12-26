@@ -35,12 +35,13 @@ final class LibraryStore: ObservableObject {
 
     private let api: SpotifyAPI
     private let isDemo: Bool
+    private let currentSignIn: @MainActor () -> Int?
     /// URIs in the order their answers arrived, for trimming the cache.
     private var cacheOrder: [String] = []
     /// Checks in flight, so asking twice for the same URI sends one request.
     private var pending: [String: Task<Void, Error>] = [:]
     /// Bumped on `clear()` so checks already in flight don't repopulate after sign-out.
-    private var generation = 0
+    private(set) var generation = 0
     /// Goes up for a URI each time `setSaved` changes it, so a check sent before the change
     /// doesn't overwrite it with the answer from before.
     private var writeStamps: [String: Int] = [:]
@@ -54,8 +55,9 @@ final class LibraryStore: ObservableObject {
     private var confirmedStates: [String: Bool?] = [:]
     private let logger = Logger(subsystem: "lyrics.app", category: "LibraryStore")
 
-    init(api: SpotifyAPI = .shared, isDemo: Bool? = nil) {
+    init(api: SpotifyAPI = .shared, isDemo: Bool? = nil, currentSignIn: (@MainActor () -> Int?)? = nil) {
         self.api = api
+        self.currentSignIn = currentSignIn ?? { api === SpotifyAPI.shared ? SpotifyAuthService.shared.currentSignIn : nil }
         #if DEBUG
         self.isDemo = isDemo ?? DemoSong.isActive
         #else
@@ -97,17 +99,18 @@ final class LibraryStore: ObservableObject {
                     // A save or removal made while this is on its way is newer.
                     let asked = snapshot()
                     let task = Task { [api] in
-                        let answers = try await api.libraryContains(chunk)
-                        await MainActor.run {
-                            let current = zip(chunk, answers).filter { self.isCurrent($0.0, asOf: asked) }
-                            self.remember(current.map(\.0), answers: current.map(\.1))
+                        // A retry immediately after this task returns must start a new check.
+                        // clear() already dropped this task if the account changed meanwhile.
+                        defer {
+                            if asked.generation == self.generation {
+                                for uri in chunk { self.pending[uri] = nil }
+                            }
                         }
+                        let answers = try await api.libraryContains(chunk)
+                        let current = zip(chunk, answers).filter { self.isCurrent($0.0, asOf: asked) }
+                        self.remember(current.map(\.0), answers: current.map(\.1))
                     }
                     for uri in chunk { pending[uri] = task }
-                    Task {
-                        _ = try? await task.value
-                        for uri in chunk where pending[uri] == task { pending[uri] = nil }
-                    }
                 }
             }
         }
@@ -153,7 +156,9 @@ final class LibraryStore: ObservableObject {
     /// straight away and puts it back if Spotify refuses. Returns the new state.
     @discardableResult
     func toggleSaved(_ uri: String) async throws -> Bool {
+        let generation = generation
         let isSaved = try await isSaved(uri)
+        guard generation == self.generation else { throw CancellationError() }
         try await setSaved(!isSaved, uris: [uri])
         return !isSaved
     }
@@ -162,6 +167,8 @@ final class LibraryStore: ObservableObject {
     /// back whatever Spotify refused. Waits for earlier changes to the same URIs first.
     func setSaved(_ saved: Bool, uris: [String]) async throws {
         guard !uris.isEmpty else { return }
+        var seen = Set<String>()
+        let uris = uris.filter { seen.insert($0).inserted }
         for uri in uris {
             if writesInFlight[uri] == nil { confirmedStates[uri] = .some(savedStates[uri]) }
             writeStamps[uri, default: 0] += 1
@@ -176,6 +183,7 @@ final class LibraryStore: ObservableObject {
             return
         }
         let earlier = uris.compactMap { lastWrites[$0] }
+        let signIn = currentSignIn()
         // Not tied to the caller's task: a change made on a page that closes still goes out.
         let write = Task {
             for write in earlier { _ = try? await write.value }
@@ -184,10 +192,13 @@ final class LibraryStore: ObservableObject {
                 for chunk in uris.chunked(into: SpotifyAPI.libraryURIsPerRequest) {
                     // Signed out meanwhile: this one was for the account before.
                     guard generation == self.generation else { throw CancellationError() }
-                    if saved {
-                        try await api.saveToLibrary(chunk)
-                    } else {
-                        try await api.removeFromLibrary(chunk)
+                    // Or while the request waited for a token.
+                    try await SpotifyAPI.$expectedSignIn.withValue(signIn) {
+                        if saved {
+                            try await api.saveToLibrary(chunk)
+                        } else {
+                            try await api.removeFromLibrary(chunk)
+                        }
                     }
                     guard generation == self.generation else { return }
                     done += chunk.count

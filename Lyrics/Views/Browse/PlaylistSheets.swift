@@ -123,13 +123,16 @@ struct AddToPlaylistSheet: View {
     }
 
     private func add(to playlist: SimplifiedPlaylist) async {
+        guard model.isCurrentSignIn else { return }
         addingTo = playlist.id
         error = nil
         defer { addingTo = nil }
         do {
             try await PlaylistService.shared.add(uris: uris, to: playlist.id)
+            guard model.isCurrentSignIn else { return }
             await confirmAndDismiss("Added to \(playlist.name)")
         } catch {
+            guard model.isCurrentSignIn else { return }
             self.error = error.localizedDescription
         }
     }
@@ -319,10 +322,14 @@ struct PlaylistDetailsForm: View {
     @MainActor
     static func create(name: String, description: String, isPublic: Bool, service: PlaylistService? = nil) async -> SimplifiedPlaylist? {
         let service = service ?? .shared
-        let request = Task { try await service.create(name: name, description: description, isPublic: isPublic) }
+        let signIn = service.currentSignIn
+        let request = Task {
+            guard signIn == service.currentSignIn else { throw CancellationError() }
+            return try await service.create(name: name, description: description, isPublic: isPublic)
+        }
         do {
             let playlist = try await request.value
-            return Task.isCancelled ? nil : playlist
+            return Task.isCancelled || signIn != service.currentSignIn ? nil : playlist
         } catch {
             if !error.isCancellation, !Task.isCancelled { lastError = error.localizedDescription }
             return nil

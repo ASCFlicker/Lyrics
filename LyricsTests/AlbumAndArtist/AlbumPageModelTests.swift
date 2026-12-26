@@ -49,6 +49,38 @@ struct AlbumPageModelTests {
         #expect(model.tracks.count == 3)
     }
 
+    @Test func comingStraightBackWhilePagingResumesFromTheLastLoadedTrack() async {
+        spotify.stub("GET", "albums/al1", fixture: "album")
+        spotify.stub("GET", "albums/al1/tracks", fixture: "album_tracks_page2")
+        let model = makeModel()
+        await spotify.tokens.hold(after: 1)
+        let first = Task { await model.loadIfNeeded() }
+        #expect(await waitUntil { await spotify.tokens.waiting == 1 })
+        #expect(model.isLoadingMoreTracks)
+        first.cancel()
+        let second = Task { await model.loadIfNeeded() }
+        #expect(await waitUntil { await spotify.tokens.waiting == 2 })
+        await spotify.tokens.releaseAll()
+        await first.value
+        await second.value
+
+        #expect(model.tracks.map(\.id) == ["tr1", "tr2", "tr3"])
+        #expect(model.hasAllTracks)
+        #expect(!model.isLoadingMoreTracks)
+        #expect(spotify.requests("GET", "albums/al1").count == 1)
+    }
+
+    @Test func aMissingNextPageCanBeRetried() async {
+        spotify.stub("GET", "albums/al1", fixture: "album")
+        spotify.stub("GET", "albums/al1/tracks", .noContent, .fixture("album_tracks_page2"))
+        let model = makeModel()
+        await model.load()
+        #expect(model.canRetryMoreTracks)
+        await model.retryRemainingTracks()
+        #expect(model.tracks.map(\.id) == ["tr1", "tr2", "tr3"])
+        #expect(model.hasAllTracks)
+    }
+
     @Test func groupsTracksByDisc() async {
         spotify.stub("GET", "albums/al1", fixture: "album")
         spotify.stub("GET", "albums/al1/tracks", fixture: "album_tracks_page2")

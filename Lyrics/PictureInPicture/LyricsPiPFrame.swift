@@ -183,6 +183,8 @@ struct LyricsPiPAnimator {
             lastDrawAt = now
             if transition.isFinished(at: now) {
                 self.transition = nil
+                self.transitionFrom = nil
+                self.transitionTo = nil
                 shown = transitionTo
                 return .draw(transitionTo)
             }

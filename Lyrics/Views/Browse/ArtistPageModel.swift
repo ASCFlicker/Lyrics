@@ -25,7 +25,9 @@ final class ArtistPageModel: ObservableObject {
     struct Shelf: Equatable {
         var albums: [SimplifiedAlbum] = []
         var lastPage: Page<SimplifiedAlbum>?
-        var isLoadingMore = false
+        /// A shelf can be replaced during a refresh even after its last tile asked for more.
+        var pageRequest: UUID?
+        var isLoadingMore: Bool { pageRequest != nil }
         /// The next page failed to load, so the row stops short of its end until it's tried again.
         var loadingMoreFailed = false
         var hasMore: Bool { lastPage?.hasMore ?? false }
@@ -39,6 +41,7 @@ final class ArtistPageModel: ObservableObject {
     private let api: SpotifyAPI
     private let playService: PlayService
     private let store: LibraryStore
+    private let storeGeneration: Int
     private let isDemo: Bool
     private var followUpdates: AnyCancellable?
     /// Bumped by `load`, so an earlier load still filling in the page stops.
@@ -47,6 +50,9 @@ final class ArtistPageModel: ObservableObject {
     /// the visit that asked for it. Set for as long as one runs, since someone who's quickly
     /// back may be there before the old load has found out that it's over.
     private var isIncomplete = false
+    /// The rows a refresh cut off, or that had failed, partway along. Their last tile is on
+    /// screen already, so the load asks for their next page itself once it's done.
+    private var stoppedShort: Set<ArtistAlbumGroup> = []
 
     init(
         id: String,
@@ -63,7 +69,9 @@ final class ArtistPageModel: ObservableObject {
         self.id = id
         self.api = api
         self.playService = playService ?? .shared
-        self.store = store ?? (api === SpotifyAPI.shared ? .shared : LibraryStore(api: api, isDemo: isDemo))
+        let store = store ?? (api === SpotifyAPI.shared ? .shared : LibraryStore(api: api, isDemo: isDemo))
+        self.store = store
+        self.storeGeneration = store.generation
         self.isDemo = isDemo
         let uri = "spotify:artist:\(id)"
         followUpdates = self.store.$savedStates
@@ -75,10 +83,19 @@ final class ArtistPageModel: ObservableObject {
     /// The store lets go of old answers, and of a change Spotify refused when it didn't know the
     /// state before. The page keeps showing the last one while it asks again.
     private func followStateChanged(to following: Bool?) {
+        // Clearing the account is different from evicting one old cache entry. This page
+        // belongs to the previous sign-in and mustn't ask on the new account's behalf.
+        guard storeGeneration == store.generation else {
+            isFollowing = nil
+            return
+        }
         if let following {
             isFollowing = following
         } else if isFollowing != nil {
-            Task { try? await store.refresh([followURI]) }
+            Task { [weak self] in
+                guard let self, self.storeGeneration == self.store.generation else { return }
+                try? await self.store.refresh([self.followURI])
+            }
         }
     }
 
@@ -99,12 +116,20 @@ final class ArtistPageModel: ObservableObject {
     func load() async {
         generation += 1
         let generation = generation
+        followError = nil
+        stoppedShort.formUnion(shelves.filter { $0.value.isLoadingMore || $0.value.loadingMoreFailed }.keys)
+        defer {
+            if generation == self.generation, !Task.isCancelled {
+                for group in stoppedShort { Task { await loadMore(group) } }
+                stoppedShort = []
+            }
+        }
         // A row's next page still loading for the old load stops without clearing its flag, and
         // this load replaces only the rows whose first page comes back, so clear them here.
         if shelves.values.contains(where: \.isLoadingMore) {
             shelves = shelves.mapValues { shelf in
                 var shelf = shelf
-                shelf.isLoadingMore = false
+                shelf.pageRequest = nil
                 return shelf
             }
         }
@@ -127,10 +152,9 @@ final class ArtistPageModel: ObservableObject {
             state = .loaded(())
         } catch {
             guard generation == self.generation else { return }
-            // The load this one took over from may have been at the sections, and leaves this to it.
-            // One that's cancelled leaves it to the next visit, which loads them again.
+            // The load this one took over from may have been at the sections.
+            isLoadingShelves = false
             if !error.isCancellation {
-                isLoadingShelves = false
                 releasesFailed = releasesFailed || (wasIncomplete && artist != nil)
             }
             if artist != nil {
@@ -157,6 +181,10 @@ final class ArtistPageModel: ObservableObject {
                 let shelf = try await firstShelf(group)
                 guard generation == self.generation else { return }
                 if let shelf {
+                    // Its last tile may have asked for more, or shown it, while this was loading.
+                    if let old = shelves[group], old.isLoadingMore || old.loadingMoreFailed || old.albums.count > shelf.albums.count {
+                        stoppedShort.insert(group)
+                    }
                     shelves[group] = shelf
                 } else {
                     releasesFailed = true
@@ -174,7 +202,8 @@ final class ArtistPageModel: ObservableObject {
     private func firstShelf(_ group: ArtistAlbumGroup) async throws -> Shelf? {
         do {
             let page = try await api.artistAlbums(id: id, group: group)
-            return Shelf(albums: page.items, lastPage: page)
+            var known = Set<String>()
+            return Shelf(albums: page.items.filter { known.insert($0.id).inserted }, lastPage: page)
         } catch {
             if error.isCancellation { throw error }
             return nil
@@ -185,6 +214,7 @@ final class ArtistPageModel: ObservableObject {
     /// answer on, unless the user followed or unfollowed meanwhile. Without one the button stays
     /// as it was, or hidden. Throws only when interrupted.
     private func checkFollowing() async throws {
+        guard storeGeneration == store.generation else { return }
         do {
             try await store.refresh([followURI], force: true)
         } catch {
@@ -208,28 +238,31 @@ final class ArtistPageModel: ObservableObject {
 
     /// Loads the next page of a section, from its last album's `onAppear`.
     func loadMore(_ group: ArtistAlbumGroup) async {
-        guard var shelf = shelves[group], let page = shelf.lastPage, page.hasMore, !shelf.isLoadingMore else { return }
-        let generation = self.generation
-        shelf.isLoadingMore = true
+        guard var shelf = shelves[group], shelf.hasMore, !shelf.isLoadingMore else { return }
+        let request = UUID()
+        shelf.pageRequest = request
         shelf.loadingMoreFailed = false
         shelves[group] = shelf
-        var next: Page<SimplifiedAlbum>?
-        var failed = false
+        let count = shelf.albums.count
+        var known = Set(shelf.albums.map(\.id))
         do {
-            next = try await api.nextPage(after: page)
+            // A page of repeats adds no tile whose appearance could request the next page.
+            for _ in 0..<LibraryPager<SimplifiedAlbum>.maxPagesWithoutNew {
+                guard let page = shelf.lastPage, page.hasMore else { break }
+                guard let next = try await api.nextPage(after: page) else { throw SpotifyAPIError.badResponse }
+                guard shelves[group]?.pageRequest == request else { return }
+                shelf.lastPage = next
+                let fresh = next.items.filter { known.insert($0.id).inserted }
+                shelf.albums += fresh
+                if !fresh.isEmpty { break }
+            }
+            shelf.loadingMoreFailed = shelf.hasMore && shelf.albums.count == count
         } catch {
-            failed = !error.isCancellation
+            shelf.loadingMoreFailed = !error.isCancellation
         }
-        guard generation == self.generation, var current = shelves[group] else { return }
-        current.isLoadingMore = false
-        current.loadingMoreFailed = failed
-        if let next {
-            // Spotify sometimes repeats an album across pages.
-            let known = Set(current.albums.map(\.id))
-            current.albums += next.items.filter { !known.contains($0.id) }
-            current.lastPage = next
-        }
-        shelves[group] = current
+        guard shelves[group]?.pageRequest == request else { return }
+        shelf.pageRequest = nil
+        shelves[group] = shelf
     }
 
     // MARK: Display
@@ -272,18 +305,19 @@ final class ArtistPageModel: ObservableObject {
     /// Follows or unfollows. The store shows the new state straight away and puts it back if
     /// Spotify refuses.
     func toggleFollow() async {
-        guard let artist, let current = isFollowing, !isUpdatingFollow else { return }
+        guard storeGeneration == store.generation, let artist, let current = isFollowing, !isUpdatingFollow else { return }
         isUpdatingFollow = true
+        defer { isUpdatingFollow = false }
         followError = nil
         do {
             try await store.setSaved(!current, uris: [followURI])
         } catch where error.isCancellation {
             // Signed out meanwhile.
         } catch {
+            guard storeGeneration == store.generation else { return }
             // Back to what it was, even if the store had let go of the answer.
             isFollowing = store.savedState(for: followURI) ?? current
             followError = current ? "Couldn't unfollow \(artist.name)" : "Couldn't follow \(artist.name)"
         }
-        isUpdatingFollow = false
     }
 }

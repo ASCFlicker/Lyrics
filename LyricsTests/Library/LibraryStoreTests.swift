@@ -23,6 +23,26 @@ struct LibraryStoreTests {
         #expect(spotify.requests.count == 1)
     }
 
+    /// Someone else signs in while the change waits for a token, which is then theirs.
+    @Test(arguments: [true, false])
+    func aChangeIsNeverMadeInTheNextAccount(saved: Bool) async {
+        var signIn = 0
+        spotify.stub(saved ? "PUT" : "DELETE", "me/library", .noContent)
+        let store = LibraryStore(api: spotify.api, isDemo: false) { signIn }
+        await spotify.tokens.hold()
+        let change = Task { try await store.setSaved(saved, uris: ["spotify:track:a"]) }
+        #expect(await waitUntil { await spotify.tokens.waiting == 1 })
+
+        store.clear()
+        signIn = 1
+        await spotify.tokens.switchAccount()
+        await spotify.tokens.releaseAll()
+
+        await #expect(throws: CancellationError.self) { try await change.value }
+        #expect(spotify.requests.isEmpty)
+        #expect(store.savedState(for: "spotify:track:a") == nil)
+    }
+
     @Test func checksManyURIsFortyAtATime() async throws {
         // The requests go out together and may arrive in any order, so each is answered from
         // its own URIs: even-numbered songs are saved.
@@ -142,6 +162,32 @@ struct LibraryStoreTests {
 
         #expect(spotify.requests("PUT", "me/library").count == 2)
         #expect(uris.allSatisfy { store.savedState(for: $0) == true })
+    }
+
+    @Test func aRepeatedURIIsWrittenAndAnnouncedOnce() async throws {
+        spotify.stub("PUT", "me/library", .noContent, .error(500))
+        let store = makeStore()
+        var changes: [LibraryChange] = []
+        let listening = store.changes.sink { changes.append($0) }
+        defer { listening.cancel() }
+        let uri = "spotify:artist:ar1"
+
+        try await store.setSaved(true, uris: Array(repeating: uri, count: 41))
+
+        #expect(spotify.requests.map { $0.query["uris"] } == [uri])
+        #expect(changes == [LibraryChange(uris: [uri], saved: true)])
+        #expect(!store.isChanging(uri))
+    }
+
+    @Test func immediateForcedChecksDoNotReuseFinishedRequests() async throws {
+        spotify.stub("GET", "me/library/contains", .json("[false]"), .json("[true]"))
+        let store = makeStore()
+        let uri = "spotify:artist:ar1"
+        try await store.refresh([uri])
+        #expect(store.savedState(for: uri) == false)
+        try await store.refresh([uri], force: true)
+        #expect(store.savedState(for: uri) == true)
+        #expect(spotify.requests.count == 2)
     }
 
     @Test func theCacheKeepsTheNewestAnswers() {

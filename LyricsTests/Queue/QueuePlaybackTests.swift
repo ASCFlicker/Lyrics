@@ -101,10 +101,21 @@ struct QueuePlaybackTests {
         #expect(json["uris"] as? [String] == ["spotify:track:tr3"])
     }
 
+    @Test(arguments: [URLError.Code.timedOut, .networkConnectionLost, .cancelled])
+    func aLostReplyDoesNotRestartTheSongOnItsOwn(_ code: URLError.Code) async {
+        spotify.stub("PUT", "me/player/play", .failure(code), .noContent)
+        let playback = QueuePlayback.context("spotify:playlist:pl1", startingAt: "spotify:track:tr2")
+        #expect(await playback.play(with: makeService()) == false)
+        #expect(spotify.requests("PUT", "me/player/play").count == 1)
+    }
+
     @Test func fallBackOnlyForErrorsASingleSongCouldFix() {
-        #expect(QueuePlayback.shouldFallBack(after: "Spotify error 404: Not found"))
-        #expect(!QueuePlayback.shouldFallBack(after: SpotifyAPIError.premiumRequired.errorDescription!))
-        #expect(!QueuePlayback.shouldFallBack(after: SpotifyAPIError.unauthorized.errorDescription!))
-        #expect(!QueuePlayback.shouldFallBack(after: SpotifyAPIError.rateLimited(seconds: 7).errorDescription!))
+        #expect(QueuePlayback.shouldFallBack(after: SpotifyAPIError.server(404, "Not found")))
+        #expect(QueuePlayback.shouldFallBack(after: SpotifyAPIError.server(400, "Invalid offset")))
+        #expect(!QueuePlayback.shouldFallBack(after: SpotifyAPIError.server(403, "Insufficient scope")))
+        #expect(!QueuePlayback.shouldFallBack(after: SpotifyAPIError.server(503, "Unavailable")))
+        #expect(!QueuePlayback.shouldFallBack(after: SpotifyAPIError.premiumRequired))
+        #expect(!QueuePlayback.shouldFallBack(after: SpotifyAPIError.unauthorized))
+        #expect(!QueuePlayback.shouldFallBack(after: SpotifyAPIError.rateLimited(seconds: 7)))
     }
 }

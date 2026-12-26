@@ -18,6 +18,21 @@ struct SearchModelTests {
         SearchModel(api: spotify.api, history: makeSearchHistory(), debounce: debounce)
     }
 
+    @Test func interruptedTransportStopsSearchingAndAllowsRetry() async {
+        spotify.stub("GET", "search", .failure(.cancelled), .fixture("search_all"))
+        let model = makeModel(debounce: .zero)
+        model.query = "night"
+        await model.waitForSearch()
+        #expect(!model.isSearching)
+        guard case .failed = model.state else {
+            Issue.record("The interrupted query must offer a retry")
+            return
+        }
+        model.retry()
+        await model.waitForSearch()
+        #expect(model.resultsQuery == "night")
+    }
+
     @Test func typingSendsOneRequestAfterThePause() async throws {
         spotify.stub("GET", "search", fixture: "search_all")
         let model = makeModel()
@@ -99,6 +114,20 @@ struct SearchModelTests {
 
         #expect(spotify.requests("GET", "search").count == 1)
         #expect(model.resultsQuery == "night")
+    }
+
+    @Test func whitespaceDoesNotReplaceAnInFlightQuery() async {
+        spotify.stub("GET", "search", fixture: "search_all")
+        let model = makeModel(debounce: .zero)
+        await spotify.tokens.hold()
+        model.query = "night"
+        #expect(await waitUntil { await spotify.tokens.waiting == 1 })
+        model.query = " night "
+        #expect(model.isSearching)
+        await spotify.tokens.releaseAll()
+        await model.waitForSearch()
+        #expect(model.resultsQuery == "night")
+        #expect(spotify.requests.count == 1)
     }
 
     @Test func spacesAtTheEndDontSearchAgain() async throws {
@@ -251,6 +280,83 @@ struct SearchCategoryLoaderTests {
         spotify.stub("GET", "search", fixture: "search_all")
         let page = try await spotify.api.search("night")[.track]
         return page
+    }
+
+    @Test func reloadWhilePagingAllowsFurtherPages() async throws {
+        let first = try await overviewTracks()
+        let loader = SearchCategoryLoader(query: "night", type: .track, firstPage: first, api: spotify.api)
+        await spotify.tokens.hold()
+        let more = Task { await loader.loadMore() }
+        #expect(await waitUntil { await spotify.tokens.waiting == 1 })
+        let refresh = Task { await loader.reload() }
+        #expect(await waitUntil { await spotify.tokens.waiting == 2 })
+        spotify.stub("GET", "search") { request in
+            .fixture(request.query["offset"] == "10" ? "search_tracks_page2" : "search_all")
+        }
+        await spotify.tokens.releaseAll()
+        await more.value
+        await refresh.value
+        #expect(!loader.isLoadingMore)
+        #expect(loader.items.last?.id == "spotify:track:tr11")
+    }
+
+    @Test func aVisibleRowCanRequestMoreDuringRefresh() async throws {
+        let first = try await overviewTracks()
+        let loader = SearchCategoryLoader(query: "night", type: .track, firstPage: first, api: spotify.api)
+        spotify.stub("GET", "search", .fixture("search_all"), .fixture("search_tracks_page2"))
+        await spotify.tokens.hold()
+        let refresh = Task { await loader.reload() }
+        #expect(await waitUntil { await spotify.tokens.waiting == 1 })
+        await loader.loadMore(after: 1)
+        await spotify.tokens.releaseAll()
+        await refresh.value
+        #expect(loader.items.last?.id == "spotify:track:tr11")
+    }
+
+    /// Its next page is all repeats, so it goes on to the one after, but by then someone has
+    /// signed in again. The list stays, and goes on when it's asked to.
+    @Test func aLoadFromBeforeSigningInAgainStopsThere() async {
+        var signIn = 0
+        let first = SearchPage(
+            items: [.track(UpNextTests.song("tr11")), .track(UpNextTests.song("tr1"))],
+            offset: 0, limit: 10, total: 25, hasMore: true
+        )
+        let loader = SearchCategoryLoader(query: "night", type: .track, firstPage: first, api: spotify.api) { signIn }
+        spotify.stub("GET", "search", .fixture("search_tracks_page2"), .fixture("search_tracks_last"))
+        await spotify.tokens.hold(after: 1)
+        let more = Task { await loader.loadMore(after: 1) }
+        #expect(await waitUntil { await spotify.tokens.waiting == 1 })
+        #expect(spotify.requests("GET", "search").count == 1)
+
+        signIn = 1
+        await spotify.tokens.switchAccount()
+        await spotify.tokens.releaseAll()
+        await more.value
+        #expect(spotify.requests("GET", "search").count == 1)
+        #expect(loader.items.count == 2)
+        #expect(loader.stoppedShort == .failed)
+
+        await loader.loadMore()
+        #expect(loader.items.last?.id == "spotify:track:tr21")
+        #expect(loader.stoppedShort == nil)
+    }
+
+    /// Spotify had the request already when someone signed in again, so its answer is for the
+    /// account before.
+    @Test func anAnswerFromBeforeSigningInAgainIsDropped() async throws {
+        @MainActor final class SignIn { var generation = 0 }
+        let signIn = SignIn()
+        let first = try await overviewTracks()
+        let loader = SearchCategoryLoader(query: "night", type: .track, firstPage: first, api: spotify.api) { signIn.generation }
+        spotify.stub("GET", "search") { _ in
+            DispatchQueue.main.sync { MainActor.assumeIsolated { signIn.generation = 1 } }
+            return .fixture("search_tracks_page2")
+        }
+
+        await loader.loadMore()
+
+        #expect(loader.items.count == 2)
+        #expect(loader.stoppedShort == .failed)
     }
 
     @Test func startsFromTheOverviewWithoutARequest() async throws {

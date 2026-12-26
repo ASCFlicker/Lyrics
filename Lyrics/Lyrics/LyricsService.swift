@@ -54,12 +54,17 @@ actor LyricsService {
             }
         }
 
+        // Synced lyrics, or an exact match, are kept when only part of the check works. Search's
+        // unsynced guess isn't better than an exact match found now, and nor is an instrumental mark,
+        // which is sometimes a mistake.
+        let isWorthKeeping = saved?.lines.first?.isSynced == true
+            || (saved?.exactLookupFailed == false && saved?.lines != [.instrumental])
         let found: Found
         do {
             if saved == nil {
-                found = try await fetch(track: track, timeout: nil)
+                found = try await fetch(track: track, timeout: nil, refreshing: false)
             } else {
-                found = try await fetch(track: track, within: Self.refreshTimeout)
+                found = try await fetch(track: track, within: Self.refreshTimeout, refreshing: isWorthKeeping)
             }
         } catch {
             // A skip or Try Again cancelled this load, which says nothing about LRCLIB; keeping the
@@ -84,9 +89,13 @@ actor LyricsService {
         return found.lines
     }
 
-    /// Whether synced lyrics saved earlier are better than the ones just found. They don't go bad.
+    /// Whether lyrics saved earlier are better than the ones just found. They don't go bad.
     private static func keeps(_ saved: [LyricLine], exactLookupFailed: Bool?, over found: Found) -> Bool {
-        guard saved.first?.isSynced == true else { return false }
+        guard saved.first?.isSynced == true else {
+            // An exact match, against search's best while the exact lookup is down.
+            return !saved.isEmpty && exactLookupFailed == false
+                && found.exactLookupFailed && found.lines.first?.isSynced != true
+        }
         // The search that found the synced copy failed, or missed it this time.
         guard found.lines.first?.isSynced == true else { return true }
         // Only search's best, which may be timed for another version, against what may be an exact
@@ -121,9 +130,9 @@ actor LyricsService {
     /// `fetch(track:timeout:)`, given up on after `seconds` in all. A fetch can take a few requests,
     /// and a request's timeout only counts time without data, so per-request limits alone could
     /// keep saved lyrics waiting far longer.
-    private func fetch(track: Track, within seconds: TimeInterval) async throws -> Found {
+    private func fetch(track: Track, within seconds: TimeInterval, refreshing: Bool) async throws -> Found {
         try await withThrowingTaskGroup(of: Found.self) { group in
-            group.addTask { try await self.fetch(track: track, timeout: seconds) }
+            group.addTask { try await self.fetch(track: track, timeout: seconds, refreshing: refreshing) }
             group.addTask {
                 try await Task.sleep(for: .seconds(seconds))
                 throw URLError(.timedOut)
@@ -136,7 +145,7 @@ actor LyricsService {
     }
 
     /// `timeout` limits each request, or nil for the system's default.
-    private func fetch(track: Track, timeout: TimeInterval?) async throws -> Found {
+    private func fetch(track: Track, timeout: TimeInterval?, refreshing: Bool) async throws -> Found {
         // /api/get is often overloaded (503) while /api/search still answers,
         // so a failed exact lookup falls through to search.
         var unsynced: [LyricLine]?
@@ -153,6 +162,7 @@ actor LyricsService {
                 unsynced = exact
             }
         } catch {
+            if Task.isCancelled || error.isCancellation { throw error }
             // Search has the say now: its lyrics, its error, or "not found" if it answers with none.
             exactLookupFailed = true
         }
@@ -165,7 +175,11 @@ actor LyricsService {
             searched = try await search(track: track, title: track.name, isNonLatin: isNonLatin, timeout: timeout)
         } catch {
             // A cancelled load returns nothing, so its unchecked lyrics aren't saved as checked.
-            if let unsynced, !Task.isCancelled { return Found(lines: unsynced) }
+            // A refresh whose search failed throws so `lyrics(for:)` keeps saved lyrics without
+            // resetting their refresh date or marking an uncertain synced copy as exact.
+            if let unsynced, Self.shouldReturnExactUnsyncedOnSearchFailure(refreshing: refreshing, isCancelled: Task.isCancelled, error: error) {
+                return Found(lines: unsynced)
+            }
             throw error
         }
 
@@ -180,6 +194,19 @@ actor LyricsService {
         }
         guard let searched else { throw LyricsError.notFound }
         return Found(lines: searched, exactLookupFailed: exactLookupFailed)
+    }
+
+    nonisolated static func shouldReturnExactUnsyncedOnSearchFailure(
+        refreshing: Bool,
+        isCancelled: Bool,
+        error: any Error
+    ) -> Bool {
+        !refreshing && !isCancelled && !error.isCancellation
+    }
+
+    nonisolated static func matchesDuration(_ record: LRCLIBRecord, targetSeconds: Double) -> Bool {
+        guard let duration = record.duration else { return false }
+        return abs(duration - targetSeconds) <= 3
     }
 
     /// The artist LRCLIB is asked for; nil for one of the user's own files without an artist tag,
@@ -243,7 +270,7 @@ actor LyricsService {
         // Search also turns up other versions (live, remixes, covers) and other songs with similar
         // titles; only trust ones as long as this song, as /api/get does.
         let seconds = Double(track.durationMs) / 1000
-        records.removeAll { abs(($0.duration ?? 0) - seconds) > 3 }
+        records.removeAll { !Self.matchesDuration($0, targetSeconds: seconds) }
         if artist == nil {
             records = Self.recordsOfOnlySong(titled: title, in: records)
         }
@@ -343,7 +370,8 @@ actor LyricsService {
         }
         if let synced = record.syncedLyrics, !synced.isEmpty {
             let parsed = LRCParser.parse(synced)
-            if !parsed.isEmpty { return parsed }
+            // With only "♪" there's nothing to show, though the plain lyrics may have words.
+            if !LRCParser.markingNoteBreaks(parsed).isEmpty { return parsed }
         }
         if let plain = record.plainLyrics {
             // Whitespace-only lyrics have no lines, which would be saved as "No lyrics" for good.

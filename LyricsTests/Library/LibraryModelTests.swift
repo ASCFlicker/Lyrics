@@ -221,6 +221,29 @@ struct LibraryModelTests {
         #expect(spotify.requests("GET", "me/albums").count == 3)
     }
 
+    /// The list is out of date and stopped short. Try Again refreshes it, and goes on.
+    @Test func tryAgainGoesOnAfterAStaleListIsRefreshed() async {
+        spotify.stub(
+            "GET", "me/albums",
+            .json(LibraryTestData.savedAlbumsPage(["a", "b"], hasNext: true)),
+            .error(500),
+            .error(500),
+            .json(LibraryTestData.savedAlbumsPage(["a", "b"], hasNext: true)),
+            .json(LibraryTestData.savedAlbumsPage(["c"], hasNext: false))
+        )
+        let (model, _) = makeModel()
+        await model.load(.albums, sort: .recents)
+        // A refresh that fails leaves the list out of date.
+        await model.refresh(.albums, sort: .recents)
+        await model.albums.loadMore()
+        #expect(model.albums.loadingMoreFailed)
+
+        await model.retry(.albums, sort: .recents)
+
+        #expect(model.albums.items.map(\.album.id) == ["al-a", "al-b", "al-c"])
+        #expect(!model.albums.loadingMoreFailed)
+    }
+
     @Test func likedSongsTellTheStoreTheyreSaved() async {
         spotify.stub("GET", "me/tracks", fixture: "saved_tracks")
         let (model, store) = makeModel()
@@ -311,6 +334,29 @@ struct LibraryModelTests {
         #expect(Set(uris).isSubset(of: all))
     }
 
+    /// The songs already loaded are the last account's, which the next one didn't ask for.
+    @Test(arguments: [true, false])
+    func likedSongsStillLoadingDontPlayInTheNextAccount(shuffled: Bool) async {
+        spotify.stub(
+            "GET", "me/tracks",
+            .json(LibraryTestData.savedTracksPage(0..<50, total: 100, hasNext: true)),
+            .json(LibraryTestData.savedTracksPage(50..<100, total: 100, hasNext: false))
+        )
+        spotify.stub("PUT", "me/player/shuffle", .noContent)
+        spotify.stub("PUT", "me/player/play", .noContent)
+        let (model, store) = makeModel()
+        await model.likedSongs.loadIfNeeded()
+        await spotify.tokens.hold()
+        let play = Task { shuffled ? await model.shuffleLikedSongs() : await model.playLikedSongs() }
+        #expect(await waitUntil { await spotify.tokens.waiting == 1 })
+
+        store.clear()
+        await spotify.tokens.releaseAll()
+        await play.value
+
+        #expect(spotify.requests.allSatisfy { $0.method == "GET" })
+    }
+
     @Test func emptyLikedSongsPlayNothing() async {
         spotify.stub("GET", "me/tracks", json: #"{"items": [], "total": 0}"#)
         let (model, _) = makeModel()
@@ -321,6 +367,40 @@ struct LibraryModelTests {
     }
 
     // MARK: Recently played
+
+    @Test func anOlderResponseCantClearARefreshedShelf() async {
+        spotify.stub("GET", "me/player/recently-played", .fixture("recently_played"), .json(#"{"items":[]}"#))
+        let (model, _) = makeModel()
+        await spotify.tokens.hold()
+        let initial = Task { await model.loadRecentlyPlayedIfNeeded() }
+        #expect(await waitUntil { await spotify.tokens.waiting == 1 })
+        let refresh = Task { await model.reloadRecentlyPlayed() }
+        #expect(await waitUntil { await spotify.tokens.waiting == 2 })
+        await spotify.tokens.releaseNewest()
+        #expect(await waitUntil { model.recentlyPlayed.value?.count == 3 })
+        await spotify.tokens.releaseAll()
+        await refresh.value
+        await initial.value
+
+        #expect(model.recentlyPlayed.value?.map(\.track.id) == ["tr1", "tr2", "tr3"])
+    }
+
+    /// The refresh fails, then the load it overtook answers.
+    @Test func aFailedRefreshDoesntThrowAwayTheShelfOnItsWay() async {
+        spotify.stub("GET", "me/player/recently-played", .error(500), .fixture("recently_played"))
+        let (model, _) = makeModel()
+        await spotify.tokens.hold()
+        let initial = Task { await model.loadRecentlyPlayedIfNeeded() }
+        #expect(await waitUntil { await spotify.tokens.waiting == 1 })
+        let refresh = Task { await model.reloadRecentlyPlayed() }
+        #expect(await waitUntil { await spotify.tokens.waiting == 2 })
+        await spotify.tokens.releaseNewest()
+        await refresh.value
+        await spotify.tokens.releaseAll()
+        await initial.value
+
+        #expect(model.recentlyPlayed.value?.count == 3)
+    }
 
     @Test func recentlyPlayedKeepsTheNewestPlayOfEachSong() async {
         spotify.stub("GET", "me/player/recently-played", fixture: "recently_played")

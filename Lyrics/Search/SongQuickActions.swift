@@ -54,8 +54,10 @@ struct SongQuickActions {
             playService.announce(error: "Local files can't be added to Liked Songs")
             return .failed
         }
+        let generation = library.generation
         if library.savedState(for: uri) == nil, !library.isChanging(uri) {
             _ = try? await library.isSaved(uri)
+            guard generation == library.generation else { return .failed }
         }
         // Read after the check: another swipe may have sent its like while this one waited.
         let wasLiked = library.savedState(for: uri) == true
@@ -65,9 +67,10 @@ struct SongQuickActions {
         }
         do {
             try await library.setSaved(true, uris: [uri])
+            guard generation == library.generation else { return .failed }
             playService.announce(confirmation: wasLiked ? Self.alreadyInLikedSongs : Self.addedToLikedSongs)
             return wasLiked ? .alreadyLiked : .added
-        } catch where error.isCancellation {
+        } catch where error.isCancellation || generation != library.generation {
             return .failed
         } catch {
             playService.announce(error: Self.likeFailureMessage(error))
@@ -134,8 +137,8 @@ final class LikeCheckBatcher {
     private var asking: Set<String> = []
     private var timer: Task<Void, Never>?
 
-    init(library: LibraryStore = .shared, delay: Duration = .milliseconds(250)) {
-        self.library = library
+    init(library: LibraryStore? = nil, delay: Duration = .milliseconds(250)) {
+        self.library = library ?? .shared
         self.delay = delay
     }
 

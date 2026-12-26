@@ -20,6 +20,8 @@ final class SpotifyAuthService: NSObject, ObservableObject {
     @Published private(set) var missingScopes: Set<String> = []
     /// Bumped on each completed sign-in, which may be a different account ("Not you?").
     @Published private(set) var signInGeneration = 0
+    /// Identifies the session across suspension points, including logout without another sign-in.
+    var currentSignIn: Int? { isAuthenticated ? signInGeneration : nil }
     /// Set before `isAuthenticated` goes false when the session ended by itself (Spotify revoked
     /// it, or it expired) rather than with Log Out: the same person most likely signs in again.
     private(set) var sessionEnded = false
@@ -73,7 +75,19 @@ final class SpotifyAuthService: NSObject, ObservableObject {
     }
 
     override private convenience init() {
-        self.init(storage: KeychainStore.spotify)
+        // Views constructed in unit tests can initialize the singleton even without a root view.
+        if LyricsApp.isHostingTests {
+            self.init(storage: SignedOutStorage())
+        } else {
+            self.init(storage: KeychainStore.spotify)
+        }
+    }
+
+    private struct SignedOutStorage: TokenStorage {
+        func set(_ value: String, forKey key: String) -> Bool { false }
+        func string(forKey key: String) -> String? { nil }
+        func delete(forKey key: String) {}
+        func clearAll() {}
     }
 
     /// Tests pass their own storage, session and clock; the app uses `shared`.
@@ -100,6 +114,7 @@ final class SpotifyAuthService: NSObject, ObservableObject {
     }
 
     func login() {
+        guard !isAuthenticating else { return }
         guard Config.isConfigured else {
             lastError = "Set your Spotify Client ID in Config.plist"
             return
@@ -128,7 +143,7 @@ final class SpotifyAuthService: NSObject, ObservableObject {
         ]
 
         guard let url = components.url else {
-            isAuthenticating = false
+            finishLogin()
             lastError = "Could not build authorization URL"
             return
         }
@@ -141,9 +156,11 @@ final class SpotifyAuthService: NSObject, ObservableObject {
             callbackURLScheme: Config.spotifyRedirectURI.scheme
         ) { [weak self] callbackURL, error in
             Task { @MainActor in
-                guard let self else { return }
+                guard let self, self.expectedState == state else { return }
                 // Not until the token exchange is done, so the button can't start a second sign-in.
-                defer { self.isAuthenticating = false }
+                defer {
+                    if self.expectedState == state { self.finishLogin() }
+                }
                 if let error {
                     if (error as NSError).code == ASWebAuthenticationSessionError.canceledLogin.rawValue {
                         return
@@ -163,12 +180,24 @@ final class SpotifyAuthService: NSObject, ObservableObject {
         authSession = session
         if !session.start() {
             // The completion handler never runs in this case.
-            isAuthenticating = false
+            finishLogin()
             lastError = "Couldn't open the Spotify sign-in page"
         }
     }
 
+    private func finishLogin() {
+        isAuthenticating = false
+        expectedState = nil
+        codeVerifier = nil
+        authSession = nil
+        presentationContext = nil
+    }
+
     func logout() {
+        // An explicit logout also abandons a browser or code exchange still in flight.
+        authSession?.cancel()
+        finishLogin()
+        cancelRefresh()
         sessionEnded = false
         signOut()
     }
@@ -216,7 +245,7 @@ final class SpotifyAuthService: NSObject, ObservableObject {
             return
         }
         let state = components.queryItems?.first(where: { $0.name == "state" })?.value
-        guard state != nil, state == expectedState else {
+        guard let state, state == expectedState else {
             lastError = "Sign-in response didn't match the request; try again"
             return
         }
@@ -229,10 +258,13 @@ final class SpotifyAuthService: NSObject, ObservableObject {
             return
         }
         do {
-            try await exchangeCode(code)
+            try await exchangeCode(code, state: state)
+            sessionEnded = false
+            lastError = nil
             signInGeneration += 1
             isAuthenticated = true
         } catch {
+            guard state == expectedState else { return }
             lastError = error.localizedDescription
             // Signing in again to add playback control keeps the session that's still saved.
             isAuthenticated = hasSavedSession
@@ -249,7 +281,7 @@ final class SpotifyAuthService: NSObject, ObservableObject {
         }
     }
 
-    private func exchangeCode(_ code: String) async throws {
+    private func exchangeCode(_ code: String, state: String) async throws {
         guard let verifier = codeVerifier else { throw AuthError.missingVerifier }
 
         var request = URLRequest(url: URL(string: "https://accounts.spotify.com/api/token")!)
@@ -266,7 +298,15 @@ final class SpotifyAuthService: NSObject, ObservableObject {
         request.httpBody = formEncode(body).data(using: .utf8)
 
         let (data, response) = try await session.data(for: request)
+        guard state == expectedState else { throw CancellationError() }
         try storeTokens(data: data, response: response)
+        // A refresh of the previous sign-in may still be waiting for Spotify.
+        cancelRefresh()
+    }
+
+    private func cancelRefresh() {
+        refreshTask?.cancel()
+        refreshTask = nil
     }
 
     private func refreshAccessToken() async throws {
@@ -275,11 +315,12 @@ final class SpotifyAuthService: NSObject, ObservableObject {
         }
         let task = Task { try await performRefresh() }
         refreshTask = task
-        defer { refreshTask = nil }
+        defer { if refreshTask == task { refreshTask = nil } }
         try await task.value
     }
 
     private func performRefresh() async throws {
+        try Task.checkCancellation()
         guard let refresh = storage.string(forKey: Keys.refreshToken) else {
             sessionEnded = true
             isAuthenticated = false
@@ -306,9 +347,8 @@ final class SpotifyAuthService: NSObject, ObservableObject {
 
         let (data, response) = try await session.data(for: request)
         // Logged out (or signed in again) while this was in flight; don't bring the old session back.
-        guard storage.string(forKey: Keys.refreshToken) == refresh else {
-            throw AuthError.missingToken
-        }
+        try Task.checkCancellation()
+        guard storage.string(forKey: Keys.refreshToken) == refresh else { throw CancellationError() }
         if let http = response as? HTTPURLResponse, http.statusCode == 400 || http.statusCode == 401 {
             // The refresh token was revoked (e.g. the app's access was removed in Spotify's
             // settings) or has expired, so only signing in again helps.
@@ -317,7 +357,8 @@ final class SpotifyAuthService: NSObject, ObservableObject {
         }
         if let http = response as? HTTPURLResponse, http.statusCode == 429 || http.statusCode >= 500 {
             failedRefreshes += 1
-            let asked = http.value(forHTTPHeaderField: "Retry-After").flatMap(TimeInterval.init)
+            // Told to try again at once, it still waits, or the player would ask every second.
+            let asked = SpotifyAPI.retryDelay(from: http).flatMap { $0 > 0 ? $0 : nil }
             refreshBlockedUntil = now().addingTimeInterval(asked ?? Self.refreshDelay(afterFailures: failedRefreshes))
             throw AuthError.unavailable
         }

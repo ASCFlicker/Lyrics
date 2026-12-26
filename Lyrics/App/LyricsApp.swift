@@ -2,6 +2,9 @@ import SwiftUI
 
 @main
 struct LyricsApp: App {
+    nonisolated static let isHostingTests = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+        || ProcessInfo.processInfo.processName == "xctest"
+
     #if os(macOS)
     @NSApplicationDelegateAdaptor private var appDelegate: AppDelegate
     #endif
@@ -33,10 +36,8 @@ struct LyricsApp: App {
 /// The app, or nothing while it's only hosting unit tests, so a test run doesn't sign in, poll
 /// Spotify or fetch lyrics.
 private struct RootView: View {
-    static let isHostingTests = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
-
     var body: some View {
-        if Self.isHostingTests {
+        if LyricsApp.isHostingTests {
             Color.clear
         } else {
             ContentView()
@@ -62,7 +63,7 @@ struct MinimumWindowContent: ViewModifier {
 
 private final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
-        guard !RootView.isHostingTests else { return }
+        guard !LyricsApp.isHostingTests else { return }
         // The floating lyrics come back if they were up when the app quit.
         MainActor.assumeIsolated {
             LyricsMiniWindowController.shared.restoreIfNeeded()
@@ -84,7 +85,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Songs held in Up Next need the app, so Spotify gets the first of them before it goes.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         MainActor.assumeIsolated {
-            guard !RootView.isHostingTests, UpNext.shared.needsHandOffBeforeQuitting else { return .terminateNow }
+            guard !LyricsApp.isHostingTests, UpNext.shared.needsHandOffBeforeQuitting else { return .terminateNow }
             Task { @MainActor in
                 await UpNext.shared.handOffBeforeQuitting()
                 sender.reply(toApplicationShouldTerminate: true)

@@ -29,6 +29,8 @@ struct DeviceStoreTests {
         #expect(store.hasLoaded)
         #expect(store.devices.first?.name == "Living Room")
         #expect(store.activeDevice?.deviceID == "dev-speaker")
+        #expect(store.devices.contains { $0.deviceID == nil })
+        #expect(store.devices.allSatisfy { !store.isTransferring(to: $0) })
         // The restricted TV can't be played on.
         #expect(store.playableDevices.map(\.deviceID) == ["dev-speaker", "dev-phone", "dev-mystery"])
     }

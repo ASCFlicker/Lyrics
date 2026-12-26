@@ -13,6 +13,8 @@ final class PlaylistPickerModel: ObservableObject {
     @Published private(set) var loadingMoreFailed = false
 
     private let service: PlaylistService
+    private let signIn: Int?
+    var isCurrentSignIn: Bool { signIn != nil && service.currentSignIn == signIn }
     private var userID: String?
     private var nextOffset = 0
     private var hasMorePages = true
@@ -25,34 +27,44 @@ final class PlaylistPickerModel: ObservableObject {
     private var newPlaylists: AnyCancellable?
 
     init(service: PlaylistService? = nil) {
-        self.service = service ?? .shared
+        let service = service ?? .shared
+        self.service = service
+        signIn = service.currentSignIn
         newPlaylists = self.service.updates.sink { [weak self] update in
-            if case .created(let playlist) = update { self?.insert(playlist) }
+            if let self, isCurrentSignIn, case .created(let playlist) = update { insert(playlist) }
         }
     }
 
     var hasMore: Bool { hasMorePages }
 
     func loadIfNeeded() async {
-        guard case .idle = state else { return }
+        guard isCurrentSignIn, case .idle = state else { return }
         state = .loading
         userID = await service.currentUserID()
+        guard isCurrentSignIn, !Task.isCancelled else { state = .idle; return }
         guard userID != nil else {
-            state = Task.isCancelled ? .idle : .failed(Self.unknownUserMessage)
+            state = .failed(Self.unknownUserMessage)
             return
         }
         do {
             try await fill(upTo: Self.screenful)
             state = .loaded(())
         } catch {
+            guard error.isCancellation else {
+                state = .failed(error.localizedDescription)
+                return
+            }
             // Closed before the list came: that isn't a failure, and the next time starts over.
-            state = error.isCancellation ? .idle : .failed(error.localizedDescription)
+            playlists = []
+            nextOffset = 0
+            hasMorePages = true
+            state = .idle
         }
     }
 
     /// Try Again: loads the list from the start.
     func reload() async {
-        guard !state.isLoading else { return }
+        guard isCurrentSignIn, !state.isLoading, !isLoadingMore else { return }
         playlists = []
         nextOffset = 0
         hasMorePages = true
@@ -67,14 +79,14 @@ final class PlaylistPickerModel: ObservableObject {
     }
 
     func loadMore() async {
-        guard hasMorePages, !isLoadingMore, state.value != nil else { return }
+        guard isCurrentSignIn, hasMorePages, !isLoadingMore, state.value != nil else { return }
         isLoadingMore = true
         loadingMoreFailed = false
         defer { isLoadingMore = false }
         do {
             try await fill(upTo: playlists.count + Self.screenful)
         } catch {
-            loadingMoreFailed = !error.isCancellation
+            loadingMoreFailed = isCurrentSignIn && !Task.isCancelled
         }
     }
 
@@ -86,14 +98,17 @@ final class PlaylistPickerModel: ObservableObject {
 
     private func fill(upTo count: Int) async throws {
         while playlists.count < count, hasMorePages {
-            guard let page = try await service.playlists(offset: nextOffset) else {
+            guard isCurrentSignIn, !Task.isCancelled else { throw CancellationError() }
+            let result = try await service.playlists(offset: nextOffset)
+            guard isCurrentSignIn, !Task.isCancelled else { throw CancellationError() }
+            guard let page = result else {
                 hasMorePages = false
                 break
             }
             nextOffset += page.items.count
             hasMorePages = page.hasMore && !page.items.isEmpty
-            let known = Set(playlists.map(\.id))
-            playlists += page.items.filter { $0.isEditable(byUserID: userID) && !known.contains($0.id) }
+            var known = Set(playlists.map(\.id))
+            playlists += page.items.filter { $0.isEditable(byUserID: userID) && known.insert($0.id).inserted }
         }
     }
 }

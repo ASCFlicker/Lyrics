@@ -44,6 +44,26 @@ struct SpotifyAuthServiceTests {
 
     var refreshes: Int { spotify.requests("POST", Self.tokenPath).count }
 
+    @Test func testHostKeepsTheSharedAccountSignedOut() {
+        #expect(LyricsApp.isHostingTests)
+        #expect(!SpotifyAuthService.shared.isAuthenticated)
+    }
+
+    @Test func aRefreshForAnEarlierSignInIsCancelledWithoutLosingTheNewSession() async {
+        let storage = MemoryTokenStorage.signedIn(expiresAt: clock.now.addingTimeInterval(-60))
+        let auth = expired(storage)
+        spotify.stub("POST", Self.tokenPath) { _ in
+            _ = storage.set("new-refresh", forKey: "refresh_token")
+            _ = storage.set("new-access", forKey: "access_token")
+            return .error(401)
+        }
+        await #expect(throws: CancellationError.self) { _ = try await auth.validAccessToken() }
+        #expect(auth.isAuthenticated)
+        #expect(storage.string(forKey: "access_token") == "new-access")
+        #expect(storage.string(forKey: "refresh_token") == "new-refresh")
+        #expect(auth.lastError == nil)
+    }
+
     @Test func aLeftoverAccessTokenAloneIsntASession() {
         #expect(service(.signedIn()).isAuthenticated)
         #expect(!service(MemoryTokenStorage(["access_token": "old", "expires_at": "9999999999"])).isAuthenticated)
@@ -94,6 +114,18 @@ struct SpotifyAuthServiceTests {
         #expect(refreshes == 1)
 
         clock.now += 30
+        #expect(try await auth.validAccessToken() == "new-token")
+    }
+
+    @Test func aSignInServiceThatSaysNowIsStillLeftAloneForAWhile() async throws {
+        spotify.stub("POST", Self.tokenPath, .rateLimited(retryAfter: 0), .json(#"{"access_token": "new-token", "expires_in": 3600}"#))
+        let auth = expired()
+        for _ in 0..<3 {
+            await #expect(throws: AuthError.self) { _ = try await auth.validAccessToken() }
+        }
+        #expect(refreshes == 1)
+
+        clock.now += 6
         #expect(try await auth.validAccessToken() == "new-token")
     }
 

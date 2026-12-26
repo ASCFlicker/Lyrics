@@ -7,7 +7,7 @@ import Testing
 struct ArtistPageModelTests {
     let spotify = StubSpotify()
 
-    static let emptyPage = StubResponse.json(#"{"items": [], "next": null, "offset": 0, "total": 0}"#)
+    nonisolated static let emptyPage = StubResponse.json(#"{"items": [], "next": null, "offset": 0, "total": 0}"#)
 
     func makeModel() -> ArtistPageModel {
         ArtistPageModel(id: "ar1", api: spotify.api, playService: PlayService(api: spotify.api) {})
@@ -183,6 +183,54 @@ struct ArtistPageModelTests {
         #expect(model.albums(in: .album).map(\.id) == ["al1", "al0", "alx"])
     }
 
+    @Test func repeatedAlbumsWithinPagesAndAnEntireRepeatedPageAreSkipped() async {
+        stubArtist()
+        spotify.stub("GET", "artists/ar1/albums",
+                     .json(#"{"items":[{"id":"a"},{"id":"a"}],"next":"https://api.spotify.com/v1/artists/ar1/albums?offset=2"}"#),
+                     Self.emptyPage, Self.emptyPage, Self.emptyPage,
+                     .json(#"{"items":[{"id":"a"}],"next":"https://api.spotify.com/v1/artists/ar1/albums?offset=3"}"#),
+                     .json(#"{"items":[{"id":"a"},{"id":"b"},{"id":"b"}]}"#))
+        let model = makeModel()
+        await model.load()
+        #expect(model.albums(in: .album).map(\.id) == ["a"])
+
+        await model.loadMore(.album)
+
+        #expect(model.albums(in: .album).map(\.id) == ["a", "b"])
+        #expect(model.shelves[.album]?.hasMore == false)
+        #expect(model.shelves[.album]?.loadingMoreFailed == false)
+    }
+
+    @Test func pagingStartedDuringARefreshCantAppendToAReplacementShelf() async {
+        stubArtist()
+        let library = StubSpotify()
+        library.stub("GET", "me/library/contains", json: "[false]")
+        let store = LibraryStore(api: library.api, isDemo: false)
+        let model = ArtistPageModel(id: "ar1", api: spotify.api, playService: PlayService(api: spotify.api) {}, store: store)
+        await model.load()
+        spotify.stub("GET", "artists/ar1/albums") { request in
+            if request.query["offset"] == "10" { return .fixture("artist_albums_album_page2") }
+            return .json(#"{"items":[{"id":"new"}]}"#)
+        }
+        // The artist is back, but its old albums row is still on screen.
+        await library.tokens.hold()
+        let refresh = Task { await model.load() }
+        #expect(await waitUntil { model.isLoadingShelves })
+        await spotify.tokens.hold()
+        let more = Task { await model.loadMore(.album) }
+        #expect(await waitUntil { await spotify.tokens.waiting == 1 })
+        await library.tokens.releaseAll()
+        #expect(await waitUntil { await spotify.tokens.waiting == 2 })
+        await spotify.tokens.releaseNewest()
+        #expect(await waitUntil { model.albums(in: .album).first?.id == "new" })
+        await spotify.tokens.releaseAll()
+        await refresh.value
+        await more.value
+
+        #expect(model.albums(in: .album).map(\.id) == ["new"])
+        #expect(model.shelves[.album]?.isLoadingMore == false)
+    }
+
     @Test func followStateComesFromTheLibrary() async throws {
         stubArtist(following: "[true]")
         let model = makeModel()
@@ -260,14 +308,15 @@ struct ArtistPageModelTests {
         let more = Task { await model.loadMore(.album) }
         #expect(await waitUntil { await spotify.tokens.waiting == 1 })
 
-        // Pull to refresh runs and completes before the older loadMore finishes.
+        // Pull to refresh runs before the older loadMore finishes, whose page is out of date.
         spotify.stub(
             "GET", "artists/ar1/albums",
-            .fixture("artist_albums_album_page2"),
+            .fixture("artist_albums_appears_on"),
             .fixture("artist_albums_album"),
             .fixture("artist_albums_single"),
             Self.emptyPage,
-            .fixture("artist_albums_appears_on")
+            .fixture("artist_albums_appears_on"),
+            .fixture("artist_albums_album_page2")
         )
         let refresh = Task { await model.load() }
         #expect(await waitUntil { await spotify.tokens.waiting >= 2 })
@@ -275,7 +324,8 @@ struct ArtistPageModelTests {
         await more.value
         await refresh.value
 
-        #expect(model.albums(in: .album).map(\.id) == ["al1", "al0"])
+        // The old page isn't added, and the refreshed row goes on by itself.
+        #expect(await waitUntil { model.albums(in: .album).map(\.id) == ["al1", "al0", "alx"] })
         #expect(model.shelves[.album]?.isLoadingMore == false)
     }
 
@@ -343,7 +393,7 @@ struct ArtistPageModelTests {
         #expect(store.revision == 1)
     }
 
-    @Test func refreshThatCantReloadARowLeavesItAbleToLoadMore() async {
+    @Test func refreshThatCantReloadARowStillLoadsTheRestOfIt() async {
         stubArtist()
         let model = makeModel()
         await model.load()
@@ -368,12 +418,117 @@ struct ArtistPageModelTests {
         await more.value
         await refresh.value
 
-        // The row the refresh couldn't replace isn't stuck loading.
-        #expect(model.albums(in: .album).map(\.id) == ["al1", "al0"])
+        // The row the refresh couldn't replace isn't stuck loading: it asks for its page again.
+        #expect(await waitUntil { model.albums(in: .album).map(\.id) == ["al1", "al0", "alx"] })
         #expect(model.shelves[.album]?.isLoadingMore == false)
+        #expect(spotify.requests("GET", "artists/ar1/albums").count == 10)
+    }
 
-        await model.loadMore(.album)
-        #expect(model.albums(in: .album).map(\.id) == ["al1", "al0", "alx"])
+    /// The row's last tile is on screen and won't ask again, so the refresh has to.
+    @Test(arguments: [true, false]) func aRefreshGoesOnWithARowThatStoppedShort(failed: Bool) async {
+        stubArtist()
+        let model = makeModel()
+        await model.load()
+        spotify.stub("GET", "artists/ar1/albums") { request in
+            if request.query["include_groups"] == "single" { return .fixture("artist_albums_single") }
+            guard request.query["include_groups"] == "album" else { return Self.emptyPage }
+            return .fixture(request.query["offset", default: "0"] == "0" ? "artist_albums_album" : "artist_albums_album_page2")
+        }
+        await spotify.tokens.hold()
+        let more = Task { await model.loadMore(.album) }
+        #expect(await waitUntil { await spotify.tokens.waiting == 1 })
+        if failed {
+            await spotify.tokens.fail(with: URLError(.notConnectedToInternet))
+            await spotify.tokens.releaseAll()
+            await more.value
+            await spotify.tokens.fail(with: nil)
+            #expect(model.shelves[.album]?.loadingMoreFailed == true)
+        }
+
+        let refresh = Task { await model.load() }
+        if !failed {
+            #expect(await waitUntil { await spotify.tokens.waiting >= 2 })
+            await spotify.tokens.releaseAll()
+        }
+        await more.value
+        await refresh.value
+
+        #expect(await waitUntil { model.albums(in: .album).map(\.id) == ["al1", "al0", "alx"] })
+        #expect(model.shelves[.album]?.loadingMoreFailed == false)
+    }
+
+    /// The second refresh takes over from the first, which had already cut the row off.
+    @Test func twoRefreshesInARowStillGoOnWithTheRow() async {
+        stubArtist()
+        let model = makeModel()
+        await model.load()
+        spotify.stub("GET", "artists/ar1/albums") { request in
+            guard request.query["include_groups"] == "album" else { return Self.emptyPage }
+            return .fixture(request.query["offset", default: "0"] == "0" ? "artist_albums_album" : "artist_albums_album_page2")
+        }
+        await spotify.tokens.hold()
+        let more = Task { await model.loadMore(.album) }
+        #expect(await waitUntil { await spotify.tokens.waiting == 1 })
+        let first = Task { await model.load() }
+        #expect(await waitUntil { await spotify.tokens.waiting >= 2 })
+        let second = Task { await model.load() }
+        #expect(await waitUntil { await spotify.tokens.waiting >= 3 })
+        await spotify.tokens.releaseAll()
+        await more.value
+        await first.value
+        await second.value
+
+        #expect(await waitUntil { model.albums(in: .album).map(\.id) == ["al1", "al0", "alx"] })
+        #expect(model.shelves[.album]?.isLoadingMore == false)
+    }
+
+    /// The row's next page is asked for, or shown, while the page refreshes. The refresh puts
+    /// back the same first page, whose last tile is on screen and won't ask again.
+    @Test(arguments: [true, false]) func aRowThatGotLongerDuringARefreshGoesOnAgain(isShown: Bool) async {
+        let library = StubSpotify()
+        library.stub("GET", "me/library/contains", json: "[false]")
+        let store = LibraryStore(api: library.api, isDemo: false)
+        let model = ArtistPageModel(id: "ar1", api: spotify.api, playService: PlayService(api: spotify.api) {}, store: store)
+        spotify.stub("GET", "artists/ar1", fixture: "artist")
+        spotify.stub("GET", "artists/ar1/albums") { request in
+            guard request.query["include_groups"] == "album" else { return Self.emptyPage }
+            return .fixture(request.query["offset", default: "0"] == "0" ? "artist_albums_album" : "artist_albums_album_page2")
+        }
+        await model.load()
+        // The sections wait for the follow check.
+        await library.tokens.hold()
+        let refresh = Task { await model.load() }
+        #expect(await waitUntil { model.isLoadingShelves })
+        if !isShown { await spotify.tokens.hold() }
+        let more = Task { await model.loadMore(.album) }
+        if isShown {
+            await more.value
+            #expect(model.albums(in: .album).count == 3)
+        } else {
+            #expect(await waitUntil { await spotify.tokens.waiting == 1 })
+            // Lets the refresh past the page that's still waiting.
+            await spotify.tokens.hold(after: 20)
+        }
+        await library.tokens.releaseAll()
+        await refresh.value
+        await spotify.tokens.releaseAll()
+        await more.value
+
+        #expect(await waitUntil { model.albums(in: .album).map(\.id) == ["al1", "al0", "alx"] })
+        #expect(await waitUntil { model.shelves[.album]?.isLoadingMore == false })
+    }
+
+    @Test func aRefreshClearsAnOldFollowError() async {
+        stubArtist()
+        spotify.stub("PUT", "me/library", .error(500))
+        let model = makeModel()
+        await model.load()
+        await model.toggleFollow()
+        #expect(model.followError != nil)
+
+        await model.load()
+
+        #expect(model.followError == nil)
     }
 
     @Test func unfollowingElsewhereShowsHere() async throws {
@@ -389,7 +544,7 @@ struct ArtistPageModelTests {
         #expect(model.isFollowing == false)
     }
 
-    @Test func aLateFollowAnswerDoesntUndoATap() async {
+    @Test(arguments: [true, false]) func aLateFollowAnswerDoesntUndoATap(followFinishesFirst: Bool) async {
         stubArtist()
         spotify.stub("PUT", "me/library", .noContent)
         let model = makeModel()
@@ -401,6 +556,10 @@ struct ArtistPageModelTests {
         #expect(await waitUntil { await spotify.tokens.waiting == 2 })
         let follow = Task { await model.toggleFollow() }
         #expect(await waitUntil { await spotify.tokens.waiting == 3 })
+        if followFinishesFirst {
+            await spotify.tokens.releaseNewest()
+            #expect(await waitUntil { !model.isUpdatingFollow })
+        }
         await spotify.tokens.releaseAll()
         await refresh.value
         await follow.value
@@ -418,6 +577,23 @@ struct ArtistPageModelTests {
         await model.load()
 
         #expect(model.isFollowing == true)
+    }
+
+    @Test func anOldArtistPageDoesntRepopulateTheLibraryAfterSignOut() async {
+        stubArtist(following: "[true]")
+        let store = LibraryStore(api: spotify.api, isDemo: false)
+        let model = ArtistPageModel(id: "ar1", api: spotify.api, playService: PlayService(api: spotify.api) {}, store: store)
+        await model.load()
+        #expect(model.isFollowing == true)
+
+        store.clear()
+        await model.toggleFollow()
+        for _ in 0..<5 { await Task.yield() }
+
+        #expect(model.isFollowing == nil)
+        #expect(store.savedStates.isEmpty)
+        #expect(spotify.requests("GET", "me/library/contains").count == 1)
+        #expect(spotify.requests("DELETE", "me/library").isEmpty)
     }
 
     @Test func theFollowButtonStaysWhenTheStoreLetsItsAnswerGo() async {

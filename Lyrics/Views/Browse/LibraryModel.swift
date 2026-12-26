@@ -64,6 +64,9 @@ final class LibraryModel: ObservableObject {
     private let playService: PlayService
     private let store: LibraryStore
     private let loadRecentlyPlayed: (SpotifyAPI) async throws -> [PlayHistoryItem]
+    private var recentLoad = 0
+    /// The load the shelf shows, so an answer that comes late can't replace a newer one.
+    private var shownRecentLoad = 0
     private var cancellables = Set<AnyCancellable>()
 
     /// Tests pass their own; the app uses the shared ones.
@@ -161,20 +164,20 @@ final class LibraryModel: ObservableObject {
     /// Try Again, after a list or part of it failed to load.
     func retry(_ filter: LibraryFilter, sort: LibrarySort) async {
         async let recent: Void = loadRecentlyPlayedIfNeeded()
-        await load(filter, sort: sort)
-        if sort == .recents {
-            switch filter {
-            case .playlists: await goOn(playlists)
-            case .albums: await goOn(albums)
-            case .artists: await goOn(artists)
-            case .podcasts: await goOn(shows)
-            }
+        switch filter {
+        case .playlists: await retry(playlists, sort: sort)
+        case .albums: await retry(albums, sort: sort)
+        case .artists: await retry(artists, sort: sort)
+        case .podcasts: await retry(shows, sort: sort)
         }
         await recent
     }
 
-    private func goOn<Item>(_ pager: LibraryPager<Item>) async {
-        if pager.loadingMoreFailed { await pager.loadMore() }
+    private func retry<Item>(_ pager: LibraryPager<Item>, sort: LibrarySort) async {
+        // Asked first, as loading refreshes a list that's out of date and forgets where it stopped.
+        let stoppedShort = pager.loadingMoreFailed || pager.loadingMorePaused
+        await load(pager, sort: sort)
+        if sort == .recents, stoppedShort || pager.items.isEmpty { await pager.loadMore() }
     }
 
     func loadRecentlyPlayedIfNeeded() async {
@@ -186,12 +189,17 @@ final class LibraryModel: ObservableObject {
 
     /// A refresh that fails keeps the shelf as it was.
     func reloadRecentlyPlayed() async {
+        recentLoad += 1
+        let load = recentLoad
         do {
             let items = try await loadRecentlyPlayed(api)
+            // Only a newer answer beats this one, not a newer load that failed.
+            guard load > shownRecentLoad else { return }
+            shownRecentLoad = load
             recentlyPlayed = .loaded(Self.recentSongs(from: items))
         } catch {
             // Interrupted (the Library closed): left as it was, so the next visit tries again.
-            guard !error.isCancellation, recentlyPlayed.value == nil else { return }
+            guard load == recentLoad, !error.isCancellation, recentlyPlayed.value == nil else { return }
             recentlyPlayed = .failed(error.localizedDescription)
         }
     }
@@ -254,7 +262,10 @@ final class LibraryModel: ObservableObject {
 
     /// Plays Liked Songs from the top, loading enough of it to fill `playWindow`.
     func playLikedSongs() async {
+        let generation = store.generation
         await likedSongs.loadAll(upTo: Self.playWindow)
+        // Signed out meanwhile: these are the songs of the account before.
+        guard generation == store.generation else { return }
         await playService.play(trackURIs: likedSongURIs, startingAt: 0)
     }
 
@@ -266,7 +277,9 @@ final class LibraryModel: ObservableObject {
     /// Turns shuffle on and plays `playWindow` songs picked at random from the newest
     /// `shufflePool` liked songs.
     func shuffleLikedSongs() async {
+        let generation = store.generation
         await likedSongs.loadAll(upTo: Self.shufflePool)
+        guard generation == store.generation else { return }
         let pool = Array(likedSongURIs.prefix(Self.shufflePool))
         await playService.shuffle(trackURIs: Array(pool.shuffled().prefix(Self.playWindow)))
     }

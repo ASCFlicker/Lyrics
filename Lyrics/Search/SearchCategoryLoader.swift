@@ -30,19 +30,31 @@ final class SearchCategoryLoader {
     private(set) var total: Int?
 
     @ObservationIgnored private let api: SpotifyAPI
+    /// The list outlives signing in again, but a load doesn't: one started under an earlier
+    /// sign-in mustn't ask for its search with the next one's.
+    @ObservationIgnored private let currentSignIn: @MainActor () -> Int?
     @ObservationIgnored private var nextOffset: Int? = 0
     /// Bumped by `reload`, so a page still loading for the old list is dropped.
     @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var isRefreshing = false
+    @ObservationIgnored private var resumePaging = false
 
     /// Starts loading more this many rows before the end.
     static let prefetchDistance = 3
     /// Pages in a row with nothing new before waiting for the next scroll.
     static let maxPagesWithoutNew = 4
 
-    init(query: String, type: SearchType, firstPage: SearchPage? = nil, api: SpotifyAPI = .shared) {
+    init(
+        query: String,
+        type: SearchType,
+        firstPage: SearchPage? = nil,
+        api: SpotifyAPI = .shared,
+        currentSignIn: (@MainActor () -> Int?)? = nil
+    ) {
         self.query = query
         self.type = type
         self.api = api
+        self.currentSignIn = currentSignIn ?? { api === SpotifyAPI.shared ? SpotifyAuthService.shared.currentSignIn : nil }
         if let firstPage, firstPage.offset == 0 {
             apply(firstPage, replacing: true)
             state = .loaded(())
@@ -59,13 +71,29 @@ final class SearchCategoryLoader {
     func reload() async {
         generation += 1
         let generation = generation
+        // A superseded page cannot clear its own flag or append to the refreshed results.
+        resumePaging = resumePaging || isLoadingMore
+        isLoadingMore = false
+        isRefreshing = true
+        defer {
+            if generation == self.generation {
+                isRefreshing = false
+                resumePaging = false
+            }
+        }
         if items.isEmpty { state = .loading }
         do {
-            let page = try await fetch(offset: 0)
+            let page = try await fetch(offset: 0, signIn: currentSignIn())
             guard generation == self.generation else { return }
             stoppedShort = nil
             apply(page, replacing: true)
             state = .loaded(())
+            // Visible rows may keep their identity across a refresh and never appear again.
+            if resumePaging, !Task.isCancelled {
+                isRefreshing = false
+                resumePaging = false
+                await loadMore()
+            }
         } catch {
             guard generation == self.generation else { return }
             if error.isCancellation {
@@ -86,29 +114,40 @@ final class SearchCategoryLoader {
     /// Loads the next page, and the one after while a page only repeats what's shown: no new
     /// row would appear then to ask for it.
     func loadMore() async {
+        if isRefreshing {
+            resumePaging = true
+            return
+        }
         guard hasMore, !isLoadingMore, state.value != nil else { return }
         let generation = generation
         isLoadingMore = true
         stoppedShort = nil
         defer { if generation == self.generation { isLoadingMore = false } }
         let count = items.count
+        let signIn = currentSignIn()
         for _ in 0..<Self.maxPagesWithoutNew {
             guard items.count == count, let offset = nextOffset, offset > 0 else { return }
             do {
-                let page = try await fetch(offset: offset)
+                let page = try await fetch(offset: offset, signIn: signIn)
                 guard generation == self.generation else { return }
                 apply(page, replacing: false)
             } catch {
-                // Leaves the list as it is; scrolling to the end or Try Again asks again.
-                if generation == self.generation, !error.isCancellation { stoppedShort = .failed }
+                // Leaves the list as it is; scrolling to the end or Try Again asks again. Also when
+                // someone signed in again meanwhile, as rows that showed then didn't ask.
+                if generation == self.generation, !error.isCancellation || signIn != currentSignIn() { stoppedShort = .failed }
                 return
             }
         }
         if items.count == count, hasMore { stoppedShort = .nothingNew }
     }
 
-    private func fetch(offset: Int) async throws -> SearchPage {
-        try await api.search(query, types: [type], offset: offset)[type]
+    private func fetch(offset: Int, signIn: Int?) async throws -> SearchPage {
+        let page = try await SpotifyAPI.$expectedSignIn.withValue(signIn) {
+            try await api.search(query, types: [type], offset: offset)[type]
+        }
+        // The answer can also arrive after someone else signed in.
+        guard signIn == currentSignIn() else { throw CancellationError() }
+        return page
     }
 
     private func apply(_ page: SearchPage, replacing: Bool) {
@@ -116,7 +155,7 @@ final class SearchCategoryLoader {
         var known = replacing ? [] : Set(items.map(\.id))
         let fresh = page.items.filter { known.insert($0.id).inserted }
         items = replacing ? fresh : items + fresh
-        total = page.total ?? total
+        total = replacing ? page.total : (page.total ?? total)
         nextOffset = page.nextOffset
     }
 }

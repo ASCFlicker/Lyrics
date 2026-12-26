@@ -12,7 +12,7 @@ struct SongQuickActionsTests {
     final class PickingResolver: ActiveDeviceResolver {
         let device: String?
         init(device: String?) { self.device = device }
-        func resolveNoActiveDevice() async -> String? { device }
+        func resolveNoActiveDevice(isWanted: @escaping @MainActor () -> Bool) async -> String? { device }
     }
 
     func makeActions(resolver: ActiveDeviceResolver? = nil) -> SongQuickActions {
@@ -89,6 +89,35 @@ struct SongQuickActionsTests {
     }
 
     // MARK: Like
+
+    @Test func changingAccountsWhileCheckingALikeCannotSaveToTheNewLibrary() async {
+        spotify.stub("GET", "me/library/contains", json: "[false]")
+        spotify.stub("PUT", "me/library", .noContent)
+        let actions = makeActions()
+        await spotify.tokens.hold()
+        let like = Task { await actions.like(song()) }
+        #expect(await waitUntil { await spotify.tokens.waiting == 1 })
+        actions.library.clear()
+        await spotify.tokens.releaseAll()
+        #expect(await like.value == .failed)
+        #expect(spotify.requests("PUT", "me/library").isEmpty)
+        #expect(actions.playService.confirmation == nil)
+    }
+
+    @Test func changingAccountsDuringALikeDoesNotAnnounceItToTheNewAccount() async {
+        let actions = makeActions()
+        let track = song()
+        actions.library.remember([track.playURI], saved: false)
+        spotify.stub("PUT", "me/library", .noContent)
+        await spotify.tokens.hold()
+        let like = Task { await actions.like(track) }
+        #expect(await waitUntil { await spotify.tokens.waiting == 1 })
+        actions.library.clear()
+        await spotify.tokens.releaseAll()
+        #expect(await like.value == .failed)
+        #expect(actions.playService.confirmation == nil)
+        #expect(actions.library.savedState(for: track.playURI) == nil)
+    }
 
     @Test func likeSavesTheSongToLikedSongs() async throws {
         spotify.stub("PUT", "me/library", .noContent)

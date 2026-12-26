@@ -190,9 +190,9 @@ struct SearchPage: Hashable {
     /// Where the next page starts. Counted from Spotify's offset and limit rather than the
     /// items, since results that don't decode (Spotify sends `null`s) are dropped.
     var nextOffset: Int? {
-        guard hasMore else { return nil }
-        let next = offset + limit
-        return next < SpotifyAPI.maxSearchOffset ? next : nil
+        guard hasMore, offset >= 0, offset < SpotifyAPI.maxSearchOffset,
+              limit > 0, limit < SpotifyAPI.maxSearchOffset - offset else { return nil }
+        return offset + limit
     }
 }
 

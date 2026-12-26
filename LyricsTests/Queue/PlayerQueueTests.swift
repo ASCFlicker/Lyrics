@@ -28,6 +28,21 @@ struct PlayerQueueTests {
         #expect(!queue.isLoading)
     }
 
+    /// Next would play the episode, not the first song shown.
+    @Test(arguments: [true, false]) func anEpisodeThatComesFirstIsWhatsNext(isFirst: Bool) async throws {
+        let song = #"{"id": "a", "uri": "spotify:track:a", "name": "A", "duration_ms": 1000, "artists": [], "album": {"name": "Album", "images": []}}"#
+        let episode = #"{"id": "ep1", "uri": "spotify:episode:ep1", "name": "Episode", "duration_ms": 1000, "type": "episode"}"#
+        spotify.stub("GET", "me/player/queue", json: #"{"queue": [\#((isFirst ? [episode, song] : [song, episode]).joined(separator: ","))]}"#)
+        let queue = makeQueue()
+
+        _ = try await queue.upcoming(after: "now", maxAge: 0)
+
+        #expect(queue.upNext.map(\.id) == ["a"])
+        #expect(queue.next?.id == (isFirst ? nil : "a"))
+        queue.reset()
+        #expect(queue.next == nil)
+    }
+
     @Test func freshAnswerIsReused() async throws {
         spotify.stub("GET", "me/player/queue", fixture: "queue")
         let clock = Clock()

@@ -12,6 +12,9 @@ final class PlayerQueue {
 
     /// Songs coming up next, in order. Podcast episodes are left out, as `Track` can't hold them.
     private(set) var upNext: [Track] = []
+    /// What Next plays; `nil` when that isn't a song.
+    var next: Track? { startsWithOther ? nil : upNext.first }
+    private var startsWithOther = false
     /// The playing song's id when `upNext` was fetched; `nil` before the first fetch.
     private(set) var loadedFor: String?
     private(set) var hasLoaded = false
@@ -29,7 +32,7 @@ final class PlayerQueue {
     private let now: () -> Date
     private var fetchedAt = Date.distantPast
     private var generation = 0
-    private var inFlight: (trackID: String?, task: Task<[Track], Error>)?
+    private var inFlight: (trackID: String?, task: Task<QueueResponse, Error>)?
 
     init(api: SpotifyAPI = .shared, now: @escaping () -> Date = Date.init) {
         self.api = api
@@ -43,7 +46,10 @@ final class PlayerQueue {
         }
         if let inFlight {
             if inFlight.trackID == trackID {
-                return try await inFlight.task.value
+                let generation = self.generation
+                let answer = try await inFlight.task.value
+                guard generation == self.generation else { throw CancellationError() }
+                return answer.queue
             }
             // The playing song changed while an earlier queue fetch was in flight; replace it.
             inFlight.task.cancel()
@@ -57,7 +63,7 @@ final class PlayerQueue {
         generation += 1
         let generation = self.generation
         let askedAt = now()
-        let task = Task { [api] in demo ? Self.demoQueue : try await api.queue() }
+        let task = Task { [api] in demo ? QueueResponse(queue: Self.demoQueue) : try await api.queue() }
         inFlight = (trackID, task)
         isLoading = true
         defer {
@@ -66,9 +72,11 @@ final class PlayerQueue {
                 isLoading = false
             }
         }
-        let tracks = try await task.value
+        let answer = try await task.value
         guard generation == self.generation else { throw CancellationError() }
+        let tracks = answer.queue
         upNext = tracks
+        startsWithOther = answer.startsWithOther
         loadedFor = trackID
         fetchedAt = now()
         hasLoaded = true
@@ -92,9 +100,11 @@ final class PlayerQueue {
         )
     }
 
-    /// The next fetch goes to Spotify, after playback changed here.
+    /// The next fetch goes to Spotify, after playback changed here. An answer already on its way
+    /// is from before that, so it's dropped, and an open queue waiting for it loads again.
     func invalidate() {
         fetchedAt = .distantPast
+        if inFlight != nil { orderChanged() }
     }
 
     /// Shuffle was turned on or off, or another album or playlist started: what's next changed,
@@ -116,6 +126,7 @@ final class PlayerQueue {
         inFlight?.task.cancel()
         inFlight = nil
         upNext = []
+        startsWithOther = false
         loadedFor = nil
         hasLoaded = false
         isLoading = false
@@ -146,27 +157,16 @@ enum QueuePlayback: Equatable {
         return .context(context.uri, startingAt: uri)
     }
 
-    /// Starts the song through `service`. When starting it in the context fails for a reason
-    /// other than the device or the account, plays it on its own instead.
+    /// Starts the song through `service`. Only a definite context refusal is retried.
     @MainActor
-    func play(with service: PlayService) async {
-        switch self {
-        case .track(let uri):
-            await service.play(trackURIs: [uri])
-        case .context(let contextURI, let trackURI):
-            await service.play(contextURI: contextURI, offset: .uri(trackURI))
-            guard let message = service.errorMessage, Self.shouldFallBack(after: message) else { return }
-            await service.play(trackURIs: [trackURI])
-        }
+    @discardableResult
+    func play(with service: PlayService) async -> Bool {
+        await service.playQueued(self) == .accepted
     }
 
-    /// Errors that playing the song on its own wouldn't fix.
-    static func shouldFallBack(after message: String) -> Bool {
-        let final: [SpotifyAPIError] = [.noActiveDevice, .premiumRequired, .unauthorized]
-        if final.contains(where: { $0.errorDescription == message }) {
-            return false
-        }
-        // Rate limiting says when it ends, so it's matched by its start.
-        return !message.hasPrefix(SpotifyAPIError.rateLimitedPrefix)
+    /// A lost reply can mean playback already started. Retrying would restart the song.
+    static func shouldFallBack(after error: Error) -> Bool {
+        guard case SpotifyAPIError.server(let status, _) = error else { return false }
+        return status == 400 || status == 404
     }
 }

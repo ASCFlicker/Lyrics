@@ -125,6 +125,40 @@ struct SpotifyAPITransportTests {
         #expect(await spotify.tokens.invalidated.count == 2)
     }
 
+    @Test func unauthorizedCommandIsNeverRetriedOnAnotherAccount() async {
+        spotify.stub("POST", "me/player/next", .error(401), .noContent)
+        await spotify.tokens.hold(after: 1)
+        let send = Task { try await spotify.api.next() }
+        #expect(await waitUntil { await spotify.tokens.waiting == 1 })
+        await spotify.tokens.switchAccount()
+        await spotify.tokens.releaseAll()
+        await #expect(throws: CancellationError.self) { try await send.value }
+        #expect(spotify.requests("POST", "me/player/next").count == 1)
+    }
+
+    @Test(arguments: ["nan", "-1", "inf", "1e100"])
+    func malformedRetryDelayUsesTheDefault(_ value: String) async {
+        spotify.stub("GET", "me", StubResponse(status: 429, headers: ["Retry-After": value]))
+        await #expect(throws: SpotifyAPIError.rateLimited(seconds: 5)) {
+            _ = try await spotify.api.currentUser()
+        }
+    }
+
+    @Test func aNewRateLimitAlsoAppliesToRequestsWaitingForTokens() async {
+        spotify.stub("GET", "me", .noContent)
+        spotify.stub("GET", "me/player", .rateLimited(retryAfter: 60))
+        await spotify.tokens.hold()
+        let waiting = Task { try await spotify.api.currentUser() }
+        #expect(await waitUntil { await spotify.tokens.waiting == 1 })
+        let limited = Task { try await spotify.api.playbackState() }
+        #expect(await waitUntil { await spotify.tokens.waiting == 2 })
+        await spotify.tokens.releaseNewest()
+        await #expect(throws: SpotifyAPIError.rateLimited(seconds: 60)) { _ = try await limited.value }
+        await spotify.tokens.releaseAll()
+        await #expect(throws: SpotifyAPIError.self) { _ = try await waiting.value }
+        #expect(spotify.requests("GET", "me").isEmpty)
+    }
+
     @Test func aFreshTokenRefusedTooIsLeftAlone() async throws {
         spotify.stub("POST", "me/player/next", .error(401))
 
