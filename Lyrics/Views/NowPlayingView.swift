@@ -6,7 +6,7 @@ struct NowPlayingView: View {
     /// Set on iPhone, where this is a player that slides down to the mini player.
     var dismissal: NowPlayingDismissal? = nil
 
-    @State private var artwork = NowPlayingArtwork()
+    @Environment(NowPlayingArtwork.self) private var artwork
     @State private var translated = TranslatedLyrics()
     /// Models that can translate this song; `nil` when it needs no translation.
     @State private var translationModels: [LyricsTranslation.Model]?
@@ -110,9 +110,6 @@ struct NowPlayingView: View {
         .environment(\.isLargeLayout, isLarge)
         #endif
         .background { ArtworkBackdrop(image: artwork.image, brightness: artwork.brightness, isShowing: isShowing) }
-        .task(id: coordinator.track?.artworkURL) {
-            await artwork.load(coordinator.track?.artworkURL)
-        }
         .task(id: coordinator.lineLanguages) {
             let models = await LyricsTranslation.models(from: Set(coordinator.lineLanguages.values))
             // The check for the previous song's languages can finish after this one's.
@@ -200,7 +197,8 @@ struct NowPlayingView: View {
                     .nowPlayingPiece(.playerArea)
             }
             artworkButton(
-                cornerRadius: isLandscape || enlarged || fold != nil ? 16 : (isLarge ? 12 : 10),
+                cornerRadius: isLandscape || enlarged || fold != nil
+                    ? PlayerStyle.largeCoverRadius : (isLarge ? PlayerStyle.coverRadius : PlayerStyle.thumbnailRadius),
                 isEnlarged: enlarged,
                 fitsQueue: fitsQueue,
                 canHidePlayer: lyricsOnly
@@ -355,7 +353,7 @@ struct NowPlayingView: View {
         if isLarge {
             return isLandscape ? (.title.bold(), .title3, 2) : (.title2.bold(), .title3, 1)
         }
-        return isLandscape ? (.title3.bold(), .body, 2) : (.title3.bold(), .subheadline, 1)
+        return isLandscape ? (PlayerStyle.title, .body, 2) : (PlayerStyle.title, PlayerStyle.subtitle, 1)
     }
 
     // MARK: Pieces
@@ -387,7 +385,7 @@ struct NowPlayingView: View {
     }
 
     private func trackInfo(titleFont: Font, artistFont: Font, titleLines: Int) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: PlayerStyle.metadataGap) {
             titleLink(font: titleFont, lines: titleLines)
             if let track = coordinator.track {
                 artistLink(for: track, font: artistFont)
@@ -405,7 +403,7 @@ struct NowPlayingView: View {
             .lineLimit(lines)
         if let track = coordinator.track, let route = NowPlayingLinks.albumRoute(for: track) {
             Button { navigation?.open(route) } label: { title }
-                .buttonStyle(.plain)
+                .buttonStyle(SongTitleButtonStyle())
                 .accessibilityHint("Opens the album")
                 #if os(macOS)
                 .help("Go to Album")
@@ -420,7 +418,7 @@ struct NowPlayingView: View {
     private func artistLink(for track: Track, font: Font) -> some View {
         let names = Text(track.artistNames)
             .font(font)
-            .foregroundStyle(.white.opacity(BackdropShade.textOpacity(0.65, increasedContrast: contrast == .increased)))
+            .foregroundStyle(PlayerStyle.secondaryText(contrast))
             .lineLimit(1)
         let routes = NowPlayingLinks.artistRoutes(for: track)
         if routes.count == 1 {
@@ -809,9 +807,9 @@ enum PhonePortraitMetrics {
     static let minimumWidth: CGFloat = 360
 
     /// Space between the screen's edges and the header's art and buttons.
-    static let headerMargin: CGFloat = 20
+    static let headerMargin = PlayerStyle.compactInset
     /// Space between the screen's edges and the controls, and the enlarged art's title row.
-    static let playerMargin: CGFloat = 24
+    static let playerMargin = PlayerStyle.inset
 
     /// The insets the player may reach into: the safe area's own when it covers the screen, as
     /// the iPhone's does, and none when it's a section beside the sidebar.
@@ -854,10 +852,10 @@ enum PhonePortraitMetrics {
 /// on its side, the column widens to hold it rather than letting it spill over the lyrics.
 enum PhoneLandscapeMetrics {
     /// Space between the safe area's edges and the content, top, bottom, and sides.
-    static let margin: CGFloat = 20
+    static let margin = PlayerStyle.compactInset
     /// Space between the art and the title, and between the title and the controls; also
     /// between the buttons in the top right corner and the lyrics under them.
-    static let gap: CGFloat = 14
+    static let gap = PlayerStyle.artworkGap
     /// Space between the player column and the lyrics' lines.
     static let lyricsGap: CGFloat = 32
     /// Space between the enlarged art and the column of lyrics, title, and controls beside it.
@@ -978,13 +976,13 @@ enum PhoneLandscapeMetrics {
 /// screen: the player as a block centered in a left column, the lyrics to its right.
 enum PadLandscapeMetrics {
     /// Space between the safe area's edges and the buttons, and the sides of the column and lyrics.
-    static let margin: CGFloat = 24
+    static let margin = PlayerStyle.inset
     /// Space between the buttons in the top right corner and the lyrics under them.
     static let buttonsGap: CGFloat = 16
     /// Space between the column and the lyrics' frame, whose lines are inset further.
     static let columnGap: CGFloat = 32
     /// Space between the art and the title, and between the title and the controls.
-    static let blockGap: CGFloat = 14
+    static let blockGap = PlayerStyle.artworkGap
     /// Room the enlarged art leaves around itself and the column beside it: the margins and
     /// the 48 pt between them, on each side.
     static let enlargedSpacing: CGFloat = 144

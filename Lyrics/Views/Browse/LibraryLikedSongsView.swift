@@ -8,6 +8,8 @@ struct LibraryLikedSongsView: View {
     @ObservedObject var model: LibraryModel
     @ObservedObject var pager: LibraryPager<SavedTrack>
     @ObservedObject private var store = LibraryStore.shared
+    @State private var rows = LikedSongRows()
+    @Environment(\.miniPlayerHeight) private var miniPlayerHeight
 
     var body: some View {
         List {
@@ -16,37 +18,39 @@ struct LibraryLikedSongsView: View {
                 title: "Liked Songs",
                 subtitle: Self.subtitle(total: pager.total),
                 placeholderSymbol: "heart.fill",
+                isLikedSongs: true,
                 onPlay: pager.items.isEmpty ? nil : { Task { await model.playLikedSongs() } },
                 onShuffle: pager.items.isEmpty ? nil : { Task { await model.shuffleLikedSongs() } }
             )
-            .listRowSeparator(.hidden)
-            .listRowBackground(Color.clear)
+            .browseRow()
 
             switch pager.state {
             case .idle, .loading:
                 ProgressView()
+                    .tint(.white)
                     .frame(maxWidth: .infinity)
                     .padding()
-                    .listRowSeparator(.hidden)
+                    .browseRow()
                     .accessibilityLabel("Loading")
             case .failed(let message):
                 ErrorStateView(message: message) {
                     Task { await pager.loadIfNeeded() }
                 }
-                .listRowSeparator(.hidden)
+                .browseRow()
             case .loaded:
                 if pager.items.isEmpty && !pager.hasMore {
                     EmptyStateView(title: "No Liked Songs", systemImage: "heart", message: "Songs you like in Spotify show up here.")
-                        .listRowSeparator(.hidden)
+                        .browseRow()
                 } else {
-                    ForEach(Array(pager.items.enumerated()), id: \.offset) { index, saved in
+                    ForEach(rows.rows(of: pager.items)) { row in
                         // Swipe from the left to queue, as in Search and playlists. Every song
                         // here is liked already, so there's no Like from the right.
-                        SwipeableTrackRow(track: saved.track, offersLike: false) {
-                            Task { await model.playLikedSong(at: index) }
+                        SwipeableTrackRow(track: row.track, offersLike: false) {
+                            Task { await model.playLikedSong(at: row.index) }
                         }
+                        .browseRow()
                         .onAppear {
-                            Task { await pager.loadMore(after: index) }
+                            Task { await pager.loadMore(after: row.index) }
                         }
                     }
                     LibraryPagerFooter(pager: pager) {
@@ -55,7 +59,9 @@ struct LibraryLikedSongsView: View {
                 }
             }
         }
-        .listStyle(.plain)
+        .contentMargins(.bottom, PlayerStyle.inset + miniPlayerHeight, for: .scrollContent)
+        .fadesAboveMiniPlayer()
+        .browseList()
         .navigationTitle("Liked Songs")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
@@ -71,12 +77,50 @@ struct LibraryLikedSongsView: View {
         .onChange(of: store.revision) {
             Task { await pager.loadIfNeeded() }
         }
-        .libraryMessage(model)
+        .libraryMessage(model, miniPlayerHeight: miniPlayerHeight)
     }
 
     /// "1,234 songs", or a description until the count is known.
     static func subtitle(total: Int?) -> String {
         guard let total else { return "Songs you've liked" }
         return total == 1 ? "1 song" : "\(total.formatted()) songs"
+    }
+}
+
+/// A liked song and its place in the list. Rows go by the song rather than the place, so a
+/// highlight or an open swipe stays with its song when others come and go above it.
+struct LikedSongRow: Identifiable {
+    struct ID: Hashable {
+        let uri: String
+        /// Tells a song listed twice apart, counted from the end as new songs go on top.
+        let copy: Int
+    }
+
+    let id: ID
+    let index: Int
+    let track: Track
+
+    static func rows(of songs: [SavedTrack]) -> [LikedSongRow] {
+        var copies: [String: Int] = [:]
+        let rows = songs.indices.reversed().map { index in
+            let track = songs[index].track
+            let copy = copies[track.playURI, default: 0]
+            copies[track.playURI] = copy + 1
+            return LikedSongRow(id: ID(uri: track.playURI, copy: copy), index: index, track: track)
+        }
+        return rows.reversed()
+    }
+}
+
+/// Keeps the rows until the songs change. The list can hold thousands, and a like or a toast
+/// updates it too. As in `LibraryOrder`, unchanged songs compare by shared storage first.
+final class LikedSongRows {
+    private var songs: [SavedTrack] = []
+    private var rows: [LikedSongRow] = []
+
+    func rows(of songs: [SavedTrack]) -> [LikedSongRow] {
+        if songs != self.songs { rows = LikedSongRow.rows(of: songs) }
+        self.songs = songs
+        return rows
     }
 }

@@ -277,6 +277,12 @@ struct NowPlayingPullTests {
         #expect(NowPlayingPull.position(isUp: false, offset: 140, below: 900) == 900)
     }
 
+    /// It fades instead of sliding then: out where the finger let go, and back in at the top.
+    @Test func withReduceMotionThePlayerFollowsThePullButNeverGoesBelow() {
+        #expect(NowPlayingPull.position(isUp: true, offset: 140, below: 900, fades: true) == 140)
+        #expect(NowPlayingPull.position(isUp: false, offset: 140, below: 900, fades: true) == 0)
+    }
+
     @Test func pullStartsAtRest() {
         #expect(NowPlayingPull().offset == 0)
     }

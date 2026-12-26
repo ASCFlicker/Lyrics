@@ -11,6 +11,11 @@ struct AppShell: View {
     @ObservedObject var coordinator: PlaybackCoordinator
     @ObservedObject var auth: SpotifyAuthService
     @State private var navigation = AppNavigation()
+    // One image, brightness measurement and retry cycle across both ends of the transition.
+    @State private var artwork = NowPlayingArtwork()
+    /// The song just tapped and the one playing, which every list of songs highlights.
+    @State private var songSelection = SongSelection()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// How far the iPhone's player has been pulled down.
     @State private var pull = NowPlayingPull()
     /// Whether iPhone Duo is open, part way or flat, and the whole screen (global), for where
@@ -27,13 +32,24 @@ struct AppShell: View {
                     player
                 }
             }
+            // Before the environment, so its sheet gets it too, the playing song's cover included.
+            .addToPlaylistSheetHost()
             .environment(navigation)
+            .environment(artwork)
+            .modifier(SongSelectionUpdates(
+                selection: songSelection,
+                track: coordinator.track,
+                isPlaying: coordinator.isPlaying,
+                signIn: auth.signInGeneration
+            ))
+            .task(id: coordinator.track?.artworkURL) {
+                await artwork.load(coordinator.track?.artworkURL)
+            }
             .environment(\.verticalCreaseX, ScreenCrease.verticalCreaseX(isUnfolded: isUnfolded, screen: screen))
             .onGeometryChange(for: CGRect.self, of: {
                 ScreenCrease.screen(safeAreaFrame: $0.frame(in: .global), insets: $0.safeAreaInsets)
             }) { screen = $0 }
             .modifier(UnfoldedHingeReader(isUnfolded: $isUnfolded))
-            .addToPlaylistSheetHost()
             .onAppear {
                 // Now Playing starts it too, but the app may open on another section one day.
                 coordinator.start()
@@ -97,6 +113,7 @@ struct AppShell: View {
             // Duo's screen. Elsewhere Now Playing hides its bar and keeps its own header.
             NavigationStack {
                 NowPlayingView(coordinator: coordinator, auth: auth, dismissal: dismissal)
+                    .accessibilityHidden(!isUp)
             }
                 .modifier(PulledOffset(pull: pull, isUp: isUp, below: below))
                 #if os(iOS)
@@ -108,7 +125,7 @@ struct AppShell: View {
                 .allowsHitTesting(isUp)
                 .accessibilityHidden(!isUp)
         }
-        .animation(.playerSlide, value: navigation.isNowPlayingExpanded)
+        .animation(reduceMotion ? .easeInOut(duration: PulledOffset.fadeTime) : .playerSlide, value: navigation.isNowPlayingExpanded)
     }
 
     private var dismissal: NowPlayingDismissal {
@@ -129,14 +146,29 @@ struct AppShell: View {
 }
 
 /// Moves the iPhone's player with the pull. Only this reads the pull, so a drag moves the
-/// player without laying out what's in it again.
+/// player without laying out what's in it again. With Reduce Motion it follows the finger too,
+/// but it fades in and out instead of sliding.
 private struct PulledOffset: ViewModifier {
+    static let fadeTime = 0.18
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let pull: NowPlayingPull
     let isUp: Bool
     let below: CGFloat
 
     func body(content: Content) -> some View {
-        content.offset(y: NowPlayingPull.position(isUp: isUp, offset: pull.offset, below: below))
+        content
+            .offset(y: NowPlayingPull.position(isUp: isUp, offset: pull.offset, below: below, fades: reduceMotion))
+            .transaction(value: pull.offset) { change in
+                // Letting go is animated, and the drag itself isn't.
+                guard reduceMotion, change.animation != nil else { return }
+                // Back up without a spring; or it fades out where it was let go, and goes back
+                // to its place once it can't be seen.
+                change.animation = isUp
+                    ? .easeInOut(duration: Self.fadeTime)
+                    : .linear(duration: 0.01).delay(Self.fadeTime)
+            }
+            .opacity(reduceMotion && !isUp ? 0 : 1)
     }
 }
 
@@ -156,7 +188,7 @@ extension Animation {
 }
 
 /// A browse section's navigation stack, with the app's routes, the mini player along the
-/// bottom, the "sign in again" prompt along the top when scopes are missing, and messages
+/// bottom, the "sign in again" prompt at the top of its pages when scopes are missing, and messages
 /// from `PlayService`.
 struct BrowseStack<Root: View>: View {
     @Binding var path: [AppRoute]
@@ -165,6 +197,9 @@ struct BrowseStack<Root: View>: View {
     @ViewBuilder var root: Root
 
     @ObservedObject private var playService = PlayService.shared
+    @Environment(\.libraryModel) private var library
+    #if os(iOS)
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// What the screen asks the toast to stay below (Search's open field), and where the
     /// section's safe area starts, both global.
     @State private var toastClearance: CGFloat?
@@ -176,24 +211,28 @@ struct BrowseStack<Root: View>: View {
     /// Whether the keyboard is up, and how tall the section is above it.
     @State private var isKeyboardUp = false
     @State private var height: CGFloat = 0
+    @State private var miniPlayerHeight: CGFloat = 0
+    #endif
 
     var body: some View {
         NavigationStack(path: $path) {
-            root
-                .appRouteDestinations(signIn: auth.signInGeneration)
+            page(root)
+                .navigationDestination(for: AppRoute.self) { route in
+                    page(AppRouteDestination(route: route)
+                        .environment(\.libraryModel, library)
+                        .environment(\.appRoute, route)
+                        .id(auth.signInGeneration))
+                }
         }
+        #if os(iOS)
         .onPreferenceChange(ToastClearanceKey.self) { toastClearance = $0 }
-        .safeAreaInset(edge: .top, spacing: 0) {
-            if auth.needsReauthorization {
-                SignInAgainPrompt(auth: auth, style: .banner)
-                    .padding(.horizontal)
-                    .padding(.vertical, 8)
-            }
-        }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if MiniPlayerRoom.shows(isKeyboardUp: isKeyboardUp, height: height) {
-                MiniPlayer(coordinator: coordinator, auth: auth)
+            VStack(spacing: 0) {
+                if MiniPlayerRoom.shows(isKeyboardUp: isKeyboardUp, height: height) {
+                    MiniPlayer(coordinator: coordinator, auth: auth)
+                }
             }
+            .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { miniPlayerHeight = $0 }
         }
         .overlay(alignment: .top) {
             if let message {
@@ -202,7 +241,7 @@ struct BrowseStack<Root: View>: View {
                     .frame(maxWidth: page ?? .infinity)
                     .frame(maxWidth: .infinity, alignment: page == nil ? .center : .leading)
                     .padding(.top, 8 + ToastClearanceKey.inset(clearBelow: toastClearance, top: safeTop))
-                    .transition(.opacity.combined(with: .move(edge: .top)))
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
             }
         }
         .overlay(alignment: .top) {
@@ -218,7 +257,6 @@ struct BrowseStack<Root: View>: View {
         // The section's height shrinks to sit above the keyboard; hiding the mini player
         // doesn't change it, as the player is inside.
         .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height = $0 }
-        #if os(iOS)
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
             isKeyboardUp = true
         }
@@ -229,6 +267,27 @@ struct BrowseStack<Root: View>: View {
         .animation(.easeInOut(duration: 0.25), value: message)
     }
 
+    /// A Mac sidebar presents destinations outside the original stack's insets. Each page
+    /// needs its own player and messages. On iOS one player stays put during navigation.
+    private func page<Page: View>(_ content: Page) -> some View {
+        content
+            .signInAgainBanner(auth)
+            #if os(macOS)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                MiniPlayer(coordinator: coordinator, auth: auth)
+            }
+            .overlay(alignment: .top) {
+                if let message {
+                    Toast(text: message.text, isError: message.isError)
+                        .padding(.top, 8)
+                        .transition(.opacity)
+                }
+            }
+            #else
+            .environment(\.miniPlayerHeight, miniPlayerHeight)
+            #endif
+    }
+
     private var message: ToastMessage? {
         ToastMessage.shown(
             error: playService.errorMessage,
@@ -236,6 +295,12 @@ struct BrowseStack<Root: View>: View {
             confirmation: playService.confirmation
         )
     }
+}
+
+extension EnvironmentValues {
+    /// Extra space iOS scroll views need above their tab bar. Mac pages already reserve
+    /// the player in their safe area, so they leave this at zero.
+    @Entry var miniPlayerHeight: CGFloat = 0
 }
 
 /// The Library, with the model its pages share.

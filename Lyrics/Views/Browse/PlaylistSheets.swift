@@ -47,6 +47,7 @@ struct AddToPlaylistSheet: View {
 
     @StateObject private var model = PlaylistPickerModel()
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var isCreating = false
     /// Created in the New Playlist form; the songs are added once the form has closed.
     @State private var created: SimplifiedPlaylist?
@@ -93,33 +94,69 @@ struct AddToPlaylistSheet: View {
         switch model.state {
         case .idle, .loading:
             LoadingStateView()
+                .browseSurface()
         case .failed(let message):
             ErrorStateView(message: message) { Task { await model.reload() } }
+                .browseSurface()
         case .loaded:
             List {
                 Button {
                     created = nil
                     isCreating = true
                 } label: {
-                    Label("New Playlist…", systemImage: "plus")
-                        .frame(minHeight: 44)
+                    newPlaylistRowLabel
                 }
+                .buttonStyle(.plain)
+                .browseRow()
+
                 ForEach(Array(model.playlists.enumerated()), id: \.element.id) { index, playlist in
                     PlaylistPickerRow(playlist: playlist, isAdding: addingTo == playlist.id)
-                    .rowTap {
-                        // A second tap, before the list is disabled.
-                        guard addingTo == nil, added == nil else { return }
-                        addingTo = playlist.id
-                        Task { await add(to: playlist) }
-                    }
-                    .onAppear { Task { await model.loadMore(after: index) } }
+                        .rowTap {
+                            // A second tap, before the list is disabled.
+                            guard addingTo == nil, added == nil else { return }
+                            addingTo = playlist.id
+                            Task { await add(to: playlist) }
+                        }
+                        .onAppear { Task { await model.loadMore(after: index) } }
+                        .browseRow()
                 }
                 LibraryPagingRow(isLoading: model.isLoadingMore, hasFailed: model.loadingMoreFailed) {
                     Task { await model.loadMore() }
                 }
+                .browseRow()
             }
+            .browseList()
             .disabled(addingTo != nil || added != nil)
         }
+    }
+
+    private var newPlaylistRowLabel: some View {
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout(spacing: PlayerStyle.artworkGap))
+        return layout {
+            RoundedRectangle(cornerRadius: PlayerStyle.thumbnailRadius)
+                .fill(.white.opacity(0.1))
+                .overlay {
+                    RoundedRectangle(cornerRadius: PlayerStyle.thumbnailRadius)
+                        .stroke(.white.opacity(0.14), lineWidth: 1)
+                }
+                .overlay {
+                    Image(systemName: "plus")
+                        .font(.title2.weight(.semibold))
+                        .foregroundStyle(.white)
+                }
+                .frame(width: LibraryItemRow.artworkSide, height: LibraryItemRow.artworkSide)
+                .accessibilityHidden(true)
+
+            Text("New Playlist…")
+                .font(.headline)
+                .foregroundStyle(.white)
+                .multilineTextAlignment(.leading)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(.rect)
+        .accessibilityElement(children: .combine)
     }
 
     private func add(to playlist: SimplifiedPlaylist) async {
@@ -134,6 +171,7 @@ struct AddToPlaylistSheet: View {
         } catch {
             guard model.isCurrentSignIn else { return }
             self.error = error.localizedDescription
+            MessageTimer.speak(error.localizedDescription)
         }
     }
 
@@ -145,6 +183,7 @@ struct AddToPlaylistSheet: View {
 
     private func confirmAndDismiss(_ message: String) async {
         added = message
+        MessageTimer.speak(message)
         try? await Task.sleep(for: .milliseconds(900))
         dismiss()
     }
@@ -155,26 +194,22 @@ struct PlaylistPickerRow: View {
     var isAdding = false
 
     var body: some View {
-        HStack(spacing: 12) {
-            ArtworkView(url: playlist.images.url(fitting: 44), cornerRadius: 4, placeholderSymbol: "music.note.list")
-                .frame(width: 44, height: 44)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(playlist.name)
-                    .lineLimit(1)
-                if let subtitle {
-                    Text(subtitle)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-            }
-            Spacer(minLength: 8)
+        HStack(spacing: PlayerStyle.artworkGap) {
+            LibraryItemRow(
+                artworkURL: playlist.images.url(fitting: LibraryItemRow.artworkSide),
+                title: playlist.name,
+                subtitle: subtitle ?? "",
+                id: playlist.id,
+                symbol: "music.note.list"
+            )
             if isAdding {
                 ProgressView()
+                    .tint(.white)
             }
         }
         .contentShape(.rect)
         .accessibilityElement(children: .combine)
+        .accessibilityValue(isAdding ? "Adding" : "")
     }
 
     private var subtitle: String? {
@@ -233,6 +268,7 @@ struct PlaylistDetailsForm: View {
     @MainActor static var lastError: String?
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorSchemeContrast) private var contrast
     /// The save on its way. The form stays up until it's done or cancelled, so its result
     /// can't come after the form has closed.
     @State private var saving: Task<Void, Never>?
@@ -263,27 +299,38 @@ struct PlaylistDetailsForm: View {
         NavigationStack {
             Form {
                 Section {
-                    TextField("Name", text: $name, prompt: Text("My Playlist"))
+                    TextField("Name", text: $name, prompt: prompt("My Playlist"))
                         .focused($nameFocused)
                         .submitLabel(.done)
-                    TextField("Description", text: $description, prompt: Text("Add an optional description"), axis: .vertical)
+                    TextField("Description", text: $description, prompt: prompt("Add an optional description"), axis: .vertical)
                         .lineLimit(2...5)
                 }
+                .modifier(FormGroupStyle())
                 if allowsPublic {
                     Section {
                         Toggle("Public", isOn: $isPublic)
                     } footer: {
                         Text("Public playlists can appear on your Spotify profile.")
+                            .foregroundStyle(PlayerStyle.secondaryText(contrast))
                     }
+                    .modifier(FormGroupStyle())
                 }
                 if let error {
                     Section {
-                        Text(error)
-                            .foregroundStyle(.red)
+                        Label {
+                            Text(error)
+                                .foregroundStyle(.white)
+                        } icon: {
+                            Image(systemName: "exclamationmark.triangle")
+                                .foregroundStyle(.red)
+                        }
                     }
+                    .modifier(FormGroupStyle())
                 }
             }
             .formStyle(.grouped)
+            .scrollContentBackground(.hidden)
+            .browseSurface()
             // Only the fields, before the toolbar: Cancel has to work while a save hangs.
             .disabled(isSaving)
             .navigationTitle(title)
@@ -313,6 +360,11 @@ struct PlaylistDetailsForm: View {
         #if os(macOS)
         .frame(minWidth: 360, minHeight: 300)
         #endif
+    }
+
+    /// The system's placeholder gray is too faint over the backdrop.
+    private func prompt(_ text: LocalizedStringKey) -> Text {
+        Text(text).foregroundStyle(PlayerStyle.secondaryText(contrast))
     }
 
     /// Creates a playlist from what was typed, for whoever opened the form. `nil` when Spotify
@@ -346,7 +398,26 @@ struct PlaylistDetailsForm: View {
         if saved {
             dismiss()
         } else {
-            error = Self.lastError ?? "Couldn't save the playlist. Try again."
+            let message = Self.lastError ?? "Couldn't save the playlist. Try again."
+            error = message
+            MessageTimer.speak(message)
         }
+    }
+}
+
+/// Lets the backdrop show through a form's groups on iOS, whose own fill is an opaque gray.
+/// Reduce Transparency keeps that fill. The Mac's groups are translucent already.
+private struct FormGroupStyle: ViewModifier {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    func body(content: Content) -> some View {
+        #if os(iOS)
+        content
+            .listRowBackground(reduceTransparency ? nil : Color.white.opacity(0.1))
+            .listRowSeparatorTint(.white.opacity(contrast == .increased ? 0.4 : 0.18))
+        #else
+        content
+        #endif
     }
 }

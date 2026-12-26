@@ -62,6 +62,7 @@ struct LoadingStateView: View {
     var body: some View {
         ProgressView()
             .controlSize(.large)
+            .tint(.white)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .accessibilityLabel("Loading")
     }
@@ -71,11 +72,15 @@ struct ErrorStateView: View {
     let message: String
     var retry: (() -> Void)? = nil
 
+    @Environment(\.colorSchemeContrast) private var contrast
+
     var body: some View {
         ContentUnavailableView {
             Label("Couldn't Load", systemImage: "exclamationmark.triangle")
+                .foregroundStyle(.white)
         } description: {
             Text(message)
+                .foregroundStyle(PlayerStyle.secondaryText(contrast))
         } actions: {
             if let retry {
                 Button("Try Again", action: retry)
@@ -91,11 +96,17 @@ struct EmptyStateView: View {
     let systemImage: String
     var message: String? = nil
 
+    @Environment(\.colorSchemeContrast) private var contrast
+
     var body: some View {
         ContentUnavailableView {
             Label(title, systemImage: systemImage)
+                .foregroundStyle(.white)
         } description: {
-            if let message { Text(message) }
+            if let message {
+                Text(message)
+                    .foregroundStyle(PlayerStyle.secondaryText(contrast))
+            }
         }
         .fillsPage()
     }

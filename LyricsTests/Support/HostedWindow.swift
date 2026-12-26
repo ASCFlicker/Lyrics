@@ -39,8 +39,20 @@ final class HostedWindow {
 
     /// SwiftUI only describes its views once an assistive app such as VoiceOver asks for them,
     /// which it does by setting this on the app.
+    private static var accessibilityWindows = 0
+
     private static func setAccessibility(_ isOn: Bool) {
+        // The switch belongs to the whole test host. Closing one window mustn't silence
+        // another suite that's still reading its elements.
+        accessibilityWindows += isOn ? 1 : -1
+        guard accessibilityWindows == (isOn ? 1 : 0) else { return }
         NSApp.accessibilitySetValue(isOn, forAttribute: NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface"))
+    }
+
+    /// The AppKit views of this kind, such as a list's scroll view.
+    func views<View: NSView>(_ kind: View.Type) -> [View] {
+        func all(in view: NSView) -> [NSView] { [view] + view.subviews.flatMap(all) }
+        return all(in: hosting).compactMap { $0 as? View }
     }
 
     /// Lets SwiftUI lay out, and gestures finish.
@@ -50,23 +62,43 @@ final class HostedWindow {
 
     // MARK: Mouse
 
+    /// The latest gesture in any of these windows. Tests run at the same time, and SwiftUI loses
+    /// a press that comes right after one in another window, which one mouse can't do.
+    private static var lastGesture: Task<Void, Never>?
+
+    /// Waits for the gestures before it, then runs `gesture` and lets it finish.
+    private func inTurn(_ gesture: @escaping @MainActor () async -> Void) async {
+        let previous = Self.lastGesture
+        let turn = Task {
+            await previous?.value
+            await gesture()
+            await settle()
+        }
+        Self.lastGesture = turn
+        await turn.value
+    }
+
+    /// Presses and lets go without a pause, as other tests could keep the main thread busy in
+    /// one, and a tap held for most of a second doesn't count.
     func click(_ point: CGPoint) async {
-        await drag(from: point, by: .zero)
+        await inTurn { [self] in
+            send(.leftMouseDown, at: point)
+            send(.leftMouseUp, at: point)
+        }
     }
 
     /// Presses at `start`, moves by `distance` in steps, and lets go.
     func drag(from start: CGPoint, by distance: CGSize) async {
-        send(.leftMouseDown, at: start)
-        await settle(.milliseconds(10))
-        if distance != .zero {
+        await inTurn { [self] in
+            send(.leftMouseDown, at: start)
+            await settle(.milliseconds(10))
             for step in 1...8 {
                 let share = CGFloat(step) / 8
                 send(.leftMouseDragged, at: CGPoint(x: start.x + distance.width * share, y: start.y + distance.height * share))
                 await settle(.milliseconds(10))
             }
+            send(.leftMouseUp, at: CGPoint(x: start.x + distance.width, y: start.y + distance.height))
         }
-        send(.leftMouseUp, at: CGPoint(x: start.x + distance.width, y: start.y + distance.height))
-        await settle()
     }
 
     private func send(_ type: NSEvent.EventType, at point: CGPoint) {

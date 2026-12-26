@@ -61,15 +61,19 @@ struct SearchView: View {
             switch model.state {
             case .idle, .loading:
                 LoadingStateView()
+                    .browseSurface()
             case .failed(let message):
                 ErrorStateView(message: message) { model.retry() }
+                    .browseSurface()
             case .loaded(let results):
                 if results.isEmpty {
                     if model.isSearching {
                         LoadingStateView()
+                            .browseSurface()
                     } else {
                         ContentUnavailableView.search(text: model.resultsQuery ?? model.trimmedQuery)
                             .fillsPage()
+                            .browseSurface()
                     }
                 } else {
                     SearchResultsList(results: results, model: model)
@@ -83,6 +87,7 @@ struct SearchView: View {
 private struct SearchResultsList: View {
     let results: SearchResults
     let model: SearchModel
+    @Environment(\.miniPlayerHeight) private var miniPlayerHeight
 
     /// The songs shown, whose place in Liked Songs is asked about (`checkLikes`).
     private var songURIs: [String] {
@@ -94,33 +99,45 @@ private struct SearchResultsList: View {
             ForEach(results.typesFound) { type in
                 let page = results[type]
                 Section {
+                    // A row rather than a section header, which would pin with results scrolling
+                    // behind its clear background.
+                    Text(type.title)
+                        .font(PlayerStyle.title)
+                        .foregroundStyle(.white)
+                        .accessibilityAddTraits(.isHeader)
+                        .browseRow()
                     ForEach(Array(page.items.prefix(type.overviewCount).enumerated()), id: \.offset) { _, item in
                         SearchResultRow(item: item, onUse: model.recordQuery)
+                            .browseRow()
                     }
                     if page.items.count > type.overviewCount || page.hasMore {
-                        NavigationLink("See All \(type.title)", value: AppRoute.searchCategory(SearchCategoryLoader(
+                        NavigationLink(value: AppRoute.searchCategory(SearchCategoryLoader(
                             query: model.resultsQuery ?? model.trimmedQuery,
                             type: type,
                             firstPage: page,
                             api: model.api
-                        )))
+                        ))) {
+                            Text("See All \(type.title)")
+                                .font(PlayerStyle.subtitle.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .frame(minHeight: 44)
+                        }
                         .accessibilityHint("Shows more \(type.title.lowercased())")
+                        .browseRow()
                     }
-                } header: {
-                    Text(type.title)
-                        .font(.title3.bold())
-                        .foregroundStyle(.primary)
-                        .textCase(nil)
-                        .accessibilityAddTraits(.isHeader)
                 }
+                .listSectionSeparator(.hidden)
             }
         }
-        .listStyle(.plain)
+        .contentMargins(.bottom, PlayerStyle.inset + miniPlayerHeight, for: .scrollContent)
+        .fadesAboveMiniPlayer()
+        .browseList()
         .scrollDismissesKeyboard(.immediately)
         .task(id: songURIs) { await checkLikes(songURIs) }
         .overlay(alignment: .top) {
             if model.isSearching {
                 ProgressView()
+                    .tint(.white)
                     .padding(8)
                     .accessibilityLabel("Searching")
             }
@@ -131,17 +148,22 @@ private struct SearchResultsList: View {
 /// Every result of one type, loaded 10 at a time as you scroll.
 struct SearchCategoryView: View {
     let loader: SearchCategoryLoader
+    @Environment(\.miniPlayerHeight) private var miniPlayerHeight
 
     var body: some View {
         Group {
             switch loader.state {
             case .idle, .loading:
                 LoadingStateView()
+                    .browseSurface()
             case .failed(let message):
                 ErrorStateView(message: message) { Task { await loader.reload() } }
+                    .browseSurface()
             case .loaded:
                 if loader.items.isEmpty {
                     ContentUnavailableView.search(text: loader.query)
+                        .fillsPage()
+                        .browseSurface()
                 } else {
                     list
                 }
@@ -158,14 +180,17 @@ struct SearchCategoryView: View {
         List {
             ForEach(Array(loader.items.enumerated()), id: \.element.id) { index, item in
                 SearchResultRow(item: item) { SearchHistory.shared.add(loader.query) }
-                    // Not `.task`, which scrolling the row away cancels, and the page with it.
+                    .browseRow()
+                    // Keep the page request running when the row scrolls out of view.
                     .onAppear { Task { await loader.loadMore(after: index) } }
             }
             LibraryPagingRow(isLoading: loader.isLoadingMore, hasFailed: loader.stoppedShort == .failed, hasPaused: loader.stoppedShort == .nothingNew) {
                 Task { await loader.loadMore() }
             }
         }
-        .listStyle(.plain)
+        .contentMargins(.bottom, PlayerStyle.inset + miniPlayerHeight, for: .scrollContent)
+        .fadesAboveMiniPlayer()
+        .browseList()
     }
 }
 
@@ -181,26 +206,25 @@ struct SearchResultRow: View {
     @Environment(AppNavigation.self) private var navigation: AppNavigation?
 
     var body: some View {
-        switch item {
-        case .track(let track):
-            SwipeableTrackRow(track: track, onUse: onUse, onPlay: play)
-        default:
-            SearchResultLabel(item: item, isPlayable: item.route == nil)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("\(item.title), \(item.subtitle)")
-            .accessibilityHint(item.route == nil ? "Plays" : "Opens")
-            .rowTap(perform: activate)
-            .contextMenu {
-                Button("Play", systemImage: "play.fill") {
-                    onUse()
-                    play()
-                }
-                // Spotify's queue takes songs and episodes, not whole albums or playlists.
-                if case .episode = item {
-                    Button("Add to Queue", systemImage: "text.line.last.and.arrowtriangle.forward") {
-                        Task { await PlayService.shared.addToQueue(uri: item.uri) }
+        // One view per result, whatever its kind: `List` would otherwise make every row to count them.
+        VStack(spacing: 0) {
+            switch item {
+            case .track(let track):
+                SwipeableTrackRow(track: track, onUse: onUse, onPlay: play)
+            case .episode(let episode):
+                EpisodeRow(episode: episode, subtitle: item.subtitle, onPlay: activate)
+            default:
+                SearchResultLabel(item: item, isPlayable: item.route == nil)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("\(item.title), \(item.subtitle)")
+                    .accessibilityHint(item.route == nil ? "Plays" : "Opens")
+                    .rowTap(perform: activate)
+                    .contextMenu {
+                        Button("Play", systemImage: "play.fill") {
+                            onUse()
+                            play()
+                        }
                     }
-                }
             }
         }
     }
@@ -227,34 +251,57 @@ private func checkLikes(_ uris: [String]) async {
     try? await LibraryStore.shared.refresh(uris)
 }
 
-/// Artwork, title and subtitle, with a chevron for pages and a play symbol for things that play.
+/// Laid out like `TrackRow`, so every section's covers and titles line up with the songs', with a
+/// chevron for pages and a play symbol for things that play.
 private struct SearchResultLabel: View {
     let item: SearchItem
     let isPlayable: Bool
+    @Environment(\.dynamicTypeSize) private var type
+    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
-        HStack(spacing: 12) {
-            ArtworkView(
-                url: item.artworkURL(fitting: 44),
-                cornerRadius: item.isRound ? 22 : 4,
-                placeholderSymbol: item.placeholderSymbol
-            )
-            .frame(width: 44, height: 44)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(item.title)
-                    .font(.body)
-                    .lineLimit(1)
-                Text(item.subtitle)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+        let isStacked = type.isAccessibilitySize
+        let layout = isStacked
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout(spacing: PlayerStyle.artworkGap))
+        HStack(spacing: PlayerStyle.artworkGap) {
+            layout {
+                ArtworkView(
+                    url: item.artworkURL(fitting: PlayerStyle.rowArtworkSide),
+                    cornerRadius: item.isRound ? PlayerStyle.rowArtworkSide / 2 : PlayerStyle.thumbnailRadius,
+                    cache: .rowThumbnails
+                ) {
+                    LibraryArtwork(id: item.coverID, symbol: item.placeholderSymbol)
+                }
+                .frame(width: PlayerStyle.rowArtworkSide, height: PlayerStyle.rowArtworkSide)
+                VStack(alignment: .leading, spacing: PlayerStyle.metadataGap) {
+                    Text(item.title)
+                        .font(.headline)
+                        .foregroundStyle(.white)
+                        .lineLimit(isStacked ? nil : 2)
+                    if !item.subtitle.isEmpty {
+                        Text(item.subtitle)
+                            .font(PlayerStyle.subtitle)
+                            .foregroundStyle(PlayerStyle.secondaryText(contrast))
+                            .lineLimit(isStacked ? nil : 1)
+                    }
+                }
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
             }
-            Spacer(minLength: 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
             Image(systemName: isPlayable ? "play.circle" : "chevron.forward")
                 .font(isPlayable ? .title3 : .footnote.weight(.semibold))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(PlayerStyle.secondaryText(contrast))
         }
         .contentShape(.rect)
+    }
+}
+
+private extension SearchItem {
+    /// The bare Spotify ID, which the Library colors a missing cover by, so it looks the same here.
+    var coverID: String {
+        uri.split(separator: ":").last.map(String.init) ?? uri
     }
 }
 
@@ -262,6 +309,8 @@ private struct SearchResultLabel: View {
 private struct SearchHistoryList: View {
     let history: SearchHistory
     let onSelect: (String) -> Void
+    @Environment(\.miniPlayerHeight) private var miniPlayerHeight
+    @Environment(\.dynamicTypeSize) private var type
 
     var body: some View {
         if history.queries.isEmpty {
@@ -270,13 +319,27 @@ private struct SearchHistoryList: View {
                 systemImage: "magnifyingglass",
                 message: "Find songs, artists, albums, playlists and podcasts."
             )
+            .browseSurface()
         } else {
             List {
                 Section {
-                    ForEach(history.queries, id: \.self) { query in
-                        Label(query, systemImage: "clock.arrow.circlepath")
-                            .foregroundStyle(.primary)
+                    // A row rather than a section header, as in the results.
+                    let layout = type.isAccessibilitySize
+                        ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout())
+                    layout {
+                        Text("Recent Searches")
+                            .font(PlayerStyle.title)
+                            .foregroundStyle(.white)
+                            .accessibilityAddTraits(.isHeader)
                             .frame(maxWidth: .infinity, alignment: .leading)
+                        Button("Clear") { history.clear() }
+                            .font(PlayerStyle.subtitle.weight(.semibold))
+                            .buttonStyle(.glass)
+                            .accessibilityLabel("Clear recent searches")
+                    }
+                    .browseRow()
+                    ForEach(history.queries, id: \.self) { query in
+                        SearchHistoryLabel(query: query)
                             .accessibilityElement(children: .combine)
                             .accessibilityHint("Searches again")
                             .rowTap { onSelect(query) }
@@ -286,24 +349,35 @@ private struct SearchHistoryList: View {
                         .contextMenu {
                             Button("Remove", systemImage: "trash", role: .destructive) { history.remove(query) }
                         }
-                    }
-                } header: {
-                    HStack {
-                        Text("Recent Searches")
-                            .font(.title3.bold())
-                            .foregroundStyle(.primary)
-                            .textCase(nil)
-                            .accessibilityAddTraits(.isHeader)
-                        Spacer()
-                        Button("Clear") { history.clear() }
-                            .font(.subheadline)
-                            .textCase(nil)
-                            .accessibilityLabel("Clear recent searches")
+                        .browseRow()
                     }
                 }
+                .listSectionSeparator(.hidden)
             }
-            .listStyle(.plain)
+            .contentMargins(.bottom, PlayerStyle.inset + miniPlayerHeight, for: .scrollContent)
+            .fadesAboveMiniPlayer()
+            .browseList()
         }
+    }
+}
+
+/// A recent search, laid out like the Library's rows.
+private struct SearchHistoryLabel: View {
+    let query: String
+
+    var body: some View {
+        HStack(spacing: PlayerStyle.artworkGap) {
+            ArtworkPlaceholder(symbol: "clock.arrow.circlepath")
+                .frame(width: 44, height: 44)
+                .clipShape(.rect(cornerRadius: PlayerStyle.thumbnailRadius))
+                // The symbol stays inside its tile; the query beside it grows as far as it likes.
+                .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+                .accessibilityHidden(true)
+            Text(query)
+                .font(.headline)
+                .foregroundStyle(.white)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -311,4 +385,6 @@ private struct SearchHistoryList: View {
     NavigationStack {
         SearchView()
     }
+    .environment(NowPlayingArtwork())
+    .preferredColorScheme(.dark)
 }

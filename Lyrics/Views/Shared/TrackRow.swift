@@ -1,16 +1,23 @@
 import SwiftUI
 
 /// A song in a list: artwork (or its number on an album), title, artists and length. Tapping it
-/// runs `onPlay`, which the screen sets to play it in the right context through `PlayService`.
+/// highlights it at once (`SongSelection`) and runs `onPlay`, which the screen sets to play it in
+/// the right context through `PlayService`.
 /// Its context menu adds Add to Queue and links to the album and artists, Add to Liked Songs
 /// where the screen offers it (Search), and moving and removing a song the queue holds.
 struct TrackRow: View {
     let track: Track
     /// Shown in place of the artwork, as on an album page.
     var number: Int? = nil
-    /// Marks the row of the song that's playing.
+    /// Marks the row of the song that's playing where the screen knows it. Rows find out by
+    /// themselves inside the app shell (`SongSelection`).
     var isPlaying = false
-    let onPlay: () -> Void
+    /// False for songs still to come (the queue's), which aren't marked as playing even when
+    /// they're the same song as the one that is.
+    var showsCurrentTrack = true
+    /// `nil` for a row that only shows its song (the one playing, in the queue): a tap on it
+    /// leaves the highlight on a song picked elsewhere.
+    let onPlay: (() -> Void)?
     /// Replaces the plain Add to Queue, for a screen that does more around it (Search's haptic).
     var onQueue: (() -> Void)? = nil
     /// Adds Add to Liked Songs to the menu and to VoiceOver's actions when set.
@@ -28,43 +35,65 @@ struct TrackRow: View {
     }
 
     @Environment(AppNavigation.self) private var navigation: AppNavigation?
+    @Environment(SongSelection.self) private var selection: SongSelection?
+    @Environment(\.appRoute) private var page
+    @Environment(\.dynamicTypeSize) private var type
+    @Environment(\.colorSchemeContrast) private var contrast
+    /// Tells this row from another of the same song.
+    @State private var row = UUID()
+
+    private var state: SongRowState {
+        selection?.state(of: .track(track), row: row, on: page, showsCurrent: showsCurrentTrack, isKnownCurrent: isPlaying)
+            ?? (isPlaying ? .playing : .idle)
+    }
 
     var body: some View {
-        HStack(spacing: 12) {
-            leading
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 4) {
+        let state = self.state
+        let isStacked = type.isAccessibilitySize
+        let layout = isStacked
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout(spacing: PlayerStyle.artworkGap))
+        // Secondary text gets the brighter shade on the highlight, which is lighter than the page.
+        let secondary = PlayerStyle.secondaryText(state.isHighlighted ? .increased : contrast)
+        layout {
+            leading(state, secondary: secondary)
+            VStack(alignment: .leading, spacing: PlayerStyle.metadataGap) {
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
                     Text(track.name)
-                        .font(.body)
-                        .foregroundStyle(isPlaying ? Color.accentColor : .primary)
-                        .lineLimit(1)
+                        .font(.headline)
+                        .foregroundStyle(.white)
+                        .lineLimit(isStacked ? nil : 2)
                     if track.explicit {
                         Image(systemName: "e.square.fill")
                             .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .accessibilityLabel("Explicit")
+                            .foregroundStyle(secondary)
                     }
                 }
-                Text(track.artistNames)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                if !track.artistNames.isEmpty {
+                    Text(track.artistNames)
+                        .font(PlayerStyle.subtitle)
+                        .foregroundStyle(secondary)
+                        .lineLimit(isStacked ? nil : 1)
+                }
             }
-            Spacer(minLength: 8)
+            .multilineTextAlignment(.leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
             Text(Self.formatDuration(ms: track.durationMs))
-                .font(.subheadline.monospacedDigit())
-                .foregroundStyle(.secondary)
+                .font(PlayerStyle.subtitle.monospacedDigit())
+                .foregroundStyle(secondary)
+                .lineLimit(1)
+                .fixedSize()
         }
+        .frame(minHeight: PlayerStyle.rowArtworkSide)
         .contentShape(.rect)
         // A tap rather than a Button: a Button also fires when a sideways swipe lets go inside
         // the row, so swiping a song in Liked Songs or on an album (as one does in Search to
         // queue it) would play it instead.
-        .onTapGesture(perform: onPlay)
-        .contextMenu { menu }
+        .onTapGesture(perform: play)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityLabel)
-        .accessibilityAddTraits(.isButton)
-        .accessibilityAction(.default, onPlay)
+        .modifier(SpokenPlayAction(play: onPlay == nil ? nil : play))
         .accessibilityActions {
             if Self.offersQueue(track) {
                 Button("Add to Queue", action: addToQueue)
@@ -82,24 +111,50 @@ struct TrackRow: View {
                 Button("Remove from Queue", action: queueEditing.remove)
             }
         }
+        // After the row's element, which would drop it.
+        .contextMenu { menu }
+        .songHighlight(state, outset: CGSize(width: 8, height: 4))
+        .songRow(row, shows: .track(track), in: selection)
     }
 
+    /// The number or cover, with the symbol for a song that's starting or playing in its place.
     @ViewBuilder
-    private var leading: some View {
+    private func leading(_ state: SongRowState, secondary: Color) -> some View {
         if let number {
             Text("\(number)")
-                .font(.subheadline.monospacedDigit())
-                .foregroundStyle(.secondary)
+                .font(PlayerStyle.subtitle.monospacedDigit())
+                .foregroundStyle(secondary)
+                .opacity(state.isHighlighted ? 0 : 1)
                 .frame(minWidth: 28)
+                .overlay {
+                    SongCue(state: state)
+                        .font(.subheadline.weight(.semibold))
+                }
         } else {
-            ArtworkView(url: track.artworkURL(fitting: 44), cornerRadius: 4)
-                .frame(width: 44, height: 44)
+            ArtworkView(
+                url: track.artworkURL(fitting: PlayerStyle.rowArtworkSide),
+                cornerRadius: PlayerStyle.thumbnailRadius,
+                cache: .rowThumbnails
+            ) {
+                LibraryArtwork(id: track.id, symbol: "music.note")
+            }
+            .overlay { SongCoverCue(state: state) }
+            .frame(width: PlayerStyle.rowArtworkSide, height: PlayerStyle.rowArtworkSide)
         }
+    }
+
+    /// Highlights the row before Spotify hears of it, however the song was picked.
+    private func play() {
+        guard let onPlay else { return }
+        selection?.select(.track(track), row: row, on: page)
+        onPlay()
     }
 
     @ViewBuilder
     private var menu: some View {
-        Button("Play", systemImage: "play.fill", action: onPlay)
+        if onPlay != nil {
+            Button("Play", systemImage: "play.fill", action: play)
+        }
         if let moveUp = queueEditing?.moveUp {
             Button("Move Up", systemImage: "arrow.up", action: moveUp)
         }
@@ -154,9 +209,8 @@ struct TrackRow: View {
 
     private var accessibilityLabel: String {
         // A local file may come without an artist.
-        var parts = [track.name, track.artistNames, Self.spokenDuration(ms: track.durationMs)].filter { !$0.isEmpty }
+        var parts = [track.name, track.explicit ? "Explicit" : "", track.artistNames, Self.spokenDuration(ms: track.durationMs)].filter { !$0.isEmpty }
         if let number { parts.insert("Track \(number)", at: 0) }
-        if isPlaying { parts.append("Playing") }
         return parts.joined(separator: ", ")
     }
 
@@ -171,5 +225,21 @@ struct TrackRow: View {
 
     static func spokenDuration(ms: Int) -> String {
         Duration.milliseconds(ms).formatted(.units(allowed: [.hours, .minutes, .seconds], width: .wide))
+    }
+}
+
+/// Makes a row a button for VoiceOver where it plays its song. Otherwise it's text: with neither,
+/// the Mac leaves out its value ("Now playing").
+private struct SpokenPlayAction: ViewModifier {
+    let play: (() -> Void)?
+
+    func body(content: Content) -> some View {
+        if let play {
+            content
+                .accessibilityAddTraits(.isButton)
+                .accessibilityAction(.default, play)
+        } else {
+            content.accessibilityAddTraits(.isStaticText)
+        }
     }
 }

@@ -86,6 +86,8 @@ struct SwipeableTrackRow<MoreTrailing: View>: View {
     var offersLike = true
     /// Runs before playing, queueing or liking (Search remembers the search).
     var onUse: () -> Void = {}
+    /// See `TrackRow.showsCurrentTrack`.
+    var showsCurrentTrack = true
     let onPlay: () -> Void
     /// Moving and removing a song held in the queue's Up Next list, from the menu and VoiceOver.
     var queueEditing: TrackRow.QueueEditing? = nil
@@ -121,6 +123,7 @@ struct SwipeableTrackRow<MoreTrailing: View>: View {
             track: track,
             number: number,
             isPlaying: isPlaying,
+            showsCurrentTrack: showsCurrentTrack,
             onPlay: {
                 onUse()
                 onPlay()
@@ -133,6 +136,7 @@ struct SwipeableTrackRow<MoreTrailing: View>: View {
             if edges.leading.contains(.queue) {
                 Button(action: queue) {
                     Label("Queue", systemImage: "text.line.last.and.arrowtriangle.forward")
+                        .accessibilityLabel("Add to Queue")
                 }
                 .tint(.indigo)
             }
@@ -142,6 +146,7 @@ struct SwipeableTrackRow<MoreTrailing: View>: View {
                 let isLiked = library.savedState(for: track.playURI) == true
                 Button(action: like) {
                     Label(isLiked ? "Liked" : "Like", systemImage: isLiked ? "heart.fill" : "heart")
+                        .accessibilityLabel(isLiked ? "Liked" : "Add to Liked Songs")
                 }
                 .tint(.pink)
             }
@@ -177,6 +182,7 @@ extension SwipeableTrackRow where MoreTrailing == EmptyView {
         isPlaying: Bool = false,
         offersLike: Bool = true,
         onUse: @escaping () -> Void = {},
+        showsCurrentTrack: Bool = true,
         onPlay: @escaping () -> Void
     ) {
         self.init(
@@ -185,6 +191,7 @@ extension SwipeableTrackRow where MoreTrailing == EmptyView {
             isPlaying: isPlaying,
             offersLike: offersLike,
             onUse: onUse,
+            showsCurrentTrack: showsCurrentTrack,
             onPlay: onPlay,
             moreTrailing: { EmptyView() }
         )

@@ -19,6 +19,7 @@ struct QueueView: View {
     @ObservedObject private var playService = PlayService.shared
     @Environment(AppNavigation.self) private var navigation: AppNavigation?
     @Environment(\.isLargeLayout) private var isLarge
+    @Environment(\.colorSchemeContrast) private var contrast
     @State private var errorMessage: String?
     /// The queue's `orderCount` when it was last loaded.
     @State private var loadedOrderCount: Int?
@@ -93,7 +94,7 @@ struct QueueView: View {
     private var header: some View {
         HStack {
             Text("Queue")
-                .font(.headline)
+                .font(PlayerStyle.title)
                 .foregroundStyle(.white)
                 .accessibilityAddTraits(.isHeader)
             Spacer()
@@ -153,14 +154,14 @@ struct QueueView: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
                 sectionTitle("Now Playing")
-                TrackRow(track: current, isPlaying: true) {}
+                TrackRow(track: current, isPlaying: true, onPlay: nil)
                     .padding(.vertical, 6)
                 sectionTitle("Next Up")
                     .padding(.top, 12)
                 if next.isEmpty && !isLoadingSpotify {
                     Text("Nothing queued. Spotify plays more once this ends, depending on your Autoplay setting.")
-                        .font(.subheadline)
-                        .foregroundStyle(.white.opacity(0.6))
+                        .font(PlayerStyle.subtitle)
+                        .foregroundStyle(PlayerStyle.secondaryText(contrast))
                         .padding(.vertical, 6)
                 } else {
                     // The same song can be queued twice, so rows are told apart by position (in
@@ -193,7 +194,7 @@ struct QueueView: View {
                     VStack(alignment: .leading, spacing: 8) {
                         Label(error, systemImage: "exclamationmark.triangle")
                             .font(.footnote)
-                            .foregroundStyle(.white.opacity(0.6))
+                            .foregroundStyle(PlayerStyle.secondaryText(contrast))
                         Button("Try Again") { Task { await load(maxAge: 0) } }
                             .font(.footnote.weight(.semibold))
                             .buttonStyle(.glass)
@@ -217,7 +218,7 @@ struct QueueView: View {
 
     /// A song in Spotify's queue, or one just handed to it: it stays where Spotify has it.
     private func fixedRow(_ row: QueueOrder.Row) -> some View {
-        SwipeableTrackRow(track: row.track) { play(row) }
+        SwipeableTrackRow(track: row.track, showsCurrentTrack: false) { play(row) }
             .padding(.vertical, 6)
     }
 
@@ -253,7 +254,7 @@ struct QueueView: View {
             moveDown: index < songs.count - 1 ? { upNext.moveDown(song.id) } : nil,
             remove: { remove(song) }
         )
-        return SwipeableTrackRow(track: song.track, onPlay: { playHeld(song) }, queueEditing: editing) {
+        return SwipeableTrackRow(track: song.track, showsCurrentTrack: false, onPlay: { playHeld(song) }, queueEditing: editing) {
             Button(role: .destructive) {
                 remove(song)
             } label: {
@@ -265,8 +266,8 @@ struct QueueView: View {
 
     private func sectionTitle(_ title: String) -> some View {
         Text(title)
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(.white.opacity(0.6))
+            .font(.headline)
+            .foregroundStyle(.white)
             .padding(.vertical, 4)
             .accessibilityAddTraits(.isHeader)
     }
@@ -274,7 +275,7 @@ struct QueueView: View {
     private func message(_ text: String) -> some View {
         Text(text)
             .font(.body.weight(.semibold))
-            .foregroundStyle(.white.opacity(0.6))
+            .foregroundStyle(PlayerStyle.secondaryText(contrast))
             .multilineTextAlignment(.center)
             .padding(.horizontal, inset)
             .frame(maxWidth: .infinity, maxHeight: .infinity)

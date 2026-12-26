@@ -17,8 +17,10 @@ struct AlbumView: View {
             switch model.state {
             case .idle, .loading:
                 LoadingStateView()
+                    .browseSurface()
             case .failed(let message):
                 ErrorStateView(message: message) { Task { await model.load() } }
+                    .browseSurface()
             case .loaded:
                 if let album = model.album {
                     AlbumContent(model: model, album: album)
@@ -37,7 +39,8 @@ private struct AlbumContent: View {
     @ObservedObject var model: AlbumPageModel
     let album: SimplifiedAlbum
 
-    @ObservedObject private var player = SpotifyPlayerService.shared
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.miniPlayerHeight) private var miniPlayerHeight
 
     var body: some View {
         List {
@@ -47,62 +50,65 @@ private struct AlbumContent: View {
                 subtitle: album.artistNames,
                 detail: model.detail,
                 placeholderSymbol: "square.stack",
+                artworkID: album.id,
                 onPlay: { Task { await model.play() } },
                 onShuffle: { Task { await model.shuffle() } }
             )
-            .listRowSeparator(.hidden)
-            .listRowBackground(Color.clear)
+            .browseRow()
 
             ForEach(model.discs) { disc in
                 Section {
-                    ForEach(disc.tracks) { item in
-                        TrackRow(
-                            track: item.track,
-                            number: item.number,
-                            isPlaying: player.track?.id == item.track.id
-                        ) {
-                            Task { await model.play(trackAt: item.index) }
-                        }
-                    }
-                } header: {
+                    // A row rather than a section header, which would pin with songs scrolling
+                    // behind its clear background.
                     if model.showsDiscHeaders {
                         Label("Disc \(disc.number)", systemImage: "opticaldisc")
                             .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(PlayerStyle.secondaryText(contrast))
+                            .accessibilityAddTraits(.isHeader)
+                            .browseRow()
+                    }
+                    ForEach(disc.tracks) { item in
+                        TrackRow(track: item.track, number: item.number) {
+                            Task { await model.play(trackAt: item.index) }
+                        }
+                        .browseRow()
                     }
                 }
+                .listSectionSeparator(.hidden)
             }
 
             if model.isLoadingMoreTracks {
                 ProgressView()
+                    .tint(.white)
                     .frame(maxWidth: .infinity)
-                    .listRowSeparator(.hidden)
-                    .listRowBackground(Color.clear)
+                    .browseRow()
                     .accessibilityLabel("Loading more songs")
             } else {
                 if model.canRetryMoreTracks {
                     HStack {
                         Text("Couldn't load all songs")
                             .font(.footnote)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(PlayerStyle.secondaryText(contrast))
                         Spacer()
                         Button("Try Again") {
                             Task { await model.retryRemainingTracks() }
                         }
                         .font(.footnote.weight(.semibold))
+                        .buttonStyle(.glass)
                     }
-                    .listRowSeparator(.hidden)
-                    .listRowBackground(Color.clear)
+                    .browseRow()
                 }
                 if let released = model.releaseDateText {
                     Text(released)
                         .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .listRowSeparator(.hidden)
-                        .listRowBackground(Color.clear)
+                        .foregroundStyle(PlayerStyle.secondaryText(contrast))
+                        .browseRow()
                 }
             }
         }
-        .listStyle(.plain)
+        .contentMargins(.bottom, PlayerStyle.inset + miniPlayerHeight, for: .scrollContent)
+        .fadesAboveMiniPlayer()
+        .browseList()
         .refreshable { await model.load() }
         .toolbar {
             ToolbarItem(placement: .primaryAction) {

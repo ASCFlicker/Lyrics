@@ -16,6 +16,7 @@ struct DevicePicker: View {
     var onClose: () -> Void = {}
 
     @ObservedObject private var player = SpotifyPlayerService.shared
+    @Environment(\.colorSchemeContrast) private var contrast
 
     private var isChoosing: Bool { onChoose != nil }
 
@@ -55,42 +56,69 @@ struct DevicePicker: View {
     @ViewBuilder
     private var content: some View {
         if store.devices.isEmpty {
-            if !store.hasLoaded, let error = store.errorMessage {
-                ErrorStateView(message: error) { Task { await store.refresh(force: true) } }
-            } else if !store.hasLoaded {
-                LoadingStateView()
-            } else {
-                NoDevicesView { await store.refresh(force: true) }
+            Group {
+                if !store.hasLoaded, let error = store.errorMessage {
+                    ErrorStateView(message: error) { Task { await store.refresh(force: true) } }
+                } else if !store.hasLoaded {
+                    LoadingStateView()
+                } else {
+                    NoDevicesView { await store.refresh(force: true) }
+                }
             }
+            .browseSurface()
         } else {
             List {
+                // The notes are rows: a plain list pins section headers and footers over the
+                // devices, with nothing behind them.
                 Section {
+                    if isChoosing {
+                        Text("Nothing is playing on Spotify right now. Choose where to play.")
+                            .font(PlayerStyle.subtitle)
+                            .foregroundStyle(PlayerStyle.secondaryText(contrast))
+                            .browseRow()
+                    }
                     ForEach(store.devices) { device in
                         DeviceRow(device: device, isTransferring: store.isTransferring(to: device))
                             .rowTap { pick(device) }
                             .disabled(!device.canPlay || store.transferringTo != nil)
+                            .browseRow()
                     }
-                } header: {
-                    if isChoosing {
-                        Text("Nothing is playing on Spotify right now. Choose where to play.")
-                    }
-                } footer: {
                     Text("Don't see a device? Open Spotify on it and check it's signed in to the same account.")
+                        .font(.footnote)
+                        .foregroundStyle(PlayerStyle.secondaryText(contrast))
+                        .browseRow()
                 }
+                .listSectionSeparator(.hidden)
 
                 if store.playableDevices.isEmpty {
                     Section {
                         OpenSpotifyButton()
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .browseRow()
                     }
+                    .listSectionSeparator(.hidden)
                 }
 
                 if let error = store.errorMessage {
                     Section {
-                        Label(error, systemImage: "exclamationmark.triangle")
-                            .foregroundStyle(.red)
+                        Label {
+                            Text(error)
+                                .foregroundStyle(.white)
+                        } icon: {
+                            Image(systemName: "exclamationmark.triangle")
+                                .foregroundStyle(.red)
+                        }
+                        .font(.footnote)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(12)
+                        .glassEffect(.regular.tint(.red.opacity(0.25)), in: .rect(cornerRadius: PlayerStyle.coverRadius))
+                        .browseRow()
                     }
+                    .listSectionSeparator(.hidden)
                 }
             }
+            .contentMargins(.bottom, PlayerStyle.inset, for: .scrollContent)
+            .browseList()
             .refreshable { await store.refresh(force: true) }
         }
     }
@@ -109,6 +137,8 @@ struct DevicePicker: View {
             // Playing stays playing and paused stays paused on the new device.
             if await store.transfer(to: device, play: player.isPlaying) {
                 onClose()
+            } else if let error = store.errorMessage {
+                MessageTimer.speak(error)
             }
         }
     }
@@ -119,40 +149,72 @@ struct DeviceRow: View {
     let device: ConnectDevice
     var isTransferring = false
 
-    @ScaledMetric(relativeTo: .title2) private var iconWidth: CGFloat = 36
+    @ScaledMetric(relativeTo: .title2) private var badgeSize: CGFloat = 44
+    @Environment(\.dynamicTypeSize) private var type
+    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
-        HStack(spacing: 14) {
+        // As in `TrackRow`.
+        let layout = type.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout(spacing: PlayerStyle.artworkGap))
+        layout {
             Image(systemName: device.kind.symbolName)
-                .font(.title2)
-                .frame(width: iconWidth)
-                .foregroundStyle(device.isActive ? AnyShapeStyle(.green) : AnyShapeStyle(.secondary))
-            VStack(alignment: .leading, spacing: 2) {
+                .font(.title3.weight(.semibold))
+                .foregroundStyle(device.isActive ? Color.green : .white.opacity(0.85))
+                .frame(width: badgeSize, height: badgeSize)
+                .background(
+                    device.isActive ? Color.green.opacity(0.2) : Color.white.opacity(0.08),
+                    in: .circle
+                )
+                .opacity(device.canPlay ? 1 : 0.5)
+                .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: PlayerStyle.metadataGap) {
                 Text(device.name)
                     .font(.body.weight(device.isActive ? .semibold : .regular))
-                    .foregroundStyle(device.isActive ? AnyShapeStyle(.green) : AnyShapeStyle(.primary))
+                    .foregroundStyle(nameColor)
                 if let detail {
                     Text(detail)
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(PlayerStyle.secondaryText(contrast))
                 }
             }
-            Spacer(minLength: 8)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+
             if isTransferring {
                 ProgressView()
+                    .tint(.white)
             } else if device.isActive {
                 Image(systemName: "checkmark")
                     .font(.body.weight(.semibold))
                     .foregroundStyle(.green)
             }
         }
-        .padding(.vertical, 4)
-        .opacity(device.canPlay ? 1 : 0.5)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .background {
+            RoundedRectangle(cornerRadius: PlayerStyle.coverRadius)
+                .fill(device.isActive ? Color.green.opacity(0.14) : Color.white.opacity(device.canPlay ? 0.06 : 0.03))
+        }
+        .overlay {
+            if device.isActive {
+                RoundedRectangle(cornerRadius: PlayerStyle.coverRadius)
+                    .stroke(.green.opacity(0.35), lineWidth: 1)
+            }
+        }
         .contentShape(.rect)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(device.name)
-            .accessibilityValue([device.isActive ? "Playing" : nil, detail].compactMap { $0 }.joined(separator: ", "))
+        .accessibilityValue([device.isActive ? "Active" : nil, detail].compactMap { $0 }.joined(separator: ", "))
         .accessibilityAddTraits(device.isActive ? .isSelected : [])
+    }
+
+    /// A device that can't play is dimmed, but not so far that why it can't is hard to read.
+    private var nameColor: Color {
+        if device.isActive { return .green }
+        return device.canPlay ? .white : PlayerStyle.secondaryText(contrast)
     }
 
     /// "Listening on", what can't be done, and the volume when Spotify can set it.
@@ -177,16 +239,21 @@ struct DeviceRow: View {
 private struct NoDevicesView: View {
     let refresh: () async -> Void
 
+    @Environment(\.colorSchemeContrast) private var contrast
+
     var body: some View {
         ContentUnavailableView {
             Label("No Devices", systemImage: "speaker.slash")
+                .foregroundStyle(.white)
         } description: {
             Text("Open Spotify on this device or another one, then try again.")
+                .foregroundStyle(PlayerStyle.secondaryText(contrast))
         } actions: {
             OpenSpotifyButton()
             Button("Try Again") { Task { await refresh() } }
                 .buttonStyle(.glass)
         }
+        .fillsPage()
     }
 }
 
@@ -198,7 +265,7 @@ struct OpenSpotifyButton: View {
         } label: {
             Label("Open Spotify", systemImage: "arrow.up.forward.app")
         }
-        .buttonStyle(.glassProminent)
+        .buttonStyle(.greenProminent)
         .tint(.green)
     }
 }

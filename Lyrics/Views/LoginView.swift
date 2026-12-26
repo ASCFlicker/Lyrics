@@ -2,6 +2,8 @@ import SwiftUI
 
 struct LoginView: View {
     @ObservedObject var auth: SpotifyAuthService
+    @Environment(\.colorSchemeContrast) private var contrast
+    @ScaledMetric(relativeTo: .largeTitle) private var titleSize: CGFloat = 44
 
     private let spotifyGreen = Color(red: 0.11, green: 0.73, blue: 0.33)
 
@@ -27,7 +29,20 @@ struct LoginView: View {
             }
             .scrollBounceBehavior(.basedOnSize)
         }
-        .background { MeshBackdrop(colors: MeshBackdrop.spotify) }
+        .background { backdrop }
+    }
+
+    /// The green mesh under the shade the app's other backdrops have, which keeps the text legible.
+    private var backdrop: some View {
+        MeshBackdrop(colors: MeshBackdrop.spotify)
+            .overlay {
+                LinearGradient(
+                    colors: [.black.opacity(BackdropShade.usual.top), .black.opacity(BackdropShade.usual.bottom)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .ignoresSafeArea()
+            }
     }
 
     private var hero: some View {
@@ -37,14 +52,15 @@ struct LoginView: View {
                 .foregroundStyle(.white)
                 .frame(width: 96, height: 96)
                 .glassEffect(.regular.tint(spotifyGreen.opacity(0.35)), in: .rect(cornerRadius: 28))
+                .accessibilityHidden(true)
 
             VStack(spacing: 8) {
                 Text("Lyrics")
-                    .font(.system(size: 44, weight: .bold, design: .rounded))
+                    .font(.system(size: titleSize, weight: .bold, design: .rounded))
                     .foregroundStyle(.white)
                 Text("Synced, line-by-line lyrics for whatever you're playing on Spotify.")
                     .font(.body)
-                    .foregroundStyle(.white.opacity(0.7))
+                    .foregroundStyle(.white.opacity(BackdropShade.textOpacity(0.7, increasedContrast: contrast == .increased)))
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: 300)
             }
@@ -67,26 +83,31 @@ struct LoginView: View {
                 .frame(maxWidth: 300)
                 .padding(.vertical, 6)
             }
-            .buttonStyle(.glassProminent)
+            .buttonStyle(.greenProminent)
             .tint(spotifyGreen)
             .controlSize(.large)
             .disabled(auth.isAuthenticating || !Config.isConfigured)
 
             if !Config.isConfigured {
-                Text("Add your Spotify Client ID to Config.plist before signing in.")
-                    .font(.footnote)
-                    .foregroundStyle(.orange)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: 300)
+                notice("Add your Spotify Client ID to Config.plist before signing in.", tint: .orange)
             }
 
             if let error = auth.lastError {
-                Text(error)
-                    .font(.footnote)
-                    .foregroundStyle(.red)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: 300)
+                notice(error, tint: .red)
             }
         }
+    }
+
+    /// White text on tinted glass: red or orange text is too faint over the green.
+    private func notice(_ text: String, tint: Color) -> some View {
+        Text(text)
+            .font(.footnote)
+            .foregroundStyle(.white)
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .glassEffect(.regular.tint(tint.opacity(0.35)), in: .rect(cornerRadius: PlayerStyle.coverRadius))
+            .frame(maxWidth: 300)
     }
 }

@@ -138,9 +138,9 @@ final class NowPlayingPull {
     var offset: CGFloat = 0
 
     /// Where the player sits: following the pull while it's up, and out of sight below the
-    /// screen, `below` it, while it's down.
-    static func position(isUp: Bool, offset: CGFloat, below: CGFloat) -> CGFloat {
-        isUp ? offset : below
+    /// screen, `below` it, while it's down. When it `fades` (Reduce Motion), it's down in place.
+    static func position(isUp: Bool, offset: CGFloat, below: CGFloat, fades: Bool = false) -> CGFloat {
+        isUp ? offset : fades ? 0 : below
     }
 }
 
@@ -236,11 +236,7 @@ struct AppRouteDestination: View {
     }
 }
 
-extension View {
-    /// Registers the app's routes on a navigation stack. `BrowseStack` does this already. Open
-    /// pages start over with a new sign-in (`SpotifyAuthService.signInGeneration`), which may be
-    /// another account's.
-    func appRouteDestinations(signIn: Int = 0) -> some View {
-        navigationDestination(for: AppRoute.self) { AppRouteDestination(route: $0).id(signIn) }
-    }
+extension EnvironmentValues {
+    /// The page a view is on; `nil` on a section's first page and in Now Playing.
+    @Entry var appRoute: AppRoute?
 }

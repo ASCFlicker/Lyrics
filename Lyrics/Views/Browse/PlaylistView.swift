@@ -25,6 +25,7 @@ struct PlaylistView: View {
     #endif
     /// Asks which songs are in Liked Songs as their rows show, so Like says Like or Liked.
     @State private var likeChecks = LikeCheckBatcher()
+    @Environment(\.miniPlayerHeight) private var miniPlayerHeight
 
     init(id: String, service: PlaylistService? = nil) {
         let service = service ?? .shared
@@ -107,8 +108,10 @@ struct PlaylistView: View {
     private var content: some View {
         if let message = model.state.failureMessage, model.playlist == nil {
             ErrorStateView(message: message) { Task { await model.reload() } }
+                .browseSurface()
         } else if model.playlist == nil {
             LoadingStateView()
+                .browseSurface()
         } else {
             list
         }
@@ -119,17 +122,16 @@ struct PlaylistView: View {
             if let playlist = model.playlist {
                 Section {
                     header(playlist)
-                        .listRowSeparator(.hidden)
-                        .listRowBackground(Color.clear)
+                        .browseRow()
                 }
+                .listSectionSeparator(.hidden)
             }
 
             switch model.state.value {
             case .hiddenBySpotify:
                 if let playlist = model.playlist {
                     PlaylistSongsHiddenView(playlist: playlist)
-                        .listRowSeparator(.hidden)
-                        .listRowBackground(Color.clear)
+                        .browseRow()
                 }
             case .visible where model.entries.isEmpty && model.hasMore:
                 // Removing the last visible song leaves no row to ask for the next page.
@@ -141,16 +143,16 @@ struct PlaylistView: View {
                     }
                 }
                 .frame(maxWidth: .infinity)
-                .listRowSeparator(.hidden)
+                .browseRow()
                 .task { if !model.loadingMoreFailed { await model.loadMore() } }
             case .visible where model.entries.isEmpty:
                 EmptyStateView(title: "No Songs Yet", systemImage: "music.note.list", message: "Add songs from any song's menu with Add to Playlist.")
-                    .listRowSeparator(.hidden)
-                    .listRowBackground(Color.clear)
+                    .browseRow()
             case .visible:
                 Section {
                     ForEach(Array(model.entries.enumerated()), id: \.element.id) { index, entry in
                         row(entry)
+                            .browseRow()
                             .onAppear {
                                 Task { await model.loadMore(after: index) }
                                 if let track = entry.item.track {
@@ -167,11 +169,14 @@ struct PlaylistView: View {
                         Task { await model.loadMore() }
                     }
                 }
+                .listSectionSeparator(.hidden)
             case nil:
                 EmptyView()
             }
         }
-        .listStyle(.plain)
+        .contentMargins(.bottom, PlayerStyle.inset + miniPlayerHeight, for: .scrollContent)
+        .fadesAboveMiniPlayer()
+        .browseList()
         .refreshable { await model.reload() }
     }
 
@@ -192,25 +197,17 @@ struct PlaylistView: View {
 
     private func header(_ playlist: SimplifiedPlaylist) -> some View {
         let canPlay = model.state.value == .visible && !model.entries.isEmpty
-        return VStack(spacing: 8) {
-            CollectionHeader(
-                artworkURL: playlist.images.url(fitting: CollectionHeader.artworkSide),
-                title: playlist.name,
-                subtitle: playlist.owner.map { "By \($0.displayName ?? $0.id)" },
-                detail: detailLine(playlist),
-                placeholderSymbol: "music.note.list",
-                onPlay: canPlay ? { Task { await model.play() } } : nil,
-                onShuffle: canPlay ? { Task { await model.shuffle() } } : nil
-            )
-            if let description = playlist.plainDescription {
-                Text(description)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: 480)
-            }
-        }
-        .frame(maxWidth: .infinity)
+        return CollectionHeader(
+            artworkURL: playlist.images.url(fitting: CollectionHeader.artworkSide),
+            title: playlist.name,
+            subtitle: playlist.owner.map { "By \($0.displayName ?? $0.id)" },
+            detail: detailLine(playlist),
+            description: playlist.plainDescription,
+            placeholderSymbol: "music.note.list",
+            artworkID: playlist.id,
+            onPlay: canPlay ? { Task { await model.play() } } : nil,
+            onShuffle: canPlay ? { Task { await model.shuffle() } } : nil
+        )
     }
 
     private func detailLine(_ playlist: SimplifiedPlaylist) -> String {
@@ -251,18 +248,14 @@ struct PlaylistView: View {
                 }
             }
         case .episode(let episode):
-            PlaylistEpisodeRow(
+            EpisodeRow(
                 episode: episode,
                 swipes: swipes,
                 onPlay: { play(entry) },
                 onRemove: { remove(entry) }
             )
         case nil:
-            Label("Unavailable song", systemImage: "nosign")
-                .font(.body)
-                .foregroundStyle(.secondary)
-                .frame(minHeight: 44)
-                .accessibilityLabel("Unavailable song")
+            PlaylistUnavailableRow()
         }
     }
 
@@ -315,24 +308,56 @@ struct PlaylistView: View {
     }
 }
 
+/// A song Spotify no longer has, laid out like the songs around it.
+private struct PlaylistUnavailableRow: View {
+    @Environment(\.dynamicTypeSize) private var type
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
+        // As in `TrackRow`.
+        let layout = type.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout(spacing: PlayerStyle.artworkGap))
+        layout {
+            ArtworkPlaceholder(symbol: "nosign")
+                .frame(width: 44, height: 44)
+                .clipShape(.rect(cornerRadius: PlayerStyle.thumbnailRadius))
+                // The symbol stays inside its tile.
+                .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+            Text("Unavailable song")
+                .font(.headline)
+                .foregroundStyle(PlayerStyle.secondaryText(contrast))
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Unavailable song")
+    }
+}
+
 /// Shown in place of the songs of a playlist the user neither owns nor collaborates on.
 struct PlaylistSongsHiddenView: View {
     let playlist: SimplifiedPlaylist
+
+    @Environment(\.dynamicTypeSize) private var type
+    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
         VStack(spacing: 12) {
             Text("Spotify only shares the songs of playlists you own or collaborate on. You can still play this one, or open it in Spotify to see what's in it.")
                 .font(.subheadline)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(PlayerStyle.secondaryText(contrast))
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
-            HStack(spacing: 12) {
+            // As in `CollectionHeader`.
+            let layout = type.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 12)) : AnyLayout(HStackLayout(spacing: 12))
+            layout {
                 Button {
                     Task { await PlayService.shared.play(contextURI: playlist.uri) }
                 } label: {
                     Label("Play", systemImage: "play.fill")
                 }
-                .buttonStyle(.glassProminent)
+                .buttonStyle(.greenProminent)
                 OpenInSpotifyButton(playlist: playlist)
                     .buttonStyle(.glass)
             }
@@ -362,76 +387,6 @@ struct OpenInSpotifyButton: View {
                     openURL(web)
                 }
             }
-        }
-    }
-}
-
-/// A podcast episode in a playlist. Swipe it from the left to add it to the queue, as songs
-/// do, and from the right to remove it (`onRemove`, where `swipes` offers it: playlists that
-/// can be edited).
-struct PlaylistEpisodeRow: View {
-    let episode: Episode
-    var swipes = RowSwipes(leading: [.queue])
-    let onPlay: () -> Void
-    var onRemove: () -> Void = {}
-
-    /// Bumped when queueing works or fails, for the haptic.
-    @State private var successes = 0
-    @State private var failures = 0
-
-    var body: some View {
-        HStack(spacing: 12) {
-            ArtworkView(url: (episode.images.isEmpty ? episode.show?.images ?? [] : episode.images).url(fitting: 44), cornerRadius: 4, placeholderSymbol: "mic")
-                .frame(width: 44, height: 44)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(episode.name)
-                    .lineLimit(1)
-                Text(episode.show?.name ?? "Podcast episode")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-            Spacer(minLength: 8)
-            Text(TrackRow.formatDuration(ms: episode.durationMs))
-                .font(.subheadline.monospacedDigit())
-                .foregroundStyle(.secondary)
-        }
-        .contentShape(.rect)
-        // A tap rather than a Button, as in `TrackRow`: a Button also fires when a sideways
-        // swipe lets go inside the row, so swiping to queue or remove would play it.
-        .onTapGesture(perform: onPlay)
-        .contextMenu {
-            Button("Play", systemImage: "play.fill", action: onPlay)
-            Button("Add to Queue", systemImage: "text.line.last.and.arrowtriangle.forward", action: queue)
-            AddToPlaylistMenuItem(uri: episode.uri)
-        }
-        .swipeActions(edge: .leading) {
-            if swipes.leading.contains(.queue) {
-                Button(action: queue) {
-                    Label("Queue", systemImage: "text.line.last.and.arrowtriangle.forward")
-                }
-                .tint(.indigo)
-            }
-        }
-        // A long swipe never removes (`RowSwipes.allowsFullTrailingSwipe`).
-        .swipeActions(edge: .trailing, allowsFullSwipe: swipes.allowsFullTrailingSwipe) {
-            if swipes.trailing.contains(.remove) {
-                Button("Remove", systemImage: "trash", role: .destructive, action: onRemove)
-            }
-        }
-        .sensoryFeedback(.success, trigger: successes)
-        .sensoryFeedback(.error, trigger: failures)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel([episode.name, episode.show?.name ?? "Podcast episode", TrackRow.spokenDuration(ms: episode.durationMs)].joined(separator: ", "))
-        .accessibilityAddTraits(.isButton)
-        .accessibilityAction(.default, onPlay)
-        .accessibilityAction(named: "Add to Queue", queue)
-    }
-
-    private func queue() {
-        Task {
-            let queued = await SongQuickActions().queue(uri: episode.uri)
-            if queued { successes += 1 } else { failures += 1 }
         }
     }
 }
