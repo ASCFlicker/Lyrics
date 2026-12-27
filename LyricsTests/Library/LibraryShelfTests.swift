@@ -9,8 +9,8 @@ struct LibraryShelfTests {
     /// At the largest text sizes a card is as wide as the rows below the shelf, up to 400
     /// points; at the others it's as wide as its cover.
     @Test(arguments: [
-        (DynamicTypeSize.large, 382.0, 96.0),
-        (.xxxLarge, 382, 96),
+        (DynamicTypeSize.large, 382.0, 142.0),
+        (.xxxLarge, 382, 142),
         (.accessibility2, 382, 342),
         (.accessibility5, 320, 280),
         (.accessibility2, 900, 400),

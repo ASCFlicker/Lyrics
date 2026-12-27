@@ -98,12 +98,12 @@ struct NowPlayingPiecesTests {
         let window = await HostedWindow(size: phone) { player(record) }
         defer { window.close() }
 
-        // The top of the buttons, inside the handle's touch area: 200 to 382 across, from 9 down.
-        await window.click(CGPoint(x: 230, y: statusBar + 14))
+        // The top of the buttons, inside the handle's touch area: 200 to 382 across, from 16 down.
+        await window.click(CGPoint(x: 230, y: statusBar + 19))
         #expect(record.events == ["menu"])
         // And the top of the title, 90 to 192 across.
         record.events = []
-        await window.click(CGPoint(x: 165, y: statusBar + 18))
+        await window.click(CGPoint(x: 165, y: statusBar + 24))
         #expect(record.events == ["album"])
     }
 

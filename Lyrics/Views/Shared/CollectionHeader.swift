@@ -42,6 +42,8 @@ struct CollectionHeader: View {
     /// The least width for the small print and the buttons beside it.
     private static let columnWidth: CGFloat = 340
     static let shortArtworkSide: CGFloat = 148
+    /// The least width for the small cover beside the buttons. A small Mac window leaves less next to its sidebar.
+    private static let shortWidth: CGFloat = 300
 
     /// From the artwork's leading edge to Shuffle's trailing one, side by side.
     static let horizontalWidth = artworkSide + PlayerStyle.inset + 268
@@ -71,7 +73,7 @@ struct CollectionHeader: View {
 
     /// A small cover beside the title and the buttons: on a phone it's the songs that need the room.
     private var isShort: Bool {
-        !isWholePage && !isHorizontal && !dynamicTypeSize.isAccessibilitySize
+        !isWholePage && !isHorizontal && !dynamicTypeSize.isAccessibilitySize && (width ?? .infinity) >= Self.shortWidth
     }
 
     /// The cover over the title, and then the small print with the buttons beside it.
