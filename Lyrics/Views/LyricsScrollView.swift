@@ -101,6 +101,7 @@ struct LyricsScrollView: View {
     private var anchor: UnitPoint { UnitPoint(x: 0.5, y: isLow ? 0.37 : 0.3) }
     /// There's little height for them, as on a closed iPhone Duo, whose upper third is one line.
     @State private var isLow = false
+    @State private var resizeChangesWidth = false
     /// The instrumental dots' id, kept apart from line ids, which start at 0.
     private static let dotsID = -1
 
@@ -310,17 +311,18 @@ struct LyricsScrollView: View {
             }
             // Likewise, for the task that waits for a resize to settle.
             .onChange(of: settledResizes) { follow(proxy) }
-            .onChange(of: isLow) { follow(proxy) }
+            .onChange(of: isLow) {
+                if !resizeChangesWidth { follow(proxy) }
+            }
             .scrollPosition($position)
             .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { _, y in
                 offset.y = y
             }
-            // A resize (the album art growing or shrinking, or rotation) keeps the scroll offset,
-            // which would leave the sung line at an edge. Scrolling to the line can't fix that
-            // mid-animation, since it measures the in-between size, so shift the offset by
-            // what keeps the anchor's content at the anchor, gliding along with the resize.
-            // Once it settles, scroll to the line itself, which only moves anything when a new
-            // width rewrapped the lines. Mid-drag the lines stay under the user's finger instead.
+            // A change in height alone keeps the scroll offset, which would leave the sung line
+            // at an edge. Shifting the offset keeps it in place as the album art glides. A change
+            // in width rewraps the lines, so the old offset can be in another part of the song.
+            // Go to the line itself and put it back once the resize settles. Mid-drag the lines
+            // stay under the user's finger.
             //
             // While the user reads, a new width (iPhone Duo folding or unfolding, which changes
             // the type size too) rewraps every line, and the shifted offset would land somewhere
@@ -328,6 +330,8 @@ struct LyricsScrollView: View {
             // again once the resize has settled. Further resizes put back the same one until they
             // scroll again.
             .onGeometryChange(for: CGSize.self) { $0.size } action: { old, new in
+                let changesWidth = old.width > 0 && old.width != new.width
+                resizeChangesWidth = changesWidth
                 isLow = new.height < 440
                 guard old.height > 0, old != new, scrollPhase != .interacting else { return }
                 resizeGeneration += 1
@@ -347,11 +351,14 @@ struct LyricsScrollView: View {
                     }
                     return
                 }
-                withAnimation(.artworkResize) {
-                    position.scrollTo(y: max(0, offset.y + anchor.y * (old.height - new.height)))
+                if changesWidth, canFollow {
+                    follow(proxy, isScrubbing ? nil : .artworkResize)
+                } else {
+                    withAnimation(.artworkResize) {
+                        position.scrollTo(y: max(0, offset.y + anchor.y * (old.height - new.height)))
+                    }
                 }
-                // Timed rather than in the animation's completion, which can come right away, before
-                // the shifted offset has taken hold and wins over the line.
+                // The animation can report completion before the scroll view has applied the resize.
                 Task {
                     for _ in 0..<LyricsResize.followRepeats {
                         try? await Task.sleep(for: LyricsResize.settleDelay)
@@ -522,9 +529,13 @@ struct LyricsScrollView: View {
         onSelect?(line)
     }
 
+    private var canFollow: Bool {
+        !isBrowsing && isSynced && !voiceOverEnabled && !isHeld && held == nil
+    }
+
     /// Keeps the sung line in view, unless the user is reading elsewhere or VoiceOver is on.
     private func follow(_ proxy: ScrollViewProxy, _ animation: Animation? = nil) {
-        guard !isBrowsing, isSynced, !voiceOverEnabled, !isHeld, held == nil else { return }
+        guard canFollow else { return }
         // A line on its way here with the player has to have a place to go to by then.
         scroll(proxy, animated: playerFlight?.quote == nil, animation)
     }
