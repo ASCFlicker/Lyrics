@@ -16,7 +16,6 @@ struct DevicePicker: View {
     var onClose: () -> Void = {}
 
     @ObservedObject private var player = SpotifyPlayerService.shared
-    @Environment(\.colorSchemeContrast) private var contrast
 
     private var isChoosing: Bool { onChoose != nil }
 
@@ -74,7 +73,7 @@ struct DevicePicker: View {
                     if isChoosing {
                         Text("Nothing is playing on Spotify right now. Choose where to play.")
                             .font(PlayerStyle.subtitle)
-                            .foregroundStyle(PlayerStyle.secondaryText(contrast))
+                            .foregroundStyle(.paleInk)
                             .browseRow()
                     }
                     ForEach(store.devices) { device in
@@ -85,7 +84,7 @@ struct DevicePicker: View {
                     }
                     Text("Don't see a device? Open Spotify on it and check it's signed in to the same account.")
                         .font(.footnote)
-                        .foregroundStyle(PlayerStyle.secondaryText(contrast))
+                        .foregroundStyle(.paleInk)
                         .browseRow()
                 }
                 .listSectionSeparator(.hidden)
@@ -103,7 +102,7 @@ struct DevicePicker: View {
                     Section {
                         Label {
                             Text(error)
-                                .foregroundStyle(.white)
+                                .foregroundStyle(.ink)
                         } icon: {
                             Image(systemName: "exclamationmark.triangle")
                                 .foregroundStyle(.red)
@@ -111,7 +110,7 @@ struct DevicePicker: View {
                         .font(.footnote)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(12)
-                        .glassEffect(.regular.tint(.red.opacity(0.25)), in: .rect(cornerRadius: PlayerStyle.coverRadius))
+                        .glassEffect(.regular.tint(.red.opacity(0.25)), in: .rect(cornerRadius: PlayerStyle.boxRadius))
                         .browseRow()
                     }
                     .listSectionSeparator(.hidden)
@@ -150,6 +149,7 @@ struct DeviceRow: View {
     var isTransferring = false
 
     @ScaledMetric(relativeTo: .title2) private var badgeSize: CGFloat = 44
+    @Environment(\.ink) private var ink
     @Environment(\.dynamicTypeSize) private var type
     @Environment(\.colorSchemeContrast) private var contrast
 
@@ -161,10 +161,10 @@ struct DeviceRow: View {
         layout {
             Image(systemName: device.kind.symbolName)
                 .font(.title3.weight(.semibold))
-                .foregroundStyle(device.isActive ? Color.green : .white.opacity(0.85))
+                .foregroundStyle(device.isActive ? ink : .white.opacity(0.85))
                 .frame(width: badgeSize, height: badgeSize)
                 .background(
-                    device.isActive ? Color.green.opacity(0.2) : Color.white.opacity(0.08),
+                    device.isActive ? ink.opacity(0.2) : Color.white.opacity(0.08),
                     in: .circle
                 )
                 .opacity(device.canPlay ? 1 : 0.5)
@@ -177,7 +177,7 @@ struct DeviceRow: View {
                 if let detail {
                     Text(detail)
                         .font(.caption)
-                        .foregroundStyle(PlayerStyle.secondaryText(contrast))
+                        .foregroundStyle(.paleInk)
                 }
             }
             .fixedSize(horizontal: false, vertical: true)
@@ -189,19 +189,19 @@ struct DeviceRow: View {
             } else if device.isActive {
                 Image(systemName: "checkmark")
                     .font(.body.weight(.semibold))
-                    .foregroundStyle(.green)
+                    .foregroundStyle(ink)
             }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
         .background {
-            RoundedRectangle(cornerRadius: PlayerStyle.coverRadius)
-                .fill(device.isActive ? Color.green.opacity(0.14) : Color.white.opacity(device.canPlay ? 0.06 : 0.03))
+            RoundedRectangle(cornerRadius: PlayerStyle.boxRadius)
+                .fill(device.isActive ? ink.opacity(0.14) : Color.white.opacity(device.canPlay ? 0.06 : 0.03))
         }
         .overlay {
             if device.isActive {
-                RoundedRectangle(cornerRadius: PlayerStyle.coverRadius)
-                    .stroke(.green.opacity(0.35), lineWidth: 1)
+                RoundedRectangle(cornerRadius: PlayerStyle.boxRadius)
+                    .stroke(ink.opacity(0.35), lineWidth: 1)
             }
         }
         .contentShape(.rect)
@@ -213,7 +213,7 @@ struct DeviceRow: View {
 
     /// A device that can't play is dimmed, but not so far that why it can't is hard to read.
     private var nameColor: Color {
-        if device.isActive { return .green }
+        if device.isActive { return ink }
         return device.canPlay ? .white : PlayerStyle.secondaryText(contrast)
     }
 
@@ -239,15 +239,13 @@ struct DeviceRow: View {
 private struct NoDevicesView: View {
     let refresh: () async -> Void
 
-    @Environment(\.colorSchemeContrast) private var contrast
-
     var body: some View {
         ContentUnavailableView {
             Label("No Devices", systemImage: "speaker.slash")
-                .foregroundStyle(.white)
+                .foregroundStyle(.ink)
         } description: {
             Text("Open Spotify on this device or another one, then try again.")
-                .foregroundStyle(PlayerStyle.secondaryText(contrast))
+                .foregroundStyle(.paleInk)
         } actions: {
             OpenSpotifyButton()
             Button("Try Again") { Task { await refresh() } }
@@ -265,7 +263,7 @@ struct OpenSpotifyButton: View {
         } label: {
             Label("Open Spotify", systemImage: "arrow.up.forward.app")
         }
-        .buttonStyle(.greenProminent)
+        .buttonStyle(.lightProminent)
         .tint(.green)
     }
 }
@@ -296,7 +294,7 @@ enum SpotifyApp {
 }
 
 /// The device button beside the song on Now Playing and in the mini player. It opens the
-/// picker, and when another device is playing it turns green and, where there's room, names
+/// picker, and when another device is playing it takes the song's color and, where there's room, names
 /// it ("Living Room"). On iPhone it stays an icon, as a name would squeeze the song's title.
 struct DeviceButton: View {
     enum Style {
@@ -304,32 +302,25 @@ struct DeviceButton: View {
         case plain
         /// A glass circle (a capsule with a device name), matching Now Playing's header buttons.
         case glass
-        /// An item in a system toolbar: a symbol and a title, so the system can show it down
-        /// the side of iPhone Duo's screen, across a bar, or in its overflow menu.
-        case toolbar
     }
 
     var style: Style = .plain
     /// Whether the picker shows, when the view around the button presents it rather than the
-    /// button. Now Playing does: its button moves between the header and the side toolbar as
-    /// iPhone Duo turns, and a picker the button presented would close with the old button.
+    /// button. Now Playing does: its header's button isn't in every layout, and a picker the button
+    /// presented would close with it.
     var picker: Binding<Bool>? = nil
     /// Whether there's room for the device's name here, in a layout large enough to show it.
     var hasRoomForName = true
 
+    @Environment(\.ink) private var ink
     @ObservedObject private var store = DeviceStore.shared
-    @ObservedObject private var player = SpotifyPlayerService.shared
     @State private var isPickerShown = false
     @Environment(\.isLargeLayout) private var isLargeLayout
-
-    /// How often the devices are listed again while the button is on screen. The store skips
-    /// a refresh when another button just did one.
-    private static let refreshInterval: Duration = .seconds(30)
 
     var body: some View {
         let remote = store.remoteActiveDevice
         let name = Self.shownName(of: remote, isLargeLayout: isLargeLayout && hasRoomForName)
-        styled(button(remote: remote, name: name), hasName: name != nil)
+        styled(labelledButton(remote: remote, name: name), hasName: name != nil)
             .accessibilityLabel("Devices")
             .accessibilityValue(remote.map { "Playing on \($0.name)" } ?? "")
             .accessibilityHint("Chooses where Spotify plays")
@@ -339,19 +330,7 @@ struct DeviceButton: View {
                 DevicePicker(store: store, onClose: { isPickerShown = false })
                     .presentationDetents([.medium, .large])
             }
-            // A new song is a good moment to check, as playback may have moved with it, and so is
-            // coming back on screen. A hidden window doesn't end this by itself.
-            .task(id: RefreshKey(trackID: player.track?.id, isOutOfSight: player.isOutOfSight)) {
-                while !Task.isCancelled, Self.refreshes(isSignedIn: Self.canAskSpotify, isOutOfSight: player.isOutOfSight) {
-                    await store.refresh()
-                    try? await Task.sleep(for: Self.refreshInterval)
-                }
-            }
-    }
-
-    private struct RefreshKey: Equatable {
-        let trackID: String?
-        let isOutOfSight: Bool
+            .refreshesDevices()
     }
 
     /// Whether to keep the list fresh: someone is signed in, and the button can be seen (the
@@ -361,23 +340,9 @@ struct DeviceButton: View {
     }
 
     /// The playing device's name, on iPad and in Mac windows with room for it. iPhones, narrow
-    /// iPad split views and small Mac windows get the green icon alone.
+    /// iPad split views and small Mac windows get the colored icon alone.
     static func shownName(of remote: ConnectDevice?, isLargeLayout: Bool) -> String? {
         isLargeLayout ? remote?.name : nil
-    }
-
-    @ViewBuilder
-    private func button(remote: ConnectDevice?, name: String?) -> some View {
-        if style == .toolbar {
-            Button {
-                showPicker()
-            } label: {
-                Label("Devices", systemImage: remote?.kind.symbolName ?? "hifispeaker.2")
-            }
-            .tint(Tint(style: style, remote: remote).color)
-        } else {
-            labelledButton(remote: remote, name: name)
-        }
     }
 
     private func showPicker() {
@@ -402,7 +367,7 @@ struct DeviceButton: View {
                         .atMost(width: 120)
                 }
             }
-            .foregroundStyle(Tint(style: style, remote: remote).shapeStyle)
+            .foregroundStyle(Tint(style: style, remote: remote).shapeStyle(ink: ink))
             .frame(minWidth: style == .glass ? 24 : 44, minHeight: style == .glass ? 24 : 44)
             .contentShape(.rect)
         }
@@ -418,46 +383,70 @@ struct DeviceButton: View {
                 .buttonStyle(.glass)
                 .buttonBorderShape(hasName ? .capsule : .circle)
                 .controlSize(.large)
-        case .toolbar:
-            button
         }
     }
 
-    /// Green while another device plays; otherwise grey in the mini player and white on Now
-    /// Playing's glass or toolbar, like the buttons beside it.
+    /// In the mini player, the song's color while another device plays and grey otherwise. White on
+    /// Now Playing's glass, like the buttons beside it: there the device's name has it,
+    /// under the song's progress.
     enum Tint: Equatable {
-        case green, white, secondary
+        case ink, white, secondary
 
         init(style: Style, remote: ConnectDevice?) {
-            if remote != nil {
-                self = .green
+            if style != .plain {
+                self = .white
             } else {
-                self = style == .plain ? .secondary : .white
+                self = remote == nil ? .secondary : .ink
             }
         }
 
-        /// For a toolbar item, which takes a tint rather than a foreground style.
-        var color: Color? {
+        func shapeStyle(ink: Color) -> AnyShapeStyle {
             switch self {
-            case .green: .green
-            case .white, .secondary: nil
-            }
-        }
-
-        var shapeStyle: AnyShapeStyle {
-            switch self {
-            case .green: AnyShapeStyle(.green)
+            case .ink: AnyShapeStyle(ink)
             case .white: AnyShapeStyle(.white)
             case .secondary: AnyShapeStyle(.secondary)
             }
         }
     }
 
-    private static var canAskSpotify: Bool {
+    fileprivate static var canAskSpotify: Bool {
         #if DEBUG
         if DemoSong.isActive { return true }
         #endif
         return SpotifyAuthService.shared.isAuthenticated
+    }
+}
+
+extension View {
+    /// Keeps the device playing up to date while this is on screen.
+    func refreshesDevices() -> some View {
+        modifier(DevicesRefresh())
+    }
+}
+
+private struct DevicesRefresh: ViewModifier {
+    @ObservedObject private var player = SpotifyPlayerService.shared
+
+    /// How often the devices are listed again. The store skips a refresh when another view just
+    /// did one.
+    private static let interval: Duration = .seconds(30)
+
+    private struct Key: Equatable {
+        let trackID: String?
+        let isOutOfSight: Bool
+    }
+
+    func body(content: Content) -> some View {
+        content
+            // A new song is a good moment to check, as playback may have moved with it, and so is
+            // coming back on screen. A hidden window doesn't end this by itself.
+            .task(id: Key(trackID: player.track?.id, isOutOfSight: player.isOutOfSight)) {
+                while !Task.isCancelled,
+                      DeviceButton.refreshes(isSignedIn: DeviceButton.canAskSpotify, isOutOfSight: player.isOutOfSight) {
+                    await DeviceStore.shared.refresh()
+                    try? await Task.sleep(for: Self.interval)
+                }
+            }
     }
 }
 

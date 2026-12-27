@@ -22,6 +22,29 @@ struct LyricsScrollView: View {
     var footer: String?
     /// While paused, lines scrolled to stay clear until playback resumes.
     var isPlaying = true
+    /// The song's position is being dragged, and the lyrics go along even if they were being read.
+    var isScrubbing = false
+    /// The song, whose lines can be kept.
+    var track: Track? = nil
+    /// The controls under the lyrics have gone for now, and the lyrics go on down to the foot of the screen.
+    /// They reach down there all the time, as their safe area says, but fade out before the controls.
+    var hasControlsAway = false
+    /// Brings those back.
+    var bringControls: () -> Void = {}
+    /// A line is pulled far enough to be kept, or no longer. The controls make way for the ones after it.
+    var onPull: (Bool) -> Void = { _ in }
+    /// The tip about keeping lines comes up, with buttons, and goes.
+    var onTip: (Bool) -> Void = { _ in }
+    /// The lyrics are on the screen, for a tip about them to show.
+    var offersTips = false
+    /// Where the line being sung is on the screen, for the mini player's to turn into (`CoverFlight`);
+    /// nil while something covers it.
+    var flight: Flight? = nil
+
+    struct Flight {
+        let space: CoordinateSpace
+        let offset: CGSize
+    }
 
     @Environment(\.isLargeLayout) private var isLarge
     /// VoiceOver reads the line its focus is on, and following the song would scroll that
@@ -41,23 +64,63 @@ struct LyricsScrollView: View {
     @State private var settledResizes = 0
     /// The lines on screen, kept in a box so scrolling doesn't redraw the view.
     @State private var visibleLines = VisibleLyricLines()
+    @State private var hold = LyricHold()
+    /// What was being sung as a line was taken hold of, or as the player set off for the mini player. The
+    /// lyrics stay as they were until that's over.
+    @State private var held: Held?
+    /// One more each time that's over.
+    @State private var releases = 0
+    @State private var pointingOut: Task<Void, Never>?
+    /// When the lyrics last went to another line.
+    @State private var lastScroll = ContinuousClock.now
+    @Environment(CoverFlight.self) private var playerFlight: CoverFlight?
+    @State private var showsHint = false
+    @ObservedObject private var playService = PlayService.shared
+    @AppStorage("lyrics.knowsKeeping") private var knowsKeeping = false
+    @Environment(NowPlayingArtwork.self) private var artwork: NowPlayingArtwork?
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private struct Held {
+        let lines: Range<Int>
+        let instrumentalBreak: InstrumentalBreak?
+    }
+
+    private var isHeld: Bool { hold.isBusy || playerFlight?.isMoving == true }
+
+    /// The lines shown as being sung.
+    private var shown: Range<Int> { held?.lines ?? current }
+
+    private static let space = NamedCoordinateSpace.named("lyrics")
 
     private final class Offset {
         var y: CGFloat = 0
     }
 
-    /// Keeps the sung line a little above center.
-    private static let anchor = UnitPoint(x: 0.5, y: 0.38)
+    /// Keeps the sung line in the upper third, with the one before it in sight above.
+    private var anchor: UnitPoint { UnitPoint(x: 0.5, y: isLow ? 0.37 : 0.3) }
+    /// There's little height for them, as on a closed iPhone Duo, whose upper third is one line.
+    @State private var isLow = false
     /// The instrumental dots' id, kept apart from line ids, which start at 0.
     private static let dotsID = -1
+
+    /// Where a line is, to scroll to. Not the line itself, whose menu takes it out of the list, and gives it
+    /// back only some time after closing.
+    private struct Spot: Hashable {
+        let line: Int
+    }
+
     /// How long lines stay clear after the user stops scrolling, before the view returns to
     /// the sung line.
     private static let browsingLinger: Duration = .seconds(5)
 
     var body: some View {
+        let verseStarts = Self.verseStarts(in: lines), verseGap: CGFloat = isLarge ? 30 : 22
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: isLarge ? 32 : 24) {
+                // All of them at once, or the ones far off would have no place to go to as the song is
+                // scrubbed.
+                VStack(alignment: .leading, spacing: isLarge ? 16 : 13) {
                     ForEach(rows) { row in
                         switch row {
                         case .dots(let instrumentalBreak):
@@ -67,22 +130,29 @@ struct LyricsScrollView: View {
                                 isPlaying: isPlaying,
                                 isLarge: isLarge
                             )
-                            .id(Self.dotsID)
+                            .id(Spot(line: Self.dotsID))
+                            .padding(.top, verseStarts.contains(instrumentalBreak.nextIndex) ? verseGap : 0)
                             .transition(.opacity)
                         case .line(let index, let line):
                             let canSelect = line.isSynced && onSelect != nil
+                            let isKept = track.map { KeptLines.shared.isKept(line.text, of: $0) } ?? false
+                            // Plain lyrics have no sung line, so every line shows clearly.
+                            // Further off they're all alike, and needn't be drawn again for every line.
+                            let offset = line.isSynced ? min(max(distance(of: index), -2), 3) : 0
                             LyricLineView(
-                                text: line.text,
+                                text: line.text.typeset,
                                 romanized: romanized[line.id],
                                 translated: translated[line.id],
                                 isTranslating: translating.contains(line.id),
                                 seed: line.id,
-                                // Plain lyrics have no sung line, so every line shows clearly.
-                                offset: line.isSynced ? distance(of: index) : 0,
+                                offset: offset,
                                 isLarge: isLarge,
-                                isBrowsing: isBrowsing
+                                isBrowsing: isBrowsing,
+                                isScrubbing: isScrubbing,
+                                isPulled: hold.pulled?.contains(index) == true,
+                                isKept: isKept,
+                                flight: line.isSynced && index == shown.first && !isBrowsing ? flight : nil
                             )
-                            .id(line.id)
                             .onScrollVisibilityChange(threshold: 0.5) { visibleLines.update(line.id, isVisible: $0) }
                             // A row that a jump leaves behind goes away without a visibility change.
                             .onDisappear { visibleLines.update(line.id, isVisible: false) }
@@ -90,9 +160,15 @@ struct LyricsScrollView: View {
                             .onTapGesture { select(line) }
                             // One element per line, read with its romanization and translation.
                             .accessibilityElement(children: .combine)
+                            .accessibilityValue(isKept ? "Kept" : "")
                             .accessibilityAddTraits(canSelect ? .isButton : [])
                             .accessibilityHint(canSelect ? "Plays from this line" : "")
                             .accessibilityAction { select(line) }
+                            .modifier(KeepsLine(line: line, track: track, hold: hold))
+                            .modifier(PulledLine(index: index, hold: hold, isInSight: isInSight(index)))
+                            .onGeometryChange(for: CGRect.self, of: { $0.frame(in: Self.space) }) { hold.frames[index] = $0 }
+                            .background { Color.clear.id(Spot(line: line.id)) }
+                            .padding(.top, verseStarts.contains(index) && shownBreak?.nextIndex != index ? verseGap : 0)
                         }
                     }
 
@@ -105,16 +181,92 @@ struct LyricsScrollView: View {
                 }
                 .padding(.horizontal, Self.lineInset(isLarge: isLarge))
                 .padding(.vertical, 160)
+                .background {
+                    PullBand(hold: hold)
+                    KeptMarks(
+                        marks: marks, hold: hold, scale: LyricLineView.scale(isLarge: isLarge),
+                        animation: LyricLineView.animation(isScrubbing: isScrubbing)
+                    )
+                    // Words on their way here would cross the mark beside their place.
+                    .animation(.easeOut(duration: 0.25)) { $0.opacity(playerFlight?.isBringingQuote == true ? 0 : 1) }
+                }
+                .coordinateSpace(Self.space)
+                #if os(iOS)
+                .contentShape(.rect)
+                .onTapGesture(perform: bringControls)
+                .gesture(SidewaysPull(space: Self.space, began: beginPull, moved: { hold.move($0, to: $1.y) }, ended: endPull))
+                .sensoryFeedback(.impact(weight: .medium), trigger: hold.isSet) { $1 }
+                .sensoryFeedback(.selection, trigger: hold.pulled?.upperBound) { $0 != nil && $1 != nil }
+                #endif
                 // The lines below slide to make room for the dots, and back once the break ends.
-                .animation(.spring(response: 0.5, dampingFraction: 0.85), value: instrumentalBreak)
+                .animation(.spring(response: 0.5, dampingFraction: 0.85), value: shownBreak)
             }
             .scrollIndicators(.hidden)
-            .mask(edgeFade)
+            .mask(alignment: .top) { edgeFade }
+            // What sliding a line does, while it does it, in the place of the tip that says to.
+            .overlay(alignment: .bottomLeading) {
+                ZStack(alignment: .bottomLeading) {
+                    if showsHint, !hasMessage, pullNote == nil {
+                        KeepHint(keep: keepsShown ? keepShown : nil) { knowsKeeping = true }
+                            .transition(reduceMotion ? .opacity : .offset(y: 10).combined(with: .opacity))
+                    }
+                }
+                .padding(.leading, Self.lineInset(isLarge: isLarge) - 6)
+                .padding(.bottom, 14)
+                .animation(.easeOut(duration: 0.18), value: pullNote == nil)
+            }
+            .overlay(alignment: .bottomLeading) {
+                ZStack(alignment: .bottomLeading) {
+                    if let pullNote { KeepNote(text: pullNote).transition(.opacity) }
+                }
+                .padding(.leading, Self.lineInset(isLarge: isLarge) - 6)
+                .padding(.bottom, 14)
+                // Once the controls have left, and gone before the message about what it did.
+                .animation(pullNote == nil ? .easeOut(duration: 0.08) : .easeOut(duration: 0.18).delay(0.15), value: pullNote)
+                .modifier(AtFootOfScreen())
+            }
+            .onChange(of: hold.isSet && !hold.isShowingHow) { onPull($1) }
+            .onDisappear { onPull(false) }
+            .onChange(of: showsHint) { onTip($1) }
+            .onDisappear { onTip(false) }
+            .modifier(tips)
+            .onChange(of: arrival, initial: true) {
+                guard let arrival, let line = KeptLines.shared.arriving else { return }
+                KeptLines.shared.arriving = nil
+                pointingOut?.cancel()
+                let place = arrival...min(arrival + line.parts.count - 1, lines.count - 1)
+                // In its own time, however soon the next line is sung.
+                pointingOut = Task {
+                    // The player is on its way up, with the mini player's line.
+                    try? await Task.sleep(for: .seconds(0.6))
+                    guard !Task.isCancelled else { return }
+                    await hold.pointOut(place)
+                }
+            }
+            .onChange(of: isHeld) {
+                guard !isHeld else {
+                    if held == nil { held = Held(lines: current, instrumentalBreak: instrumentalBreak) }
+                    return
+                }
+                // Once a kept line is let go of, a moment to see what became of it, and on to the line
+                // that's sung by now.
+                Task {
+                    try? await Task.sleep(for: .seconds(0.45))
+                    guard !isHeld else { return }
+                    held = nil
+                    releases += 1
+                }
+            }
+            // Apart, since what's being sung may have changed in that moment.
+            .onChange(of: releases) { follow(proxy, .smooth(duration: 0.85)) }
             .onAppear { scroll(proxy, animated: false) }
             .onChange(of: current) { follow(proxy) }
-            .onChange(of: instrumentalBreak) { follow(proxy) }
+            .onChange(of: shownBreak) { follow(proxy) }
             .onChange(of: lines) {
+                held = nil
+                pointingOut?.cancel()
                 visibleLines.clear()
+                hold.frames = [:]
                 stopBrowsing(proxy, animated: false)
             }
             // Romanization and translation change the lines' heights, which pushes the sung line
@@ -142,10 +294,14 @@ struct LyricsScrollView: View {
             }
             .onChange(of: isPlaying) {
                 if isPlaying && isBrowsing {
-                    scheduleBrowsingEnd(proxy)
+                    // With a finger on them still, once that's gone.
+                    if scrollPhase == .idle { scheduleBrowsingEnd(proxy) }
                 } else {
                     browsingEnd?.cancel()
                 }
+            }
+            .onChange(of: isScrubbing) {
+                if isScrubbing, isBrowsing { stopBrowsing(proxy, animated: true) }
             }
             // Here rather than in the linger's task, which holds the view as it was when the
             // user let go, so this goes to the line sung now.
@@ -154,6 +310,7 @@ struct LyricsScrollView: View {
             }
             // Likewise, for the task that waits for a resize to settle.
             .onChange(of: settledResizes) { follow(proxy) }
+            .onChange(of: isLow) { follow(proxy) }
             .scrollPosition($position)
             .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { _, y in
                 offset.y = y
@@ -171,12 +328,13 @@ struct LyricsScrollView: View {
             // again once the resize has settled. Further resizes put back the same one until they
             // scroll again.
             .onGeometryChange(for: CGSize.self) { $0.size } action: { old, new in
+                isLow = new.height < 440
                 guard old.height > 0, old != new, scrollPhase != .interacting else { return }
                 resizeGeneration += 1
                 let currentResize = resizeGeneration
                 if LyricsResize.keepsReadingLine(isBrowsing: isBrowsing, old: old, new: new),
                    let line = visibleLines.holdReadingLine() {
-                    proxy.scrollTo(line, anchor: LyricsResize.readingAnchor)
+                    proxy.scrollTo(Spot(line: line), anchor: LyricsResize.readingAnchor)
                     Task {
                         try? await Task.sleep(for: LyricsResize.settleDelay)
                         if LyricsResize.repeatsScroll(
@@ -184,13 +342,13 @@ struct LyricsScrollView: View {
                             isBrowsing: isBrowsing,
                             scrollPhase: scrollPhase
                         ) {
-                            proxy.scrollTo(line, anchor: LyricsResize.readingAnchor)
+                            proxy.scrollTo(Spot(line: line), anchor: LyricsResize.readingAnchor)
                         }
                     }
                     return
                 }
                 withAnimation(.artworkResize) {
-                    position.scrollTo(y: max(0, offset.y + Self.anchor.y * (old.height - new.height)))
+                    position.scrollTo(y: max(0, offset.y + anchor.y * (old.height - new.height)))
                 }
                 // Timed rather than in the animation's completion, which can come right away, before
                 // the shifted offset has taken hold and wins over the line.
@@ -210,8 +368,7 @@ struct LyricsScrollView: View {
         case dots(InstrumentalBreak)
         case line(index: Int, LyricLine)
 
-        /// The dots get a list id of their own, so scrolling to them works even before the lazy
-        /// stack has built their row (a seek into a break far down the song, say).
+        /// The dots get a list id of their own, to be scrolled to.
         var id: Int {
             switch self {
             case .dots: LyricsScrollView.dotsID
@@ -222,10 +379,16 @@ struct LyricsScrollView: View {
 
     private var rows: [Row] {
         var rows = lines.enumerated().map { Row.line(index: $0.offset, $0.element) }
-        if let instrumentalBreak, lines.indices.contains(instrumentalBreak.nextIndex) {
-            rows.insert(.dots(instrumentalBreak), at: instrumentalBreak.nextIndex)
+        if let shownBreak, lines.indices.contains(shownBreak.nextIndex) {
+            rows.insert(.dots(shownBreak), at: shownBreak.nextIndex)
         }
         return rows
+    }
+
+    /// None while the lyrics go by under a finger: the dots would come and go between the lines.
+    private var shownBreak: InstrumentalBreak? {
+        if let held { return held.instrumentalBreak }
+        return isScrubbing ? nil : instrumentalBreak
     }
 
     /// Plain lyrics have no sung line to return to, so they stay wherever the user scrolls them.
@@ -236,26 +399,134 @@ struct LyricsScrollView: View {
     /// How far line `index` is from the sung lines: negative once sung, 0 while being sung,
     /// positive still to come. Between lines, the next one to be sung is 1.
     private func distance(of index: Int) -> Int {
-        if index < current.lowerBound { return index - current.lowerBound }
-        return current.contains(index) ? 0 : index - current.upperBound + 1
+        // Under a finger there's always a line lit: between two, the one that comes next.
+        if isScrubbing, shown.isEmpty { return index - anchorIndex }
+        if index < shown.lowerBound { return index - shown.lowerBound }
+        return shown.contains(index) ? 0 : index - shown.upperBound + 1
+    }
+
+    /// Those sung a while ago are gone, and leave taps to what's behind them.
+    private func isInSight(_ index: Int) -> Bool {
+        guard lines[index].isSynced else { return true }
+        let offset = min(max(distance(of: index), -2), 3)
+        return LyricLineLook(
+            offset: offset, isBrowsing: isBrowsing, isScrubbing: isScrubbing, increasedContrast: contrast == .increased
+        ).opacity > 0
     }
 
     /// The line kept at the anchor: the first one being sung, or the next one between lines
     /// (the last line once they've all been sung).
     private var anchorIndex: Int {
-        min(current.lowerBound, lines.count - 1)
+        min(shown.lowerBound, lines.count - 1)
+    }
+
+    /// The first lines of the verses after the first one: the lyrics mark where the line before them ends.
+    /// None where that's marked for so many that it can't be verses.
+    static func verseStarts(in lines: [LyricLine]) -> Set<Int> {
+        let starts = lines.indices.dropFirst().filter { index in
+            lines[index - 1].endTime.map { lines[index].time > $0 } ?? false
+        }
+        return starts.count * 3 > lines.count ? [] : Set(starts)
+    }
+
+    /// Where the words start that are kept, or on their way to that.
+    private var marks: [KeptMarks.Mark] {
+        guard let track else { return [] }
+        let kept = KeptLines.shared
+        return lines.indices.compactMap { index in
+            let line = lines[index]
+            let isKept = kept.isKept(line.text, of: track)
+            let isPulled = hold.pulled?.contains(index) == true
+            // Kept already, it loses it.
+            guard isPulled && hold.isSet ? !isKept || hold.pulled?.count != 1 : isKept else { return nil }
+            // One for those kept together.
+            let goesOn = isPulled && hold.isSet ? index != hold.pulled?.lowerBound
+                : !kept.isFirst(line.text, of: track) && index > 0
+                    && kept.isKept(lines[index - 1].text, of: track) && !kept.isLast(lines[index - 1].text, of: track)
+            if goesOn { return nil }
+            let offset = line.isSynced ? min(max(distance(of: index), -2), 3) : 0
+            let look = LyricLineLook(
+                offset: offset, isBrowsing: isBrowsing, isScrubbing: isScrubbing, increasedContrast: contrast == .increased
+            )
+            return .init(
+                index: index, offset: offset, opacity: isPulled ? 1 : look.markOpacity * (hold.pulled == nil ? 1 : 0.4),
+                isInTheWay: offset <= 0 && !isBrowsing
+            )
+        }
+    }
+
+    /// What letting go of the lines pulled aside will do.
+    private var pullNote: String? {
+        guard hold.isSet, !hold.isShowingHow, let pulled = hold.pulled, let track, lines.indices.contains(pulled.lowerBound) else { return nil }
+        if pulled.count > 1 { return "Let go to keep \(pulled.count) lines" }
+        return KeptLines.shared.isKept(lines[pulled.lowerBound].text, of: track)
+            ? "Let go to remove, or slide down for more" : "Let go to keep, or slide down for more"
+    }
+
+    /// One of playback's is where the notes are.
+    private var hasMessage: Bool { playService.errorMessage != nil || playService.confirmation != nil }
+
+    /// Where the line is that was played from its own page, once the song has got there.
+    private var arrival: Int? {
+        guard offersTips, let line = KeptLines.shared.arriving, line.trackURI == track?.playURI else { return nil }
+        return current.first { lines.indices.contains($0) && lines[$0].text == line.parts.first }
+    }
+
+    private var needsHint: Bool {
+        offersTips && track != nil && isSynced && !knowsKeeping && KeptLines.shared.lines.isEmpty
+    }
+
+    private var tips: LyricTips {
+        LyricTips(
+            isNeeded: needsHint, line: isBrowsing ? nil : shown.first, offers: keepsShown, hold: hold, isShown: $showsHint
+        )
+    }
+
+    /// There's a line being sung to keep from the tip about it.
+    private var keepsShown: Bool {
+        track != nil && shown.first.map { lines.indices.contains($0) && lines[$0] != .instrumental } == true
+    }
+
+    private func keepShown() {
+        guard let track, let index = shown.first, lines.indices.contains(index) else { return }
+        KeepsLine.keep([lines[index]], of: track, look: artwork)
+    }
+
+    private func beginPull(at place: CGPoint) {
+        guard track != nil, let index = hold.line(at: place.y), lines.indices.contains(index), lines[index] != .instrumental,
+              // Not from the credits, or the room under them.
+              hold.frames[index]?.insetBy(dx: 0, dy: -16).contains(CGPoint(x: hold.frames[index]?.midX ?? 0, y: place.y)) == true,
+              isInSight(index)
+        else { return }
+        hold.begin(index)
+    }
+
+    /// Kept already, it's let go of.
+    private func endPull(isDone: Bool) {
+        if isDone, hold.isSet, let pulled = hold.pulled, let track, lines.indices.contains(pulled.upperBound) {
+            let lines = lines[pulled].filter { $0 != .instrumental }
+            if lines.count == 1, KeptLines.shared.isKept(lines[0].text, of: track) {
+                KeepsLine.remove(lines[0], of: track)
+            } else {
+                KeepsLine.keep(lines, of: track, look: artwork)
+            }
+        }
+        if hold.pulled != nil { hold.end() }
     }
 
     /// Plays from `line`, when it's synced and playback can be controlled.
     private func select(_ line: LyricLine) {
+        // With the controls away, a tap is for them, wherever it is.
+        if hasControlsAway { return bringControls() }
         guard line.isSynced else { return }
         onSelect?(line)
     }
 
     /// Keeps the sung line in view, unless the user is reading elsewhere or VoiceOver is on.
-    private func follow(_ proxy: ScrollViewProxy) {
-        guard !isBrowsing, isSynced, !voiceOverEnabled else { return }
-        scroll(proxy, animated: true)
+    private func follow(_ proxy: ScrollViewProxy, _ animation: Animation? = nil) {
+        guard !isBrowsing, isSynced, !voiceOverEnabled, !isHeld, held == nil else { return }
+        // A line on its way here with the player has to have a place to go to by then.
+        scroll(proxy, animated: playerFlight?.quote == nil, animation)
     }
 
     private func scheduleBrowsingEnd(_ proxy: ScrollViewProxy) {
@@ -276,9 +547,9 @@ struct LyricsScrollView: View {
         scroll(proxy, animated: animated)
     }
 
-    private func scroll(_ proxy: ScrollViewProxy, animated: Bool) {
+    private func scroll(_ proxy: ScrollViewProxy, animated: Bool, _ animation: Animation? = nil) {
         let id: Int
-        if instrumentalBreak != nil {
+        if shownBreak != nil {
             // The dots stand in for the next line until it starts.
             id = Self.dotsID
         } else {
@@ -287,38 +558,105 @@ struct LyricsScrollView: View {
             id = lines[index].id
         }
         if animated {
-            withAnimation(.spring(response: 0.6, dampingFraction: 0.9)) {
-                proxy.scrollTo(id, anchor: Self.anchor)
+            // Under a finger they keep up with it, and with a quick one that takes all but jumping: slower, the
+            // line that's there would still be below the screen when the next one is.
+            let isQuick = isScrubbing && lastScroll.duration(to: .now) < .seconds(0.15)
+            lastScroll = .now
+            withAnimation(animation ?? (isQuick ? .linear(duration: 0.05) : isScrubbing ? .smooth(duration: 0.2) : .spring(response: 0.6, dampingFraction: 0.9))) {
+                proxy.scrollTo(Spot(line: id), anchor: anchor)
             }
         } else {
-            proxy.scrollTo(id, anchor: Self.anchor)
+            proxy.scrollTo(Spot(line: id), anchor: anchor)
         }
     }
 
     private var edgeFade: some View {
-        LinearGradient(
-            stops: [
-                .init(color: .clear, location: 0),
-                .init(color: .black, location: Self.topFadeEnd),
-                .init(color: .black, location: 0.82),
-                .init(color: .clear, location: 1)
-            ],
-            startPoint: .top,
-            endPoint: .bottom
-        )
+        GeometryReader { geo in
+            // Down to the foot of the screen, under the controls.
+            let height = max(geo.size.height + geo.safeAreaInsets.bottom, 1)
+            let foot = hasControlsAway ? 48 : geo.safeAreaInsets.bottom
+            // One line's height, however tall the list is, and gone just before the controls, or it
+            // would leave the tops of letters there.
+            // And above the tip, while it's there.
+            let end = max(0.3, 1 - (foot + (showsHint || hasMessage || pullNote != nil ? 88 : 8)) / height)
+            // Where there's little height, the line before goes up close to the song's name.
+            let isLow = Self.topFadeEnd * height < 60
+            LinearGradient(
+                stops: [
+                    .init(color: .clear, location: isLow ? 14 / height : 0),
+                    .init(color: .black, location: isLow ? 74 / height : Self.topFadeEnd),
+                    .init(color: .black, location: max(0.2, end - 96 / height)),
+                    .init(color: .clear, location: end)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .frame(height: height)
+            // Never over the controls, on their way out or back.
+            .animation(hasControlsAway ? .smooth(duration: 0.6).delay(0.16) : .smooth(duration: 0.22), value: hasControlsAway)
+        }
+    }
+}
+
+/// Shows the tip about keeping lines, and how it's done on the one being sung.
+private struct LyricTips: ViewModifier {
+    let isNeeded: Bool
+    /// Being sung, with the lyrics following it.
+    let line: Int?
+    /// It can be kept from the tip.
+    let offers: Bool
+    let hold: LyricHold
+    @Binding var isShown: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// Which one the tip's "This" is.
+    private var offered: Int? { isShown && offers ? line : nil }
+
+    func body(content: Content) -> some View {
+        content
+            .task(id: isNeeded) {
+                guard isNeeded else { return show(false) }
+                try? await Task.sleep(for: .seconds(1.2))
+                guard !Task.isCancelled else { return }
+                withAnimation(.smooth(duration: 0.45)) { isShown = true }
+                #if os(iOS)
+                if !reduceMotion, let line { await hold.demonstrate(on: line) }
+                #endif
+                // Said once, it's in the way. It comes back with the player, until a line is kept.
+                try? await Task.sleep(for: .seconds(9))
+                if !Task.isCancelled { show(false) }
+            }
+            .onChange(of: offered) { _, line in
+                withAnimation(.smooth(duration: 0.35)) { hold.offered = line }
+            }
+    }
+
+    private func show(_ isShown: Bool) {
+        withAnimation(.smooth(duration: 0.3)) { self.isShown = isShown }
+    }
+}
+
+/// Puts a note at the foot of the lyrics down where the controls were, while those are away.
+struct AtFootOfScreen: ViewModifier {
+    @State private var room: CGFloat = 0
+
+    func body(content: Content) -> some View {
+        content
+            .offset(y: max(room - 44, 0))
+            .onGeometryChange(for: CGFloat.self, of: { $0.safeAreaInsets.bottom }) { room = $0 }
     }
 }
 
 extension LyricsScrollView {
     /// How far down the list, as a share of its height, its top edge fades in; lines below it
     /// show fully.
-    static let topFadeEnd: CGFloat = 0.14
+    static let topFadeEnd: CGFloat = 0.08
 
     /// How far the lines sit inside the list's sides. Now Playing frames the lyrics this much
     /// wider than the column they line up with, and the queue that takes their place keeps
     /// its rows the same distance in, so both line up with the rest of the screen.
     static func lineInset(isLarge: Bool) -> CGFloat {
-        isLarge ? 32 : 24
+        isLarge ? 32 : PlayerStyle.playerInset
     }
 }
 
@@ -412,17 +750,42 @@ private struct LyricLineView: View {
     let isLarge: Bool
     /// The user is scrolling through the lyrics, so every line is sharp and easy to read.
     let isBrowsing: Bool
+    /// They go by under a finger on the progress bar: all clear but the one there.
+    let isScrubbing: Bool
+    /// Pulled aside to be kept.
+    let isPulled: Bool
+    /// In the color of its song, as wherever a kept line is written.
+    let isKept: Bool
+    /// Set for the one that the mini player's turns into.
+    let flight: LyricsScrollView.Flight?
 
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(NowPlayingArtwork.self) private var artwork: NowPlayingArtwork?
+    @ScaledMetric(relativeTo: .title) private var size: CGFloat = Self.size
+    @ScaledMetric(relativeTo: .largeTitle) private var largeSize: CGFloat = Self.largeSize
+
+    private static let size: CGFloat = 32
+    private static let largeSize: CGFloat = 41
 
     private var look: LyricLineLook {
-        LyricLineLook(offset: offset, isBrowsing: isBrowsing, increasedContrast: contrast == .increased)
+        LyricLineLook(offset: offset, isBrowsing: isBrowsing, isScrubbing: isScrubbing, increasedContrast: contrast == .increased)
     }
 
     var body: some View {
+        let color = isKept && contrast != .increased ? (artwork?.ink ?? .paper).color : .white
         VStack(alignment: .leading, spacing: 4) {
-            Text(text)
-                .font(isLarge ? .largeTitle.weight(.bold) : .title.weight(.bold))
+            EvenLines {
+                Text(text)
+                Text(text.wordRows).hidden()
+            }
+            .font(PlayerStyle.sung(size: isLarge ? largeSize : size))
+            .lineFlightEnd(
+                .player, flight == nil ? nil : .init(
+                    text: text, size: isLarge ? Self.largeSize : Self.size,
+                    style: isLarge ? .largeTitle : .title, weight: .semibold, color: color
+                ),
+                in: flight?.space ?? .global, offset: flight?.offset ?? .zero
+            )
             if let romanized {
                 Text(romanized)
                     .font(isLarge ? .title2.weight(.semibold) : .title3.weight(.semibold))
@@ -440,11 +803,24 @@ private struct LyricLineView: View {
             }
         }
         .animation(.easeOut(duration: 0.35), value: translated)
-        .foregroundStyle(.white.opacity(look.opacity))
-        .blur(radius: look.blur)
-        .scaleEffect(offset == 0 ? 1 : 0.94, anchor: .leading)
+        .foregroundStyle(color.opacity(isPulled ? 1 : look.opacity))
+        // Bright at once under a finger on the progress bar, or the lines that a quick one passes never would be.
+        .animation(isScrubbing && offset == 0 ? .linear(duration: 0.02) : Self.animation(isScrubbing: isScrubbing), value: offset)
+        .animation(.easeOut(duration: 0.3), value: isKept)
+        .clearsWayForLine(offset < 0 && !isBrowsing)
+        .followsLine(by: isBrowsing ? 0 : offset)
+        // Away from the one being sung, which leaves the same gap between all of them.
+        .scaleEffect(offset == 0 ? 1 : Self.scale(isLarge: isLarge), anchor: offset < 0 ? .topLeading : offset > 0 ? .bottomLeading : .leading)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .animation(.spring(response: 0.5, dampingFraction: 0.85), value: offset)
+        .animation(Self.animation(isScrubbing: isScrubbing), value: offset)
+        .animation(.easeOut(duration: 0.2), value: isScrubbing)
+    }
+
+    /// How large it is while another one is sung.
+    static func scale(isLarge: Bool) -> CGFloat { isLarge ? 0.8 : 0.84 }
+
+    static func animation(isScrubbing: Bool) -> Animation {
+        isScrubbing ? .easeOut(duration: 0.1) : .spring(response: 0.5, dampingFraction: 0.85)
     }
 }
 
@@ -454,25 +830,31 @@ struct LyricLineLook: Equatable {
     /// 0 for the line being sung, negative for sung lines, positive for upcoming ones.
     var offset: Int
     var isBrowsing: Bool
+    var isScrubbing = false
     var increasedContrast: Bool
 
     /// The white text's opacity.
     var opacity: Double {
+        if isScrubbing { return offset == 0 ? 1 : 0.45 }
         let isReadable = isBrowsing || increasedContrast
         return switch offset {
         case 0: 1
-        case ..<0: isReadable ? 0.6 : 0.28
-        default: isReadable ? 0.75 : 0.45
+        // The line just sung. The ones before it would be cut off by the top edge.
+        case -1: isReadable ? 0.6 : 0.3
+        case ..<0: isReadable ? 0.6 : 0
+        // The next line, to read ahead, and then less and less of them.
+        case 1: isReadable ? 0.75 : 0.6
+        case 2: isReadable ? 0.75 : 0.42
+        default: isReadable ? 0.75 : 0.3
         }
     }
+
+    /// The mark's beside a kept one: a little clearer than a line that isn't being sung, and gone with it.
+    var markOpacity: Double { opacity == 0 ? 0 : min(opacity + 0.2, 1) }
 
     /// The romanization's and the translation's, on top of the line's own.
     var romanizedOpacity: Double { BackdropShade.textOpacity(0.75, increasedContrast: increasedContrast) }
     var translatedOpacity: Double { BackdropShade.textOpacity(0.65, increasedContrast: increasedContrast) }
-
-    var blur: CGFloat {
-        offset == 0 || isBrowsing || increasedContrast ? 0 : min(CGFloat(abs(offset)) * 0.4, 1.6)
-    }
 }
 
 /// Apple Music's dots for a long intro or instrumental break: they light up one after another as

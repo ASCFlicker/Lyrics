@@ -34,11 +34,9 @@ struct PlayerControlsLayoutTests {
         #expect(sizes[2] == sizes.max())
     }
 
-    @Test func likedHeartIsPinkAndFilled() {
-        #expect(PlayerOptionsBar.likeSymbol(isSaved: true) == "heart.fill")
-        #expect(PlayerOptionsBar.likeColor(isSaved: true) == .pink)
-        #expect(PlayerOptionsBar.likeSymbol(isSaved: false) == "heart")
-        #expect(PlayerOptionsBar.likeColor(isSaved: false) == .white)
+    @Test func likedHeartIsFilled() {
+        #expect(SongActions.likeSymbol(isSaved: true) == "heart.fill")
+        #expect(SongActions.likeSymbol(isSaved: false) == "heart")
     }
 
     @Test func volumeStepsStayInRange() {

@@ -92,6 +92,16 @@ struct SongQuickActions {
         }
     }
 
+    /// Asks Spotify which of `uris` are in Liked Songs (40 per request, skipping the ones already
+    /// known), for their hearts and swipe buttons. A failure just leaves them unknown.
+    static func checkLikes(_ uris: [String]) async {
+        guard !uris.isEmpty else { return }
+        try? await LibraryStore.shared.refresh(uris)
+    }
+
+    /// How long a page's first songs wait for `checkLikes`, to come in with their hearts.
+    nonisolated static let likesPatience = Duration.seconds(0.3)
+
     nonisolated static func likeFailureMessage(_ error: Error) -> String {
         "Couldn't add to Liked Songs. \(error.localizedDescription)"
     }

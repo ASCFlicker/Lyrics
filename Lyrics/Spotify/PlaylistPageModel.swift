@@ -123,6 +123,7 @@ final class PlaylistPageModel: ObservableObject {
         #else
         self.isDemo = isDemo ?? false
         #endif
+        userID = service.knownUserID
     }
 
     // MARK: What the user may do
@@ -130,6 +131,15 @@ final class PlaylistPageModel: ObservableObject {
     /// Owned or collaborative: songs can be removed and reordered.
     var canEditSongs: Bool {
         isCurrentSignIn && state.value == .visible && (playlist?.isEditable(byUserID: userID) ?? false)
+    }
+
+    /// Whether the page has a button for that. Until the songs are here it goes by `known`, the
+    /// playlist as the Library lists it, so the button doesn't come in late and move the others.
+    func offersEditing(of known: SimplifiedPlaylist) -> Bool {
+        switch state {
+        case .idle, .loading: isCurrentSignIn && known.itemCount != 0 && known.isEditable(byUserID: userID)
+        case .loaded, .failed: canEditSongs && !entries.isEmpty
+        }
     }
 
     /// Owned: the name, description and visibility can change.
@@ -475,15 +485,10 @@ final class PlaylistPageModel: ObservableObject {
 
     // MARK: Playing
 
-    func play() async {
-        guard let playlist else { return }
-        await playService.play(contextURI: playlist.uri)
-    }
+    // These two don't wait for the songs.
+    func play() async { await playService.play(contextURI: "spotify:playlist:\(id)") }
 
-    func shuffle() async {
-        guard let playlist else { return }
-        await playService.shuffle(contextURI: playlist.uri)
-    }
+    func shuffle() async { await playService.shuffle(contextURI: "spotify:playlist:\(id)") }
 
     /// Plays the playlist from the entry at `index`.
     func play(at index: Int) async {

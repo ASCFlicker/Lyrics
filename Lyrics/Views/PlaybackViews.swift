@@ -2,12 +2,20 @@ import SwiftUI
 
 /// Progress bar and transport controls for the current track, with playback errors. Sessions
 /// signed in before playback control existed get a button to grant it instead.
-struct PlaybackPanel: View {
+struct PlaybackPanel<Tools: View>: View {
     @ObservedObject var coordinator: PlaybackCoordinator
     @ObservedObject var auth: SpotifyAuthService
     /// The queue is showing in place of the lyrics.
     @Binding var showsQueue: Bool
+    /// Opens the device picker, from the name of the device playing; nil where that's shown elsewhere.
+    var onShowDevices: (() -> Void)?
+    /// The progress bar was reached for while it's out of sight (`isResting`).
+    var onReach: () -> Void = {}
+    /// The lyrics' own buttons, where there's no other place for them.
+    @ViewBuilder var tools: Tools
     @ObservedObject private var player = SpotifyPlayerService.shared
+    @ObservedObject private var devices = DeviceStore.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var liked = LikedTracks.shared
 
     var body: some View {
@@ -18,10 +26,24 @@ struct PlaybackPanel: View {
                     trackID: track.id,
                     durationMs: track.durationMs,
                     isPlaying: coordinator.isPlaying,
-                    onSeek: auth.canControlPlayback ? { coordinator.seek(to: $0) } : nil
+                    onSeek: auth.canControlPlayback ? { coordinator.seek(to: $0) } : nil,
+                    onScrub: { coordinator.scrub(to: $0) },
+                    onReach: onReach,
+                    marks: KeptLines.shared.starts(in: track),
+                    showsPaused: onShowDevices == nil
                 )
+                // Between the times, but not a part of the position, which VoiceOver reads as one.
+                .overlay(alignment: .bottom) {
+                    if let onShowDevices, auth.canControlPlayback {
+                        PlayingDeviceButton(device: devices.remoteActiveDevice, action: onShowDevices)
+                            .modifier(RestsWithControls())
+                    }
+                }
                 controls
+                    .modifier(RestsWithControls())
             }
+            // A tick for each line that goes by under the finger.
+            .sensoryFeedback(.selection, trigger: coordinator.current.lowerBound) { _, _ in coordinator.isScrubbing }
         }
     }
 
@@ -35,7 +57,7 @@ struct PlaybackPanel: View {
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
                     .glassEffect(.regular.tint(.red.opacity(0.35)), in: .capsule)
-                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .bottom)))
             }
 
             if auth.canControlPlayback {
@@ -49,10 +71,11 @@ struct PlaybackPanel: View {
                     onNext: { coordinator.skipToNext() },
                     onRepeat: { player.cycleRepeat() }
                 )
-                if let track = coordinator.track {
-                    PlayerOptionsBar(player: player, track: track, showsQueue: showsQueue) {
-                        withAnimation(.queueSlide) { showsQueue.toggle() }
-                    }
+                HStack(spacing: 0) {
+                    VolumeSlider(player: player)
+                        .padding(.trailing, 8)
+                    tools
+                    queueButton
                 }
             } else {
                 // Sessions from before playback control lack the scope; signing in again adds it,
@@ -62,35 +85,91 @@ struct PlaybackPanel: View {
         }
         .animation(.easeInOut(duration: 0.25), value: error)
     }
+
+    private var queueButton: some View {
+        Button {
+            withAnimation(.queueSlide) { showsQueue.toggle() }
+        } label: {
+            PlayerIcon(symbol: "list.bullet", isOn: showsQueue)
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.white.opacity(showsQueue ? 1 : 0.75))
+        .disabled(player.options == nil)
+        .accessibilityLabel("Queue")
+        .accessibilityValue(showsQueue ? "Showing" : "Hidden")
+        #if os(macOS)
+        .help("Queue")
+        #endif
+        // Its symbol ends where the rows above do, not the room around it.
+        .padding(.trailing, -PlayerIcon.margin)
+    }
 }
 
-/// The row under the transport controls: like on the left, the volume slider across the
-/// middle, and the queue on the right.
-struct PlayerOptionsBar: View {
-    @ObservedObject var player: SpotifyPlayerService
-    let track: Track
-    /// The queue is showing in place of the lyrics, which lights up its button.
-    let showsQueue: Bool
-    let onToggleQueue: () -> Void
+/// The device that's playing, between the song's times: tap it to play somewhere else.
+private struct PlayingDeviceButton: View {
+    /// `nil` when it's this one, or none.
+    let device: ConnectDevice?
+    let action: () -> Void
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.ink) private var ink
+    @Environment(\.dynamicTypeSize) private var type
 
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: device?.kind.symbolName ?? "hifispeaker.2")
+                // The largest times leave no room for a name.
+                if !type.isAccessibilitySize {
+                    Text(device?.name ?? "Devices").lineLimit(1)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 8, weight: .bold))
+                        .opacity(0.8)
+                }
+            }
+            .font(.caption.weight(.semibold))
+            .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+            .foregroundStyle(device == nil ? PlayerStyle.secondaryText(contrast) : ink)
+            .padding(.horizontal, 10)
+            .frame(minHeight: 24)
+            .background(.white.opacity(0.1), in: .capsule)
+            .frame(minHeight: 44)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.pressable)
+        .accessibilityLabel("Devices")
+        .accessibilityValue(device.map { "Playing on \($0.name)" } ?? "")
+        .accessibilityHint("Chooses where Spotify plays")
+        #if os(macOS)
+        .help(device.map { "Playing on \($0.name)" } ?? "Devices")
+        #endif
+        .animation(.easeInOut(duration: 0.2), value: device?.id)
+        // Clear of the times.
+        .padding(.horizontal, 44)
+        // Level with them, with room to tap above and below.
+        .padding(.bottom, type.isAccessibilitySize ? 0 : -14)
+        .refreshesDevices()
+    }
+}
+
+/// What can be done with the playing song, beside its title: like it, and the rest in a menu.
+struct SongActions: View {
+    let track: Track
+
+    // Where the heart's answers come in.
     @ObservedObject private var store = LibraryStore.shared
     private var liked = LikedTracks.shared
 
-    init(player: SpotifyPlayerService, track: Track, showsQueue: Bool, onToggleQueue: @escaping () -> Void) {
-        self.player = player
-        self.track = track
-        self.showsQueue = showsQueue
-        self.onToggleQueue = onToggleQueue
-    }
+    init(track: Track) { self.track = track }
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 0) {
             likeButton
-            VolumeSlider(player: player)
-                .frame(maxWidth: .infinity)
-            queueButton
-                .disabled(player.options == nil)
+            menu
         }
+        // The circles end where the rows below do, not the room around them.
+        .padding(.trailing, -5)
+        // Any larger, and they'd leave the title beside them a letter or two.
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         // Asks again if the answer goes missing mid-song, which would otherwise grey out the heart.
         .task(id: LikeCheck(uri: track.playURI, isNeeded: liked.needsCheck(track.playURI))) {
             await liked.checkUntilKnown(track.playURI)
@@ -102,6 +181,29 @@ struct PlayerOptionsBar: View {
         let isNeeded: Bool
     }
 
+    private var menu: some View {
+        Menu {
+            AddToPlaylistMenuItem(uri: track.playURI)
+            Divider()
+            SongLinks(track: track)
+            if let url = track.webURL {
+                Divider()
+                ShareLink(item: url)
+            }
+        } label: {
+            SongActionIcon(symbol: "ellipsis")
+        }
+        .menuStyle(.button)
+        .buttonStyle(.pressable)
+        .menuIndicator(.hidden)
+        .foregroundStyle(.white)
+        .accessibilityLabel("More")
+        #if os(macOS)
+        .fixedSize()
+        .help("More")
+        #endif
+    }
+
     @ViewBuilder
     private var likeButton: some View {
         let uri = track.playURI
@@ -109,11 +211,11 @@ struct PlayerOptionsBar: View {
         Button {
             Task { await liked.toggle(uri) }
         } label: {
-            PlayerIcon(symbol: Self.likeSymbol(isSaved: isSaved == true))
+            SongActionIcon(symbol: Self.likeSymbol(isSaved: isSaved == true))
                 .symbolEffect(.bounce, value: isSaved == true)
         }
-        .buttonStyle(.plain)
-        .foregroundStyle(Self.likeColor(isSaved: isSaved == true))
+        .buttonStyle(.pressable)
+        .foregroundStyle(.white)
         // Until the answer comes, or for local files, which can't be saved.
         .disabled(isSaved == nil || liked.pending.contains(uri))
         .opacity(isSaved == nil ? 0.35 : 1)
@@ -123,21 +225,22 @@ struct PlayerOptionsBar: View {
         #endif
     }
 
-    /// A liked song gets a filled pink heart; otherwise it's a white outline.
+    /// A liked song gets a filled heart, as in lists of songs; otherwise it's an outline.
     static func likeSymbol(isSaved: Bool) -> String { isSaved ? "heart.fill" : "heart" }
-    static func likeColor(isSaved: Bool) -> Color { isSaved ? .pink : .white }
+}
 
-    private var queueButton: some View {
-        Button(action: onToggleQueue) {
-            PlayerIcon(symbol: "list.bullet", isOn: showsQueue)
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(.white.opacity(showsQueue ? 1 : 0.75))
-        .accessibilityLabel("Queue")
-        .accessibilityValue(showsQueue ? "Showing" : "Hidden")
-        #if os(macOS)
-        .help("Queue")
-        #endif
+/// A symbol in a soft circle, for the buttons beside the song's title.
+private struct SongActionIcon: View {
+    let symbol: String
+
+    var body: some View {
+        Image(systemName: symbol)
+            .font(.system(size: 16, weight: .semibold))
+            .contentTransition(.symbolEffect(.replace))
+            .frame(width: 34, height: 34)
+            .background(.white.opacity(0.14), in: .circle)
+            .frame(width: 44, height: 44)
+            .contentShape(.rect)
     }
 }
 
@@ -145,6 +248,9 @@ struct PlayerOptionsBar: View {
 struct PlayerIcon: View {
     let symbol: String
     var isOn = false
+
+    /// The room to tap at each side of the symbol.
+    static let margin: CGFloat = 12
 
     var body: some View {
         Image(systemName: symbol)
@@ -178,12 +284,51 @@ enum NowPlayingLinks {
     }
 }
 
-/// A volume slider that spans the row, shown dimmed for devices that don't let apps set the
+/// The song's position or the volume: a thin bar that thickens under the finger.
+private struct PlayerBar: View {
+    let fraction: Double
+    let isDragging: Bool
+    /// To take hold of it by.
+    var hasHandle = false
+
+    var body: some View {
+        GeometryReader { geo in
+            Capsule()
+                .fill(.white.opacity(0.22))
+                .overlay(alignment: .leading) {
+                    // Square at its end, so that it shows how far it is.
+                    Rectangle()
+                        .fill(.white.opacity(isDragging ? 1 : 0.85))
+                        .frame(width: max(0, geo.size.width * fraction))
+                }
+                .clipShape(.capsule)
+                .frame(height: isDragging ? 11 : 6)
+                .frame(maxHeight: .infinity)
+                .overlay {
+                    if hasHandle {
+                        let side: CGFloat = isDragging ? 20 : 12
+                        Circle()
+                            .fill(.white)
+                            .frame(width: side, height: side)
+                            .shadow(color: .black.opacity(0.25), radius: 3, y: 1)
+                            .position(x: min(max(geo.size.width * fraction, 6), max(geo.size.width - 6, 6)), y: geo.size.height / 2)
+                    }
+                }
+            .animation(.easeOut(duration: 0.15), value: isDragging)
+        }
+    }
+}
+
+/// A volume bar that spans the row, shown dimmed for devices that don't let apps set the
 /// volume. A drag sends a few requests a second rather than one per frame.
 struct VolumeSlider: View {
     @ObservedObject var player: SpotifyPlayerService
-    /// The slider's value while dragging, so polls don't pull it back under the finger.
+    /// The bar's value while dragging, so polls don't pull it back under the finger.
     @State private var dragValue: Double?
+    /// Where the volume was when the drag began.
+    @State private var dragStart = 0.0
+    /// As in `PlaybackProgressView`.
+    @GestureState private var isDragging = false
     @State private var throttled = Throttle<Int>(interval: .milliseconds(300)) { SpotifyPlayerService.shared.setVolume($0) }
 
     private var volume: Int { player.options?.device?.volumePercent ?? 0 }
@@ -194,27 +339,12 @@ struct VolumeSlider: View {
             Image(systemName: "speaker.fill")
                 .font(.caption)
                 .accessibilityHidden(true)
-            Slider(
-                value: Binding(
-                    get: { dragValue ?? Double(volume) },
-                    set: { value in
-                        dragValue = value
-                        throttled.send(Int(value.rounded()))
-                    }
-                ),
-                in: 0...100
-            ) { editing in
-                if !editing {
-                    throttled.flush()
-                    dragValue = nil
+            bar
+                .accessibilityLabel("Volume")
+                .accessibilityValue(canSet ? "\(volume)%" : "Can't be set on this device")
+                .accessibilityAdjustableAction { direction in
+                    player.setVolume(Self.stepped(volume, up: direction == .increment))
                 }
-            }
-            .tint(.white)
-            .accessibilityLabel("Volume")
-            .accessibilityValue(canSet ? "\(volume)%" : "Can't be set on this device")
-            .accessibilityAdjustableAction { direction in
-                player.setVolume(Self.stepped(volume, up: direction == .increment))
-            }
             Image(systemName: "speaker.wave.3.fill")
                 .font(.caption)
                 .accessibilityHidden(true)
@@ -225,6 +355,51 @@ struct VolumeSlider: View {
         #if os(macOS)
         .help(canSet ? "Volume" : "This device doesn't let apps set the volume")
         #endif
+    }
+
+    #if os(macOS)
+    private var bar: some View {
+        Slider(value: Binding(get: { dragValue ?? Double(volume) }, set: set), in: 0...100) { editing in
+            if !editing { endDrag() }
+        }
+        .tint(.white)
+    }
+    #else
+    /// A drag moves the volume by as much as the finger moves, wherever it starts, so touching
+    /// the loud end doesn't jump there.
+    private var bar: some View {
+        GeometryReader { geo in
+            PlayerBar(fraction: (dragValue ?? Double(volume)) / 100, isDragging: dragValue != nil)
+                .contentShape(.rect)
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .updating($isDragging) { _, isDragging, _ in isDragging = true }
+                        .onChanged { value in
+                            if dragValue == nil {
+                                dragStart = Double(volume)
+                                dragValue = dragStart
+                            }
+                            guard value.translation.width != 0 else { return }
+                            set(min(100, max(0, dragStart + value.translation.width / max(geo.size.width, 1) * 100)))
+                        }
+                )
+        }
+        .frame(height: 44)
+        .onChange(of: isDragging) { _, isDragging in
+            if !isDragging { endDrag() }
+        }
+        .accessibilityElement()
+    }
+    #endif
+
+    private func set(_ value: Double) {
+        dragValue = value
+        throttled.send(Int(value.rounded()))
+    }
+
+    private func endDrag() {
+        throttled.flush()
+        dragValue = nil
     }
 
     /// The volume a VoiceOver swipe moves to: ten points up or down, kept within 0 to 100.
@@ -245,7 +420,7 @@ struct PlaybackControls: View {
     let onNext: @MainActor () -> Void
     let onRepeat: @MainActor () -> Void
 
-    /// A button in the capsule, in the order they're shown.
+    /// A button in the row, in the order they're shown.
     enum Control: CaseIterable {
         case shuffle, previous, playPause, next, `repeat`
 
@@ -273,21 +448,22 @@ struct PlaybackControls: View {
         var symbolSize: CGFloat {
             switch self {
             case .shuffle, .repeat: 17
-            case .previous, .next: 22
-            case .playPause: 32
+            case .previous, .next: 27
+            case .playPause: 40
             }
         }
     }
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 0) {
             ForEach(Control.allCases, id: \.self) { control in
+                if control != Control.allCases.first { Spacer(minLength: 6) }
                 button(control)
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 4)
-        .glassEffect(.regular.interactive(), in: .capsule)
+        // The outer two end where the bars above and below do, not the room around them.
+        .padding(.horizontal, -PlayerIcon.margin)
+        .padding(.vertical, 2)
     }
 
     @ViewBuilder
@@ -318,10 +494,10 @@ struct PlaybackControls: View {
             Image(systemName: symbol)
                 .font(.system(size: size, weight: .semibold))
                 .contentTransition(.symbolEffect(.replace))
-                .frame(width: 52, height: 52)
+                .frame(width: 56, height: 56)
                 .contentShape(.rect)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.pressable)
         .foregroundStyle(.white)
         .accessibilityLabel(label)
     }
@@ -356,6 +532,15 @@ struct PlaybackProgressView: View {
     let isPlaying: Bool
     /// `nil` disables scrubbing.
     let onSeek: ((Int) -> Void)?
+    /// Told where the finger is while it's on the bar, then nil.
+    var onScrub: ((Int?) -> Void)? = nil
+    /// It was touched while out of sight.
+    var onReach: () -> Void = {}
+    /// The lines kept, in milliseconds: notches in the bar while it's being dragged, which hold a finger
+    /// that's near.
+    var marks: [Int] = []
+    /// Says so between the times, where nothing else is there.
+    var showsPaused = true
 
     /// A drag along the bar: where the finger is, and the song it started on.
     struct Scrub: Equatable {
@@ -369,10 +554,16 @@ struct PlaybackProgressView: View {
     }
 
     @State private var scrub: Scrub?
+    /// Touched while out of sight, it only comes back, until the finger goes along it.
+    @State private var isReachedFor = false
+    /// The song it was touched in. The next one's isn't what the finger is on its way along.
+    @State private var reachedTrackID: String?
+    @Environment(\.isResting) private var isResting
     /// Goes back to false however the drag ends. The system taking the touch (locking the phone,
     /// a call) ends a gesture without telling it.
     @GestureState private var isScrubbing = false
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(NowPlayingArtwork.self) private var artwork: NowPlayingArtwork?
 
     private var scrubFraction: Double? {
         scrub.flatMap { $0.trackID == trackID ? $0.fraction : nil }
@@ -409,19 +600,24 @@ struct PlaybackProgressView: View {
     private var position: some View {
         VStack(spacing: 4) {
             GeometryReader { geo in
-                ZStack(alignment: .leading) {
-                    Capsule()
-                        .fill(.white.opacity(0.2))
-                    Capsule()
-                        .fill(.white.opacity(scrubFraction == nil ? 0.85 : 1))
-                        .frame(width: geo.size.width * shownFraction)
-                        .animation(scrubFraction == nil ? .linear(duration: 0.2) : nil, value: shownFraction)
-                }
-                .frame(height: scrubFraction == nil ? 4 : 8)
-                .frame(maxHeight: .infinity)
-                .contentShape(.rect)
-                .gesture(scrubGesture(width: geo.size.width), including: onSeek == nil ? .none : .all)
-                .animation(.easeOut(duration: 0.15), value: scrubFraction == nil)
+                PlayerBar(fraction: shownFraction, isDragging: scrubFraction != nil, hasHandle: onSeek != nil)
+                    .animation(scrubFraction == nil ? .linear(duration: 0.2) : nil, value: shownFraction)
+                    .overlay {
+                        if scrubFraction != nil {
+                            ForEach(marks.filter { $0 < durationMs }, id: \.self) { mark in
+                                Capsule()
+                                    .fill((artwork?.ink ?? .paper).color)
+                                    .frame(width: 3, height: 18)
+                                    .position(x: geo.size.width * Double(mark) / Double(durationMs), y: geo.size.height / 2)
+                            }
+                            .transition(.opacity)
+                        }
+                    }
+                    .animation(.easeOut(duration: 0.15), value: scrubFraction != nil)
+                    .modifier(RestsWithControls())
+                    // Out of sight it can still be taken hold of, where a finger expects it, and comes back.
+                    .contentShape(.rect)
+                    .gesture(scrubGesture(width: geo.size.width), including: onSeek == nil ? .none : .all)
             }
             .frame(height: 24)
 
@@ -431,16 +627,19 @@ struct PlaybackProgressView: View {
                 Text("-" + formatTime(durationMs - shownMs))
             }
             .overlay {
-                if !isPlaying {
+                if showsPaused, !isPlaying {
                     Label("Paused", systemImage: "pause.fill")
                 }
             }
             .font(.caption2.weight(.semibold).monospacedDigit())
-            .foregroundStyle(.white.opacity(BackdropShade.textOpacity(0.6, increasedContrast: contrast == .increased)))
+            .foregroundStyle(.white.opacity(scrubFraction != nil ? 1 : BackdropShade.textOpacity(0.6, increasedContrast: contrast == .increased)))
+            .animation(.easeOut(duration: 0.15), value: scrubFraction != nil)
+            .modifier(RestsWithControls())
         }
         .onChange(of: isScrubbing) { _, isScrubbing in
-            if !isScrubbing { scrub = nil }
+            if !isScrubbing { endScrub() }
         }
+        .onDisappear { endScrub() }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Playback position")
         .accessibilityValue("\(formatTime(shownMs)) of \(formatTime(durationMs))")
@@ -452,20 +651,42 @@ struct PlaybackProgressView: View {
         DragGesture(minimumDistance: 0)
             .updating($isScrubbing) { _, isScrubbing, _ in isScrubbing = true }
             .onChanged { value in
+                if isResting, scrub == nil {
+                    if !isReachedFor { reachedTrackID = trackID }
+                    isReachedFor = true
+                    onReach()
+                }
+                if isReachedFor {
+                    guard abs(value.translation.width) > 8, reachedTrackID == trackID else { return }
+                    isReachedFor = false
+                }
                 let fraction = fraction(at: value.location.x, width: width)
                 scrub = Scrub(trackID: scrub?.trackID ?? trackID, fraction: fraction)
+                if let target = scrub?.seekTarget(trackID: trackID, durationMs: durationMs) { onScrub?(target) }
             }
             .onEnded { value in
                 scrub?.fraction = fraction(at: value.location.x, width: width)
                 if let target = scrub?.seekTarget(trackID: trackID, durationMs: durationMs) {
                     onSeek?(target)
                 }
-                scrub = nil
+                endScrub()
             }
     }
 
+    private func endScrub() {
+        isReachedFor = false
+        guard scrub != nil else { return }
+        scrub = nil
+        onScrub?(nil)
+    }
+
     private func fraction(at x: CGFloat, width: CGFloat) -> Double {
-        min(max(Double(x / max(width, 1)), 0), 1)
+        let fraction = min(max(Double(x / max(width, 1)), 0), 1)
+        guard durationMs > 0 else { return fraction }
+        // Just after its start, as it's cut to whole milliseconds again.
+        let kept = marks.map { (Double($0) + 0.5) / Double(durationMs) }.filter { $0 <= 1 }
+        let nearest = kept.min { abs($0 - fraction) < abs($1 - fraction) }
+        return nearest.flatMap { abs($0 - fraction) * width < 7 ? $0 : nil } ?? fraction
     }
 
     private func formatTime(_ ms: Int) -> String {

@@ -181,8 +181,10 @@ struct ArtworkCacheTests {
 
         func makeRoot(_ url: URL) -> some View {
             ArtworkView(url: url, cornerRadius: 0, cache: cache, tries: 1) {
-                Color(red: 0, green: 0, blue: 1)
-            }.frame(width: size.width, height: size.height)
+                Color.white
+            }
+            .frame(width: size.width, height: size.height)
+            .background(Color(red: 0, green: 0, blue: 1))
         }
 
         let hosting = NSHostingView(rootView: makeRoot(firstURL))
@@ -194,7 +196,7 @@ struct ArtworkCacheTests {
         let first = try Self.centerPixel(of: hosting, size: size)
         #expect(first.r > 0.8)
 
-        // Switching to an uncached URL must immediately show the blue placeholder, not red.
+        // Switching to an uncached URL must immediately show the quiet square, with the blue behind it, not red.
         hosting.rootView = makeRoot(missingURL)
         let second = try Self.centerPixel(of: hosting, size: size)
         #expect(second.b > 0.8)
@@ -207,71 +209,5 @@ struct ArtworkCacheTests {
         #expect(third.g > third.r + 0.3)
         #expect(third.g > third.b + 0.3)
     }
-
-    @Test func artworkBackdropFallsBackToLiveBlurWhenBlurredImageIsNil() throws {
-        let size = CGSize(width: 120, height: 120)
-        let cover = try Self.makeImage(width: 640, height: 640, red: 0.9, green: 0.1, blue: 0.1)
-        let preBlurred = try Self.makeImage(width: 128, height: 128, red: 0.1, green: 0.9, blue: 0.1)
-        let window = Self.makeOffscreenWindow(size: size)
-        defer { window.orderOut(nil) }
-
-        // nil blurredImage must draw the live-blurred cover (red), never the night mesh.
-        let liveHosting = NSHostingView(rootView: ArtworkBackdrop(image: cover, brightness: 0.2, isShowing: false, blurredImage: nil)
-            .frame(width: size.width, height: size.height))
-        liveHosting.frame = CGRect(origin: .zero, size: size)
-        window.contentView = liveHosting
-        let livePixel = try Self.centerPixel(of: liveHosting, size: size)
-        #expect(livePixel.r > livePixel.b + 0.2)
-        #expect(livePixel.r > livePixel.g + 0.2)
-
-        // Non-nil blurredImage draws the supplied pre-blurred image (green) instead of the cover.
-        let preHosting = NSHostingView(rootView: ArtworkBackdrop(image: cover, brightness: 0.2, isShowing: false, blurredImage: preBlurred)
-            .frame(width: size.width, height: size.height))
-        preHosting.frame = CGRect(origin: .zero, size: size)
-        window.contentView = preHosting
-        let prePixel = try Self.centerPixel(of: preHosting, size: size)
-        #expect(prePixel.g > prePixel.r + 0.2)
-        #expect(prePixel.g > prePixel.b + 0.2)
-    }
     #endif
-
-    @Test func browseBackdropSigmaMatchesViewSizes() {
-        let square = CGSize(width: 640, height: 640)
-        #expect(BrowseBackdropImage.sigma(forImageSize: square, viewSize: CGSize(width: 420, height: 420)) == 18.25)
-        #expect(BrowseBackdropImage.sigma(forImageSize: square, viewSize: CGSize(width: 390, height: 844)) == 9.0)
-        #expect(BrowseBackdropImage.sigma(forImageSize: square, viewSize: CGSize(width: 669, height: 951)) == 8.0)
-        #expect(BrowseBackdropImage.sigma(forImageSize: square, viewSize: CGSize(width: 900, height: 700)) == 8.5)
-        #expect(BrowseBackdropImage.sigma(forImageSize: square, viewSize: CGSize(width: 1180, height: 820)) == 6.5)
-        #expect(BrowseBackdropImage.sigma(forImageSize: square, viewSize: CGSize(width: 1800, height: 1100)) == 4.25)
-    }
-
-    @Test func browseBackdropImageRendersAndRejectsInvalidInput() async throws {
-        let cg = try #require(Cover.make(side: 640) { context, side in
-            context.setFillColor(CGColor(srgbRed: 0.8, green: 0.3, blue: 0.2, alpha: 1))
-            context.fill(CGRect(x: 0, y: 0, width: side, height: side))
-        })
-        let output = try #require(BrowseBackdropImage.make(from: cg, sigma: 8.0))
-        #expect(output.width == Int(BrowseBackdropImage.targetLongEdge))
-        #expect(output.height == Int(BrowseBackdropImage.targetLongEdge))
-        #expect(BrowseBackdropImage.make(from: cg, sigma: 0) == nil)
-        #expect(BrowseBackdropImage.make(from: cg, sigma: -2) == nil)
-
-        let source = try Self.makeImage(width: 640, height: 640, red: 0.8, green: 0.3, blue: 0.2)
-        let rendered = try #require(await BrowseBackdropImage.render(source, sigma: 6.5))
-        #expect(rendered.size.width == BrowseBackdropImage.targetLongEdge)
-        #expect(rendered.size.height == BrowseBackdropImage.targetLongEdge)
-    }
-
-    @Test func browseBackdropExtraShadeMeetsSecondaryTextContrast() {
-        #expect(BrowseBackdrop.extraShade <= 0.36)
-        for brightness in [0.35, 0.5, 0.8, 1.0] {
-            let shade = BackdropShade.over(brightness: brightness, increasedContrast: false)
-            for edge in [shade.top, shade.bottom] {
-                let bg = ArtworkBrightness.gray(luminance: brightness) * (1 - edge) * (1 - BrowseBackdrop.extraShade)
-                let fg = 0.65 + 0.35 * bg
-                let contrast = (ArtworkBrightness.linear(fg) + 0.05) / (ArtworkBrightness.linear(bg) + 0.05)
-                #expect(contrast >= 4.5)
-            }
-        }
-    }
 }

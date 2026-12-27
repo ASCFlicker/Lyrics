@@ -357,6 +357,32 @@ struct LibraryModelTests {
         #expect(spotify.requests.allSatisfy { $0.method == "GET" })
     }
 
+    @Test(arguments: [true, false])
+    func aSongPickedWhileLikedSongsLoadIsTheOneThatPlays(shuffled: Bool) async throws {
+        spotify.stub(
+            "GET", "me/tracks",
+            .json(LibraryTestData.savedTracksPage(0..<50, total: 100, hasNext: true)),
+            .json(LibraryTestData.savedTracksPage(50..<100, total: 100, hasNext: false))
+        )
+        spotify.stub("PUT", "me/player/shuffle", .noContent)
+        spotify.stub("PUT", "me/player/play", .noContent)
+        let (model, _) = makeModel()
+        await model.likedSongs.loadIfNeeded()
+        await spotify.tokens.hold()
+        let all = Task { shuffled ? await model.shuffleLikedSongs() : await model.playLikedSongs() }
+        #expect(await waitUntil { await spotify.tokens.waiting == 1 })
+
+        let one = Task { await model.playLikedSong(at: 3) }
+        #expect(await waitUntil { await spotify.tokens.waiting == 2 })
+        await spotify.tokens.releaseAll()
+        await all.value
+        await one.value
+
+        let played = spotify.requests("PUT", "me/player/play")
+        #expect(played.count == 1)
+        #expect((played.first?.json?["offset"] as? [String: Int]) == ["position": 3])
+    }
+
     @Test func emptyLikedSongsPlayNothing() async {
         spotify.stub("GET", "me/tracks", json: #"{"items": [], "total": 0}"#)
         let (model, _) = makeModel()
@@ -483,10 +509,10 @@ struct LibraryModelTests {
         #expect(LibraryLikedSongsView.subtitle(total: 12) == "12 songs")
     }
 
-    @Test func playlistSubtitleNamesTheOwner() throws {
+    @Test func playlistSubtitleNamesTheOwnerAndCountsTheSongs() throws {
         let page = try Fixtures.decode(Page<SimplifiedPlaylist>.self, from: "playlists_page")
 
-        #expect(LibraryView.playlistSubtitle(page.items[0]) == "Playlist · Test User")
+        #expect(LibraryView.playlistSubtitle(page.items[0]) == "Test User · 42 songs")
     }
 
     // MARK: Demo

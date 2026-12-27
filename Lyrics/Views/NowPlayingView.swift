@@ -1,8 +1,38 @@
 import SwiftUI
 
+/// The playing song's color, behind Now Playing.
+struct PlayerBackdrop: View {
+    let artwork: NowPlayingArtwork
+    let isShowing: Bool
+
+    var body: some View {
+        ZStack {
+            if let wash = artwork.wash {
+                WashView(wash: wash)
+                    .id(wash)
+                    .transition(.opacity)
+            } else {
+                ZStack {
+                    MeshBackdrop(isShowing: isShowing)
+                    LinearGradient(
+                        colors: [.black.opacity(BackdropShade.usual.top), .black.opacity(BackdropShade.usual.bottom)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                }
+                .ignoresSafeArea()
+                .transition(.opacity)
+            }
+        }
+        .ignoresSafeArea()
+        .animation(.easeInOut(duration: 0.8), value: artwork.wash)
+    }
+}
+
 struct NowPlayingView: View {
     @ObservedObject var coordinator: PlaybackCoordinator
     @ObservedObject var auth: SpotifyAuthService
+    @ObservedObject private var playService = PlayService.shared
     /// Set on iPhone, where this is a player that slides down to the mini player.
     var dismissal: NowPlayingDismissal? = nil
 
@@ -27,8 +57,6 @@ struct NowPlayingView: View {
     /// how far: the distance goes straight to the player, so Now Playing isn't laid out
     /// again on every frame of the drag.
     @GestureState private var isPullingDown = false
-    /// The player is pulled far enough down in this drag that the side toolbar steps aside.
-    @GestureState private var toolbarIsAside = false
     #if os(macOS)
     /// The window is big enough for the iPad's arrangements; smaller windows get the iPhone's.
     @State private var isLarge = true
@@ -38,15 +66,32 @@ struct NowPlayingView: View {
     @Environment(AppNavigation.self) private var navigation: AppNavigation?
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// Set while iPhone Duo is open with its crease running down the screen, lying flat or not.
+    @Environment(\.verticalCreaseX) private var creaseX
     /// iPhone Duo's hinge is part way open, standing on a table or held like a book, so the
     /// layout keeps its pieces off the crease.
     @State private var isHalfOpen = false
     /// The system puts bars down the side of the screen here, as on iPhone Duo's closed
     /// screen, so the buttons, and Close, go in the toolbar there instead of the header.
     @State private var barsAreVertical = false
-    /// The device picker is up. Held here, not by the device button, which moves between the
-    /// header and the side toolbar as iPhone Duo turns, so the picker stays up as it does.
+    /// The device picker is up. Held here, not by the buttons that open it, which come
+    /// and go as iPhone Duo turns, so the picker stays up as they do.
     @State private var showsDevices = false
+    /// The controls under the lyrics have gone for now, as nobody has touched them for a while.
+    @State private var hasControlsAway = false
+    /// A lyric is pulled aside to be kept, and they've made way for the ones after it.
+    @State private var isPullingLine = false
+    /// The tip about keeping lines is up.
+    @State private var showsTip = false
+    /// A finger is on the player.
+    @State private var isTouched = false
+    /// How much of the screen the controls have, up from its foot.
+    @State private var controlsRoom: CGFloat = 0
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
+    @Environment(\.accessibilitySwitchControlEnabled) private var switchControlEnabled
+
+    private static let space = "player"
 
     var body: some View {
         GeometryReader { geo in
@@ -58,10 +103,13 @@ struct NowPlayingView: View {
             let bounds = CGRect(origin: .zero, size: geo.size)
             let fold = isLarge ? NowPlayingFold.resolve(isHalfOpen: isHalfOpen, bounds: bounds, safeArea: safeArea) : nil
             let lyricsOnly = NowPlayingFold.offersLyricsOnly(isLandscape: isLandscape, fold: fold)
-            let fitsQueue = fold != nil || EnlargedArtwork.fitsQueue(
+            let fitsQueue = fold != nil || creaseX != nil || EnlargedArtwork.fitsQueue(
                 in: geo.size, isLarge: isLarge, isLandscape: isLandscape, hasLargestType: typeSize.isAccessibilitySize
             )
-            layout(isLandscape: isLandscape, lyricsOnly: lyricsOnly, fitsQueue: fitsQueue, fold: fold, safeArea: safeArea, chrome: chrome)
+            layout(
+                isLandscape: isLandscape, lyricsOnly: lyricsOnly, fitsQueue: fitsQueue, fold: fold, safeArea: safeArea,
+                windowControlsBottom: windowControlsBottom(in: geo), chrome: chrome
+            )
                 .overlay(alignment: .leading) {
                     if lyricsOnly && playerHidden {
                         showPlayerEdge
@@ -74,6 +122,18 @@ struct NowPlayingView: View {
                     if !lyricsOnly { playerHidden = false }
                 }
         }
+        .coordinateSpace(.named(Self.space))
+        #if os(iOS)
+        .gesture(TouchWatcher { isTouched = $0 })
+        .persistentSystemOverlays(showsLyricsOnly ? .hidden : .automatic)
+        #endif
+        .task(id: Rest(isOffered: offersRest, isTouched: isTouched, isThere: hasControlsAway)) {
+            guard offersRest else { return bringControls() }
+            guard !hasControlsAway, !isTouched else { return }
+            try? await Task.sleep(for: .seconds(6))
+            guard !Task.isCancelled else { return }
+            withAnimation(.smooth(duration: 0.6)) { hasControlsAway = true }
+        }
         .modifier(HalfOpenHingeReader(isHalfOpen: $isHalfOpen))
         .modifier(VerticalBarsReader(isVertical: $barsAreVertical))
         .sheet(isPresented: $showsDevices) {
@@ -82,16 +142,8 @@ struct NowPlayingView: View {
         }
         #if os(iOS)
         .toolbar { sideToolbar }
-        // Only bars the system puts down the side: elsewhere the header has the buttons. The
-        // system holds that bar in place outside the player, so it can't slide down with a
-        // pull or with Close: it steps aside while the player is pulled, and comes back if it
-        // springs up, and goes as the player slides away.
-        .toolbar(
-            chrome.showsToolbar(isUp: isShowing, whilePulling: toolbarIsAside)
-                ? .automatic : .hidden,
-            for: .navigationBar
-        )
-        .animation(.easeOut(duration: 0.15), value: toolbarIsAside)
+        // Only bars the system puts down the side: elsewhere the header has the buttons.
+        .toolbar(chrome.usesToolbar ? .automatic : .hidden, for: .navigationBar)
         .background {
             // The PiP button in the toolbar can't carry the view PiP floats the lyrics from.
             if chrome.usesToolbar { LyricsPiPLayerHost() }
@@ -109,7 +161,9 @@ struct NowPlayingView: View {
         .onGeometryChange(for: Bool.self) { $0.size.width >= 720 && $0.size.height >= 540 } action: { isLarge = $0 }
         .environment(\.isLargeLayout, isLarge)
         #endif
-        .background { ArtworkBackdrop(image: artwork.image, brightness: artwork.brightness, isShowing: isShowing) }
+        .background {
+            PlayerBackdrop(artwork: artwork, isShowing: isShowing)
+        }
         .task(id: coordinator.lineLanguages) {
             let models = await LyricsTranslation.models(from: Set(coordinator.lineLanguages.values))
             // The check for the previous song's languages can finish after this one's.
@@ -157,6 +211,41 @@ struct NowPlayingView: View {
         navigation?.isNowPlayingShowing ?? true
     }
 
+    // MARK: Lyrics to the foot of the screen
+
+    private struct Rest: Equatable {
+        let isOffered: Bool
+        let isTouched: Bool
+        let isThere: Bool
+    }
+
+    /// While a song with synced lyrics plays and there's nothing else to see to. Not for those who couldn't
+    /// find the controls again, and only where the lyrics are over them.
+    private var offersRest: Bool {
+        controlsRoom > 0 && isShowing && coordinator.isPlaying && coordinator.lines.first?.isSynced == true
+            && !showsQueue && !artworkEnlarged && !showsDevices && !coordinator.isScrubbing && auth.canControlPlayback
+            && coordinator.playbackError == nil && LikedTracks.shared.errorMessage == nil && !hasMessage && !showsTip && !voiceOverEnabled && !switchControlEnabled && !typeSize.isAccessibilitySize
+    }
+
+    /// With Undo to tap, or a way to what was kept.
+    private var hasMessage: Bool { playService.confirmation != nil || playService.errorMessage != nil }
+
+    private func bringControls() {
+        guard hasControlsAway else { return }
+        withAnimation(.smooth(duration: 0.35)) { hasControlsAway = false }
+    }
+
+    private var showsLyricsOnly: Bool { hasControlsAway || isPullingLine && controlsRoom > 0 }
+
+    /// How far below the safe area's top the buttons of a small iPad window reach, in the corner where the art is.
+    private func windowControlsBottom(in geo: GeometryProxy) -> CGFloat {
+        #if os(iOS)
+        dismissal == nil && !isLarge ? max(0, geo.containerCornerInsets.topLeading.height - geo.safeAreaInsets.top) : 0
+        #else
+        0
+        #endif
+    }
+
     // MARK: Layout
 
     /// The same five pieces in every arrangement, placed by `NowPlayingLayout`, so tapping the
@@ -171,21 +260,27 @@ struct NowPlayingView: View {
         fitsQueue: Bool,
         fold: NowPlayingFold?,
         safeArea: EdgeInsets,
+        windowControlsBottom: CGFloat,
         chrome: NowPlayingChrome
     ) -> some View {
         let style = trackInfoStyle(isLandscape: isLandscape)
         let typeLimit = isLandscape && !isLarge ? PhoneLandscapeMetrics.largestType : .accessibility5
         let enlarged = EnlargedArtwork.isShown(artworkEnlarged, showsQueue: showsQueue, fitsQueue: fitsQueue)
         let hidesPlayer = lyricsOnly && playerHidden
-        let handleBottom = chrome.showsHandle ? NowPlayingHandlePlacement.bottom(safeAreaTop: safeArea.top) : 0
+        // A phone's header has the song and what's done with it; the lyrics' buttons join the queue's.
+        let toolsAreBelow = !isLandscape && !isLarge && chrome.showsHeaderButtons
+        let handleBottom = chrome.showsHandle ? NowPlayingHandlePlacement.bottom(safeAreaTop: safeArea.top) : windowControlsBottom
         let pullsDown = NowPlayingFold.pullsDown(hasDismissal: dismissal != nil, isLandscape: isLandscape, fold: fold)
         let swipeTakesDrags = NowPlayingFold.swipeTakesDrags(isLandscape: isLandscape, fold: fold)
+        // Not in a section of its own, where the tab bar or the window's edge would be over what's left of them.
+        let hasLyricsAbove = dismissal != nil && !isLandscape && !isLarge && !enlarged
         return NowPlayingLayout(
             isLarge: isLarge,
             artworkEnlarged: enlarged,
             playerHidden: hidesPlayer,
             handleBottom: handleBottom,
             isHalfOpen: isHalfOpen,
+            hasTwoPages: creaseX != nil,
             safeArea: safeArea,
             coversScreen: dismissal != nil
         ) {
@@ -201,7 +296,8 @@ struct NowPlayingView: View {
                     ? PlayerStyle.largeCoverRadius : (isLarge ? PlayerStyle.coverRadius : PlayerStyle.thumbnailRadius),
                 isEnlarged: enlarged,
                 fitsQueue: fitsQueue,
-                canHidePlayer: lyricsOnly
+                canHidePlayer: lyricsOnly,
+                safeArea: safeArea
             )
                 .playerDrags(
                     hide: hidePlayerSwipe(offered: lyricsOnly), takesHide: swipeTakesDrags,
@@ -214,7 +310,7 @@ struct NowPlayingView: View {
                     .gesture(dismissDrag)
                     .nowPlayingPiece(.handle)
             }
-            trackInfo(titleFont: style.title, artistFont: style.artist, titleLines: style.lines)
+            trackInfo(titleFont: style.title, artistFont: style.artist, titleLines: style.lines, safeArea: safeArea)
                 .dynamicTypeSize(...typeLimit)
                 .contentShape(.rect)
                 .playerDrags(
@@ -223,15 +319,46 @@ struct NowPlayingView: View {
                 )
                 .playerPiece(hidden: hidesPlayer)
                 .nowPlayingPiece(.title)
-            if chrome.showsHeaderButtons {
+            if chrome.showsHeaderButtons, !toolsAreBelow {
                 headerButtons
                     .nowPlayingPiece(.buttons)
             }
-            lyricsOrQueue
+            lyricsOrQueue(safeArea: safeArea)
                 .nowPlayingPiece(.lyrics)
-            PlaybackPanel(coordinator: coordinator, auth: auth, showsQueue: $showsQueue)
+            PlaybackPanel(
+                coordinator: coordinator, auth: auth, showsQueue: $showsQueue,
+                // The header's button names the device where it has the room.
+                onShowDevices: isLarge && !chrome.usesToolbar ? nil : { showsDevices = true },
+                onReach: bringControls
+            ) {
+                if toolsAreBelow { lyricsTools(.plain) }
+            }
                 .dynamicTypeSize(...typeLimit)
+                .environment(\.isResting, showsLyricsOnly)
+                // The lyrics go on behind them, and would take what misses a button. With them away, a
+                // touch where they were is for them, whatever has come down there.
+                .background {
+                    if hasLyricsAbove {
+                        Color.clear
+                            .contentShape(.rect)
+                            .gesture(DragGesture(minimumDistance: 0).onChanged { _ in bringControls() })
+                            .padding(.horizontal, -PlayerStyle.playerInset)
+                            // All of `controlsRoom`.
+                            .padding(.top, -8)
+                            .padding(.bottom, -safeArea.bottom)
+                    }
+                }
                 .playerPiece(hidden: hidesPlayer)
+                .overlay(alignment: .bottom) {
+                    if showsLyricsOnly, let track = coordinator.track {
+                        RestingControls(
+                            coordinator: coordinator, isPlaying: coordinator.isPlaying, durationMs: track.durationMs,
+                            bringControls: hasControlsAway ? bringControls : nil
+                        )
+                            .transition(.opacity)
+                    }
+                }
+                .onGeometryChange(for: CGFloat.self) { hasLyricsAbove ? $0.size.height + 8 + safeArea.bottom : 0 } action: { controlsRoom = $0 }
                 .nowPlayingPiece(.controls)
         }
     }
@@ -240,9 +367,9 @@ struct NowPlayingView: View {
 
     /// The lyrics, or the queue slid up over their place. The lyrics stay underneath, hidden,
     /// so they're still scrolled to the current line when the queue goes away.
-    private var lyricsOrQueue: some View {
+    private func lyricsOrQueue(safeArea: EdgeInsets) -> some View {
         ZStack {
-            lyrics
+            lyrics(safeArea: safeArea)
                 .opacity(showsQueue ? 0 : 1)
                 .allowsHitTesting(!showsQueue)
                 .accessibilityHidden(showsQueue)
@@ -253,28 +380,29 @@ struct NowPlayingView: View {
                     QueueView(player: .shared) {
                         withAnimation(.queueSlide) { showsQueue = false }
                     }
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .clipped()
         }
-        // Stacked, so a translation that failed and a message from playback don't cover each
-        // other; below the queue's header when it's open, so its close button stays in reach.
         .overlay(alignment: .top) {
-            VStack(spacing: 8) {
-                if NowPlayingNotices.showsTranslationFailure(
-                    translating: showsTranslation,
-                    failed: showsTranslationFailure,
-                    showsQueue: showsQueue
-                ) {
-                    translationFailureNotice
-                }
-                if isShowing {
-                    PlayServiceToast(topPadding: 0)
-                }
+            if NowPlayingNotices.showsTranslationFailure(
+                translating: showsTranslation,
+                failed: showsTranslationFailure,
+                showsQueue: showsQueue
+            ) {
+                translationFailureNotice
+                    .padding(.top, NowPlayingNotices.top(hasRoomAbove: creaseX != nil))
             }
-            .padding(.top, NowPlayingNotices.top(showsQueue: showsQueue))
+        }
+        // At the foot of the lyrics, clear of the line being sung, where sliding one said what it would do.
+        .overlay(alignment: showsQueue ? .bottom : .bottomLeading) {
+            if isShowing {
+                PlayServiceToast()
+                    .padding(.horizontal, showsQueue ? 0 : LyricsScrollView.lineInset(isLarge: isLarge) - 6)
+                    .padding(.bottom, 14)
+            }
         }
         // Nothing to queue without a song, and the controls that close it go with it.
         .onChange(of: coordinator.track == nil) { _, gone in
@@ -293,11 +421,6 @@ struct NowPlayingView: View {
     private var dismissDrag: some Gesture {
         DragGesture(minimumDistance: 12, coordinateSpace: .global)
             .updating($isPullingDown) { _, pulling, _ in pulling = true }
-            // Only once it's pulled down: a drag sideways or up doesn't move the player, so
-            // the side toolbar stays.
-            .updating($toolbarIsAside) { value, aside, _ in
-                aside = NowPlayingDismissDrag.toolbarStepsAside(translation: value.translation.height, alreadyAside: aside)
-            }
             .onChanged { dismissal?.dragChanged($0.translation.height) }
             .onEnded { dismissal?.dragEnded($0.translation.height, $0.predictedEndTranslation.height) }
     }
@@ -361,7 +484,7 @@ struct NowPlayingView: View {
     /// Tapping the album art enlarges it in place, making room by trimming the lyrics; tapping
     /// it again brings the full lyrics back. `isEnlarged` is how it's shown now, which an open
     /// queue can change; see `EnlargedArtwork`.
-    private func artworkButton(cornerRadius: CGFloat, isEnlarged: Bool, fitsQueue: Bool, canHidePlayer: Bool) -> some View {
+    private func artworkButton(cornerRadius: CGFloat, isEnlarged: Bool, fitsQueue: Bool, canHidePlayer: Bool, safeArea: EdgeInsets) -> some View {
         Button {
             withAnimation(.artworkResize) {
                 (artworkEnlarged, showsQueue) = EnlargedArtwork.tapped(
@@ -370,6 +493,10 @@ struct NowPlayingView: View {
             }
         } label: {
             ArtworkView(image: artwork.image, cornerRadius: cornerRadius)
+                .coverFlightEnd(
+                    .player, cornerRadius: cornerRadius, in: .named(Self.space),
+                    offset: CGSize(width: safeArea.leading, height: safeArea.top)
+                )
         }
         .buttonStyle(.plain)
         // Large artwork stays tappable when playback stops, so it can always shrink back.
@@ -384,11 +511,30 @@ struct NowPlayingView: View {
         }
     }
 
-    private func trackInfo(titleFont: Font, artistFont: Font, titleLines: Int) -> some View {
+    private func trackInfo(titleFont: Font, artistFont: Font, titleLines: Int, safeArea: EdgeInsets) -> some View {
+        HStack(spacing: 12) {
+            trackNames(titleFont: titleFont, artistFont: artistFont, titleLines: titleLines, safeArea: safeArea)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if let track = coordinator.track, auth.canControlPlayback {
+                SongActions(track: track)
+                    .waitsForTitle()
+            }
+        }
+    }
+
+    private func trackNames(titleFont: Font, artistFont: Font, titleLines: Int, safeArea: EdgeInsets) -> some View {
         VStack(alignment: .leading, spacing: PlayerStyle.metadataGap) {
             titleLink(font: titleFont, lines: titleLines)
+                .titleFlightEnd(
+                    .player, font: titleFont, in: .named(Self.space),
+                    offset: CGSize(width: safeArea.leading, height: safeArea.top)
+                )
             if let track = coordinator.track {
                 artistLink(for: track, font: artistFont)
+                    .artistFlightEnd(
+                        .player, font: artistFont, in: .named(Self.space),
+                        offset: CGSize(width: safeArea.leading, height: safeArea.top)
+                    )
             }
         }
         .animation(.easeInOut, value: coordinator.track?.id)
@@ -401,6 +547,7 @@ struct NowPlayingView: View {
             .font(font)
             .foregroundStyle(.white)
             .lineLimit(lines)
+            .minimumScaleFactor(typeSize.isAccessibilitySize ? 0.6 : 1)
         if let track = coordinator.track, let route = NowPlayingLinks.albumRoute(for: track) {
             Button { navigation?.open(route) } label: { title }
                 .buttonStyle(SongTitleButtonStyle())
@@ -420,6 +567,7 @@ struct NowPlayingView: View {
             .font(font)
             .foregroundStyle(PlayerStyle.secondaryText(contrast))
             .lineLimit(1)
+            .minimumScaleFactor(typeSize.isAccessibilitySize ? 0.6 : 1)
         let routes = NowPlayingLinks.artistRoutes(for: track)
         if routes.count == 1 {
             Button { navigation?.open(routes[0].route) } label: { names }
@@ -447,7 +595,7 @@ struct NowPlayingView: View {
     }
 
     @ViewBuilder
-    private var lyrics: some View {
+    private func lyrics(safeArea: EdgeInsets) -> some View {
         if coordinator.track == nil {
             LyricsStatusView(
                 symbol: "music.note",
@@ -478,8 +626,19 @@ struct NowPlayingView: View {
                     isPlaying: coordinator.isPlaying,
                     isShowing: isShowing,
                     isInBreak: coordinator.instrumentalBreak != nil
-                )
+                ),
+                isScrubbing: coordinator.isScrubbing,
+                track: coordinator.track,
+                hasControlsAway: showsLyricsOnly,
+                bringControls: bringControls,
+                onPull: { isSet in withAnimation(.smooth(duration: 0.35)) { isPullingLine = isSet } },
+                onTip: { showsTip = $0 },
+                offersTips: isShowing && !showsQueue,
+                flight: showsQueue ? nil : .init(space: .named(Self.space), offset: CGSize(width: safeArea.leading, height: safeArea.top))
             )
+            // On behind the controls, to the foot of the screen.
+            .safeAreaPadding(.bottom, controlsRoom)
+            .padding(.bottom, -controlsRoom)
         }
     }
 
@@ -490,7 +649,7 @@ struct NowPlayingView: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
             .glassEffect(.regular, in: .capsule)
-            .transition(.opacity.combined(with: .move(edge: .top)))
+            .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
     }
 
     /// Try Again, after lyrics failed to load for network or server reasons.
@@ -552,42 +711,38 @@ struct NowPlayingView: View {
                 }
             }
             ToolbarItemGroup(placement: .topBarTrailing) {
-                LyricsOptionsMenu(
-                    coordinator: coordinator,
-                    translationModels: translationModels,
-                    showRomanization: $showRomanization,
-                    showTranslation: $showTranslation,
-                    translationModel: $translationModel,
-                    inToolbar: true
-                )
-                LyricsPiPButton(style: .toolbar)
-                if auth.canControlPlayback {
-                    DeviceButton(style: .toolbar, picker: $showsDevices)
-                }
+                lyricsTools(.toolbar)
             }
         }
     }
     #endif
 
+    /// Romanization and translation, and the lyrics over other apps.
+    @ViewBuilder
+    private func lyricsTools(_ style: LyricsToolStyle) -> some View {
+        LyricsOptionsMenu(
+            coordinator: coordinator,
+            translationModels: translationModels,
+            showRomanization: $showRomanization,
+            showTranslation: $showTranslation,
+            translationModel: $translationModel,
+            style: style
+        )
+        #if os(iOS)
+        // Floats the lyrics over other apps in Picture in Picture.
+        LyricsPiPButton(style: style)
+        #else
+        // Floats the lyrics in a small window over other apps.
+        LyricsMiniWindowButton()
+        #endif
+    }
+
     private var headerButtons: some View {
         GlassEffectContainer(spacing: 10) {
             HStack(spacing: 10) {
-                LyricsOptionsMenu(
-                    coordinator: coordinator,
-                    translationModels: translationModels,
-                    showRomanization: $showRomanization,
-                    showTranslation: $showTranslation,
-                    translationModel: $translationModel
-                )
-                #if os(iOS)
-                // Floats the lyrics over other apps in Picture in Picture.
-                LyricsPiPButton()
-                #else
-                // Floats the lyrics in a small window over other apps.
-                LyricsMiniWindowButton()
-                #endif
-                // Account moved to its own section; the device button took its place.
-                if auth.canControlPlayback {
+                lyricsTools(.glass)
+                // Elsewhere its name is between the song's times.
+                if isLarge, auth.canControlPlayback {
                     DeviceButton(style: .glass, picker: $showsDevices)
                 }
             }
@@ -595,6 +750,17 @@ struct NowPlayingView: View {
         // Any larger, and they'd leave the title beside them a letter or two.
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }
+}
+
+/// How the lyrics' own buttons are drawn.
+enum LyricsToolStyle {
+    /// A glass circle in Now Playing's header.
+    case glass
+    /// A bare symbol in a phone's row of volume and queue.
+    case plain
+    /// An item in a system toolbar, a symbol and a title, so the system can show it down the side of
+    /// iPhone Duo's screen or in its overflow menu.
+    case toolbar
 }
 
 /// A small handle at the top of the iPhone's player, like a sheet's: tap it or pull it down to
@@ -623,6 +789,62 @@ struct NowPlayingHandle: View {
             // First, as the way out of the player, though the header's pieces are over it.
             .accessibilitySortPriority(1)
     }
+}
+
+/// What's left of the controls while the lyrics have the screen: how far the song is, and Pause.
+private struct RestingControls: View {
+    let coordinator: PlaybackCoordinator
+    /// Not while a line is slid aside in a paused song.
+    let isPlaying: Bool
+    let durationMs: Int
+    /// They come back by themselves when that line is let go of.
+    let bringControls: (() -> Void)?
+
+    var body: some View {
+        HStack(spacing: 0) {
+            MiniPlayerProgress(clock: coordinator.clock, durationMs: durationMs)
+                .padding(.trailing, 10)
+            if let bringControls { button("Show controls", symbol: "chevron.up", action: bringControls) }
+            button(isPlaying ? "Pause" : "Play", symbol: isPlaying ? "pause.fill" : "play.fill") { coordinator.togglePlayPause() }
+                .padding(.trailing, -14)
+        }
+        .padding(.bottom, -28)
+    }
+
+    private func button(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.white.opacity(0.85))
+                .frame(width: 44, height: 44)
+                .contentShape(.rect)
+        }
+        .buttonStyle(.pressable)
+        .accessibilityLabel(title)
+    }
+}
+
+/// While the lyrics have the screen, a part of the controls is out of sight.
+struct RestsWithControls: ViewModifier {
+    @Environment(\.isResting) private var isResting
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content
+            // Or what has an animation of its own, like the knob, would go at another speed.
+            .geometryGroup()
+            .opacity(isResting ? 0 : 1)
+            .offset(y: isResting && !reduceMotion ? 24 : 0)
+            // Gone before the lyrics come down to where they were, and back once those have left.
+            .animation(isResting ? .easeIn(duration: 0.22) : .easeOut(duration: 0.3).delay(0.12), value: isResting)
+            .allowsHitTesting(!isResting)
+            .accessibilityHidden(isResting)
+    }
+}
+
+extension EnvironmentValues {
+    /// The player's controls have made way for the lyrics.
+    @Entry var isResting = false
 }
 
 private extension View {
@@ -738,12 +960,6 @@ struct NowPlayingChrome: Equatable {
     var showsHeaderButtons: Bool { !usesToolbar }
     /// Close leads the side toolbar.
     var closesFromToolbar: Bool { usesToolbar && hasDismissal }
-    /// The side toolbar shows while the player is up (`isUp`), and steps aside while it's
-    /// pulled down or put away: the system keeps the bar in place, so it would otherwise stay
-    /// behind on the screen as the player slides off.
-    func showsToolbar(isUp: Bool, whilePulling isPulling: Bool) -> Bool {
-        usesToolbar && isUp && !isPulling
-    }
     /// The handle stays with Close: people expect to swipe a player like this down, as they
     /// do a sheet, as well as tap a button.
     var showsHandle: Bool { hasDismissal }
@@ -768,25 +984,64 @@ struct VerticalBarsReader: ViewModifier {
         @Environment(\.toolbarVerticalEdge) private var edge
 
         func body(content: Content) -> some View {
+            #if os(iOS)
+            content
+                .onAppear { if edge != nil { isVertical = true } }
+                .background { Watcher { isVertical = $0 }.accessibilityHidden(true) }
+            #else
             content.onChange(of: edge != nil, initial: true) { _, vertical in isVertical = vertical }
+            #endif
         }
     }
+
+    #if os(iOS)
+    /// SwiftUI's own answer goes missing as iPhone Duo is opened, with the bars there all the same.
+    @available(iOS 27.1, *)
+    private struct Watcher: UIViewRepresentable {
+        let changed: (Bool) -> Void
+
+        func makeUIView(context: Context) -> WatchingView { WatchingView() }
+        func updateUIView(_ view: WatchingView, context: Context) { view.changed = changed }
+
+        final class WatchingView: UIView {
+            var changed: (Bool) -> Void = { _ in }
+
+            init() {
+                super.init(frame: .zero)
+                isUserInteractionEnabled = false
+                registerForTraitChanges(UITraitCollection.systemTraitsAffectingVerticalBarEdge) { (view: Self, _) in view.tell() }
+            }
+
+            required init?(coder: NSCoder) { nil }
+
+            override func didMoveToWindow() {
+                super.didMoveToWindow()
+                tell()
+            }
+
+            private func tell() {
+                guard window != nil else { return }
+                let isVertical = traitCollection.verticalBarEdge != .unspecified
+                // Not while SwiftUI is laying out.
+                Task { changed(isVertical) }
+            }
+        }
+    }
+    #endif
 }
 
 /// Where portrait Now Playing starts on iPhone and iPad: the header of small art, title, and
 /// buttons, or the enlarged art.
 enum PortraitHeaderMetrics {
-    /// The header's usual distance from the top of the safe area. Under a status bar, the
-    /// handle that puts the player away fits in this space.
-    static let margin: CGFloat = 8
-    /// The space the header keeps below that handle, as it does under a status bar.
-    static let handleGap: CGFloat = 2
+    /// The space the header keeps below the handle that puts the player away, or from the top of the
+    /// safe area without one.
+    static let handleGap: CGFloat = 10
 
     /// The header's top. Without a status bar above it, as on iPhone Duo's closed screen,
     /// which keeps its status bar at the side, the handle moves down clear of the screen's
     /// edge, and the header moves down below it, so the handle doesn't sit on the title or art.
     static func top(in bounds: CGRect, handleBottom: CGFloat) -> CGFloat {
-        bounds.minY + max(margin, handleBottom + handleGap)
+        bounds.minY + handleBottom + handleGap
     }
 }
 
@@ -807,9 +1062,9 @@ enum PhonePortraitMetrics {
     static let minimumWidth: CGFloat = 360
 
     /// Space between the screen's edges and the header's art and buttons.
-    static let headerMargin = PlayerStyle.compactInset
+    static let headerMargin = PlayerStyle.playerInset
     /// Space between the screen's edges and the controls, and the enlarged art's title row.
-    static let playerMargin = PlayerStyle.inset
+    static let playerMargin = PlayerStyle.playerInset
 
     /// The insets the player may reach into: the safe area's own when it covers the screen, as
     /// the iPhone's does, and none when it's a section beside the sidebar.
@@ -1002,10 +1257,9 @@ enum PadLandscapeMetrics {
     }
 
     /// The art, title, and controls as one block, centered in the left column and between
-    /// the top and bottom, and where the lyrics start beside it. The title and controls take
-    /// the block's width; the art keeps the screen's share even where the controls widened
-    /// the block, so the block doesn't grow taller and lose its margins. When large text makes
-    /// the block too tall for the screen, the art shrinks to make room.
+    /// the top and bottom, and where the lyrics start beside it. They all take the block's
+    /// width, except that the art stops short of the screen's margins, down to the screen's
+    /// share. When large text makes the block too tall even so, the art shrinks to make room.
     static func playerBlock(
         in bounds: CGRect,
         columnWidth: CGFloat,
@@ -1014,7 +1268,8 @@ enum PadLandscapeMetrics {
         controlsHeight: CGFloat
     ) -> (artwork: CGRect, title: CGRect, controls: CGRect, lyricsX: CGFloat) {
         let textHeight = blockGap + titleHeight + blockGap + controlsHeight
-        let side = max(0, min(share(of: bounds), blockWidth, bounds.height - textHeight))
+        let room = bounds.height - textHeight
+        let side = max(0, min(blockWidth, room, max(share(of: bounds), room - margin * 2)))
         let x = bounds.minX + margin + (columnWidth - blockWidth) / 2
         let top = bounds.midY - (side + textHeight) / 2
         let artwork = CGRect(x: x, y: top, width: side, height: side)
@@ -1072,6 +1327,9 @@ struct NowPlayingLayout: Layout {
     /// iPhone Duo's hinge is part way open. On its inner screen, which is large, the pieces
     /// then keep off the crease: see `NowPlayingFold`.
     var isHalfOpen: Bool
+    /// iPhone Duo is open with its crease running down the screen. Flat, it's laid out as when held
+    /// like a book, so bending it moves nothing.
+    var hasTwoPages = false
     /// The safe area's insets, which with the bounds give the whole screen, and so where it folds.
     var safeArea: EdgeInsets
     /// This is the iPhone's player over the whole screen, not a section beside a sidebar.
@@ -1120,7 +1378,9 @@ struct NowPlayingLayout: Layout {
         }
         let isLandscape = Self.isLandscape(bounds.size, isLarge: isLarge)
         let fold = isLarge ? NowPlayingFold.resolve(isHalfOpen: isHalfOpen, bounds: bounds, safeArea: safeArea) : nil
-        var frames = switch (fold, isLarge, isLandscape) {
+        let pages = fold ?? (isLarge && isLandscape && hasTwoPages
+            ? NowPlayingFold.resolve(isHalfOpen: true, bounds: bounds, safeArea: safeArea) : nil)
+        var frames = switch (pages, isLarge, isLandscape) {
         case (.tabletop(let creaseY), _, _): tabletop(in: bounds, creaseY: creaseY, pieces)
         case (.book(let creaseX), _, _): book(in: bounds, creaseX: creaseX, pieces)
         case (nil, true, true): padLandscape(in: bounds, pieces)
@@ -1128,7 +1388,7 @@ struct NowPlayingLayout: Layout {
         case (nil, false, true): phoneLandscape(in: bounds, pieces)
         case (nil, false, false): phonePortrait(in: bounds, pieces)
         }
-        frames[.handle] = handle(pieces[.handle], in: bounds, fold: fold)
+        frames[.handle] = handle(pieces[.handle], in: bounds, fold: fold, pages: pages)
         if isLandscape {
             frames = withPlayerArea(frames)
             if playerHidden {
@@ -1143,10 +1403,12 @@ struct NowPlayingLayout: Layout {
     }
 
     /// The handle, at the top in the middle, or over the left page when held like a book.
-    private func handle(_ piece: LayoutSubview?, in bounds: CGRect, fold: NowPlayingFold?) -> CGRect {
+    private func handle(_ piece: LayoutSubview?, in bounds: CGRect, fold: NowPlayingFold?, pages: NowPlayingFold?) -> CGRect {
         let size = size(of: piece)
-        let x = bounds.midX + NowPlayingFold.handleOffset(in: bounds, fold: fold) - size.width / 2
-        return CGRect(origin: CGPoint(x: x, y: bounds.minY), size: size)
+        var x = bounds.midX + NowPlayingFold.handleOffset(in: bounds, fold: fold)
+        // Flat, the middle of the whole screen, between the pages.
+        if fold == nil, case .book(let creaseX) = pages { x = creaseX }
+        return CGRect(origin: CGPoint(x: x - size.width / 2, y: bounds.minY), size: size)
     }
 
     // MARK: iPhone
@@ -1165,7 +1427,7 @@ struct NowPlayingLayout: Layout {
             // Large art at the top, then lyrics, a row of the title and buttons, and the
             // controls, like a music player. On short screens the art gives up some size so
             // the lyrics keep a few lines.
-            let titleWidth = max(0, column - buttonsSize.width - 12)
+            let titleWidth = max(0, column - (buttonsSize.width > 0 ? buttonsSize.width + 12 : 0))
             let titleHeight = height(of: pieces[.title], width: titleWidth)
             let rowHeight = max(titleHeight, buttonsSize.height)
             let rowY = controls.minY - 12 - rowHeight
@@ -1192,7 +1454,7 @@ struct NowPlayingLayout: Layout {
         let side: CGFloat = 56
         let buttonsX = header.maxX - buttonsSize.width
         let titleX = header.minX + side + 14
-        let titleWidth = max(0, buttonsX - 8 - titleX)
+        let titleWidth = max(0, buttonsX - (buttonsSize.width > 0 ? 8 : 0) - titleX)
         let titleHeight = height(of: pieces[.title], width: titleWidth)
         let headerHeight = max(side, titleHeight)
         let artwork = CGRect(x: header.minX, y: headerY + (headerHeight - side) / 2, width: side, height: side)
@@ -1430,7 +1692,7 @@ struct NowPlayingLayout: Layout {
         return [.artwork: player.artwork, .title: player.title, .buttons: buttons, .lyrics: lyrics, .controls: player.controls]
     }
 
-    // MARK: iPhone Duo, half open
+    // MARK: iPhone Duo
 
     /// Stood on a table: the lyrics on the half facing the person, the rest on the flat half.
     private func tabletop(in bounds: CGRect, creaseY: CGFloat, _ pieces: Pieces) -> [Piece: CGRect] {
@@ -1481,7 +1743,7 @@ struct NowPlayingLayout: Layout {
         return [.artwork: deck.artwork, .title: deck.title, .buttons: deck.buttons, .lyrics: lyrics, .controls: deck.controls]
     }
 
-    /// Held like a book: the player on the left page, the lyrics on the right.
+    /// Held like a book or lying flat: the player on the left page, the lyrics on the right.
     private func book(in bounds: CGRect, creaseX: CGFloat, _ pieces: Pieces) -> [Piece: CGRect] {
         typealias Metrics = BookMetrics
         let inset = lyricsInset
@@ -1520,13 +1782,20 @@ struct NowPlayingLayout: Layout {
             return [.artwork: artwork, .title: title, .buttons: buttons, .lyrics: lyrics, .controls: controls]
         }
 
-        let blockWidth = Metrics.blockWidth(in: left, controlsWidth: minimumWidth(of: pieces[.controls]))
-        let player = Metrics.playerBlock(
-            in: left,
-            blockWidth: blockWidth,
-            titleHeight: height(of: pieces[.title], width: blockWidth),
-            controlsHeight: height(of: pieces[.controls], width: blockWidth)
-        )
+        let controlsWidth = minimumWidth(of: pieces[.controls])
+        func block(width: CGFloat) -> (artwork: CGRect, title: CGRect, controls: CGRect) {
+            Metrics.playerBlock(
+                in: left,
+                blockWidth: width,
+                titleHeight: height(of: pieces[.title], width: width),
+                controlsHeight: height(of: pieces[.controls], width: width)
+            )
+        }
+        var player = block(width: Metrics.blockWidth(in: left, controlsWidth: controlsWidth))
+        // Where the page isn't tall enough for a cover that wide, the rest is as narrow as the cover.
+        if player.artwork.width < player.controls.width {
+            player = block(width: max(player.artwork.width, controlsWidth))
+        }
         // The page's width, and the list pads its lines back inside it.
         let lyrics = CGRect(x: right.minX - inset, y: top, width: right.width + inset * 2, height: max(0, bounds.maxY - top))
         return [.artwork: player.artwork, .title: player.title, .buttons: buttons, .lyrics: lyrics, .controls: player.controls]
@@ -1567,38 +1836,46 @@ struct NowPlayingLayout: Layout {
 /// those, and iPad and Mac don't show them beside Now Playing, so the messages that come while
 /// Now Playing is up show here: from the queue's rows, and from Up Next handing a song to
 /// Spotify near the end of the one playing, when Spotify won't take it.
-/// The notes along the top of the lyrics' place: that translating failed, and playback's
-/// messages (`PlayServiceToast`), one under the other.
-enum NowPlayingNotices {
-    /// The space above them: below the queue's header when the queue is open, so its close
-    /// button stays in reach.
-    static func top(showsQueue: Bool) -> CGFloat {
-        showsQueue ? 44 : 8
-    }
-
-    /// The translation note goes with the lyrics, not over the queue.
-    static func showsTranslationFailure(translating: Bool, failed: Bool, showsQueue: Bool) -> Bool {
-        translating && failed && !showsQueue
-    }
-}
-
 struct PlayServiceToast: View {
     @ObservedObject var playService: PlayService = .shared
-    var topPadding: CGFloat = 8
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var message: String? {
         playService.errorMessage ?? playService.confirmation
     }
 
     var body: some View {
-        ZStack(alignment: .top) {
+        ZStack {
             if let message {
-                Toast(text: message, isError: playService.errorMessage != nil)
-                    .padding(.top, topPadding)
-                    .transition(.opacity.combined(with: .move(edge: .top)))
+                let isError = playService.errorMessage != nil
+                if !isError, let line = playService.confirmedLine {
+                    KeptNote(line: line, onUndo: playService.undoConfirmed)
+                        .id(line.id)
+                        // Up out of the lyrics.
+                        .transition(reduceMotion ? .opacity : .asymmetric(
+                            insertion: .scale(scale: 0.86, anchor: .bottomLeading).combined(with: .offset(y: 18)).combined(with: .opacity)
+                                .animation(.spring(duration: 0.42, bounce: 0.28)),
+                            removal: .offset(y: 8).combined(with: .opacity).animation(.easeIn(duration: 0.16))
+                        ))
+                } else {
+                    Toast(text: message, isError: isError, isLarge: true, onUndo: isError ? nil : playService.undoConfirmed)
+                        .transition(.opacity)
+                }
             }
         }
-        .frame(maxWidth: .infinity)
-        .animation(.easeInOut(duration: 0.25), value: message)
+        .animation(.easeInOut(duration: 0.2), value: message)
+        .animation(.easeInOut(duration: 0.2), value: playService.confirmedLine)
+    }
+}
+
+/// The note along the top of the lyrics' place, that translating failed.
+enum NowPlayingNotices {
+    /// The space above it. On an open iPhone Duo there's room over the lyrics, which start lower: there
+    /// it doesn't cover the line just sung.
+    static func top(hasRoomAbove: Bool) -> CGFloat { hasRoomAbove ? -34 : 8 }
+
+    /// The translation note goes with the lyrics, not over the queue.
+    static func showsTranslationFailure(translating: Bool, failed: Bool, showsQueue: Bool) -> Bool {
+        translating && failed && !showsQueue
     }
 }

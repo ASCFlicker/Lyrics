@@ -301,16 +301,17 @@ struct NowPlayingPiecesTests {
         let look = LyricLineLook(offset: offset, isBrowsing: false, increasedContrast: true)
         #expect(look.blur == 0)
         // The brightest the backdrop gets then: 7:1 with the sung line's white.
-        let backdrop = 1.05 / BackdropShade.minimumContrast(increased: true) - 0.05
+        let backdrop = 1.05 / 7 - 0.05
         for opacity in [look.opacity, look.opacity * look.romanizedOpacity, look.opacity * look.translatedOpacity] {
             let shown = opacity + (1 - opacity) * ArtworkBrightness.gray(luminance: backdrop)
-            let text = ArtworkBrightness.luminance(red: shown, green: shown, blue: shown)
+            let text = ArtworkBrightness.linear(shown)
             #expect((text + 0.05) / (backdrop + 0.05) >= 3)
         }
         // Without it, they step back from the sung line as they always have.
         let usual = LyricLineLook(offset: offset, isBrowsing: false, increasedContrast: false)
-        #expect(usual.opacity == (offset < 0 ? 0.28 : 0.45))
-        #expect(usual.blur > 0)
+        #expect(usual.opacity < look.opacity)
+        // All but the next line, which is there to read ahead.
+        #expect((usual.blur == 0) == (offset == 1))
         #expect(LyricLineLook(offset: 0, isBrowsing: false, increasedContrast: true).opacity == 1)
     }
 

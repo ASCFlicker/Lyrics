@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 
 /// How a song's row or card shows its place in playback.
@@ -15,8 +16,8 @@ enum SongRowState: Equatable {
         switch self {
         case .idle: nil
         case .selected: "play.fill"
-        case .playing: "speaker.wave.2.fill"
-        case .paused: "speaker.fill"
+        // Not a loudspeaker, which stands for a device in the players. `SongCue` draws its own.
+        case .playing, .paused: "waveform"
         }
     }
 
@@ -60,6 +61,8 @@ final class SongSelection {
     private(set) var selected: Selection?
     private(set) var current: Track?
     private(set) var isPlaying = false
+    /// The album, playlist or artist it's playing from.
+    var contextURI: String?
     /// The pick that started `current`, which tells the copy playing from others in its playlist:
     /// Spotify doesn't. `nil` when it started some other way, and all of them show it.
     private var started: Selection?
@@ -217,6 +220,9 @@ struct SongSelectionUpdates: ViewModifier {
             .onChange(of: NowPlaying(track: track, isPlaying: isPlaying), initial: true) { _, now in
                 selection.update(current: now.track, isPlaying: now.isPlaying)
             }
+            .onReceive(SpotifyPlayerService.shared.$options.map { $0?.context?.uri }.removeDuplicates()) {
+                selection.contextURI = $0
+            }
             // Closing the device picker ends here too, as there's then nothing to play on.
             .onReceive(playService.$errorMessage) { message in
                 guard let message, !Self.otherFailures.contains(where: message.hasPrefix) else { return }
@@ -235,35 +241,71 @@ struct SongSelectionUpdates: ViewModifier {
 /// The symbol for a song that's starting or playing. Give it a font.
 struct SongCue: View {
     let state: SongRowState
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var color: Color = .white
 
     var body: some View {
         if let symbol = state.symbol {
             Image(systemName: symbol)
-                .symbolEffect(.variableColor.iterative, isActive: state == .playing && !reduceMotion)
-                .foregroundStyle(.white)
+                .opacity(state == .selected ? 1 : 0)
+                .overlay {
+                    if state != .selected { PlayingBars(isPlaying: state == .playing) }
+                }
+                .foregroundStyle(color)
                 .accessibilityHidden(true)
         }
     }
 }
 
-/// The symbol over a row's cover, shaded so it shows on any.
-struct SongCoverCue: View {
+/// Bars that move while the song plays, and lie low while it's paused. The system's waveform dims
+/// most of itself as it moves, which is hard to see over a cover.
+private struct PlayingBars: View {
+    let isPlaying: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// How tall each one is while they stand still, and how fast it goes.
+    private static let bars: [(still: Double, speed: Double)] = [(0.5, 7.1), (1, 5.3), (0.65, 8.3), (0.85, 6.2)]
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !isPlaying || reduceMotion)) { context in
+            let time = context.date.timeIntervalSinceReferenceDate
+            GeometryReader { geo in
+                HStack(spacing: geo.size.width * 0.12) {
+                    ForEach(Self.bars.indices, id: \.self) { index in
+                        Capsule()
+                            .frame(height: geo.size.height * height(of: Self.bars[index], at: time))
+                    }
+                }
+                .frame(maxHeight: .infinity)
+            }
+        }
+        .animation(.easeOut(duration: 0.25), value: isPlaying)
+    }
+
+    private func height(of bar: (still: Double, speed: Double), at time: TimeInterval) -> Double {
+        guard isPlaying else { return 0.22 }
+        guard !reduceMotion else { return bar.still }
+        // Two waves out of step, so it doesn't look like a machine.
+        let wave = sin(time * bar.speed + bar.still * 9) * 0.6 + sin(time * bar.speed * 0.47 + bar.still * 4) * 0.4
+        return 0.62 + 0.38 * wave
+    }
+}
+
+/// The symbol before a song's name, whose cover stays as it is.
+struct SongNameCue: View {
     let state: SongRowState
+    @Environment(\.ink) private var ink
 
     var body: some View {
         if state.isHighlighted {
-            RoundedRectangle(cornerRadius: PlayerStyle.thumbnailRadius)
-                .fill(.black.opacity(0.55))
-                .overlay {
-                    SongCue(state: state)
-                        .font(.system(size: 17, weight: .semibold))
-                }
+            SongCue(state: state, color: ink)
+                .font(.subheadline.weight(.semibold))
+                .padding(.trailing, 2)
+                .transition(.opacity)
         }
     }
 }
 
-/// The fill behind a highlighted song. With Increase Contrast an outline does more of the work,
+/// The fill behind a song just tapped. With Increase Contrast an outline does more of the work,
 /// as a brighter fill would take contrast from the text.
 struct SongHighlight: View {
     let state: SongRowState
@@ -271,7 +313,7 @@ struct SongHighlight: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: PlayerStyle.coverRadius + 2, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: PlayerStyle.boxRadius, style: .continuous)
         shape
             .fill(.white.opacity(fill))
             .overlay { shape.strokeBorder(.white.opacity(outline), lineWidth: 1) }
@@ -280,16 +322,17 @@ struct SongHighlight: View {
             .accessibilityHidden(true)
     }
 
-    /// A tap shows at once; only a highlight that goes fades.
+    /// A tap shows at once, and fades as the song starts or something else does.
     static func animation(to state: SongRowState, reduceMotion: Bool) -> Animation? {
-        state.isHighlighted || reduceMotion ? nil : .easeOut(duration: 0.12)
+        state == .selected || reduceMotion ? nil : .easeOut(duration: 0.25)
     }
 
     private var fill: Double {
         switch state {
-        case .idle: 0
+        // The playing song has its color and symbol: a box around it looks like a second mini
+        // player just above the real one.
+        case .idle, .playing, .paused: 0
         case .selected: contrast == .increased ? 0.08 : 0.2
-        case .playing, .paused: contrast == .increased ? 0.06 : 0.12
         }
     }
 

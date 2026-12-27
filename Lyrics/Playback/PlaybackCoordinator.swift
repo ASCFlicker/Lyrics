@@ -46,6 +46,10 @@ final class PlaybackCoordinator: ObservableObject {
     /// The break being played through, if it's long enough to show dots; `nil` otherwise, the
     /// outro included, which has no line to count down to.
     @Published private(set) var instrumentalBreak: InstrumentalBreak?
+    /// Someone's finger is on the progress bar: the clock and the lyrics are where it is, not where
+    /// the song is.
+    @Published private(set) var isScrubbing = false
+    private var scrubbedMs: Int?
     @Published private(set) var lyricsStatus: String?
     /// True when loading failed for network or server reasons (never for "not found"), so the
     /// status can offer Try Again.
@@ -264,8 +268,18 @@ final class PlaybackCoordinator: ObservableObject {
         tick()
     }
 
+    /// The song that's shown may not be the one that's playing any more.
+    var isSongChanging: Bool { player.isSongChanging || PlayService.shared.isStarting }
+
     func seek(to positionMs: Int) {
         player.seek(to: positionMs)
+        tick()
+    }
+
+    /// Shows the lyrics at `positionMs`, for as long as a finger is there; nil goes back to the song.
+    func scrub(to positionMs: Int?) {
+        scrubbedMs = positionMs
+        if isScrubbing != (positionMs != nil) { isScrubbing = positionMs != nil }
         tick()
     }
 
@@ -284,6 +298,8 @@ final class PlaybackCoordinator: ObservableObject {
         upNextTask?.cancel()
         self.track = track
         isPlaying = player.isPlaying
+        scrubbedMs = nil
+        isScrubbing = false
         let progress = player.progressMs(clampedTo: track?.durationMs)
         if clock.progressMs != progress {
             clock.progressMs = progress
@@ -419,7 +435,7 @@ final class PlaybackCoordinator: ObservableObject {
     // MARK: Position
 
     private func tick() {
-        let progressMs = player.interpolatedProgressMs
+        let progressMs = scrubbedMs ?? player.interpolatedProgressMs
         // Only changes are published, so a paused or idle screen doesn't redraw five times a second.
         if clock.progressMs != progressMs {
             clock.progressMs = progressMs

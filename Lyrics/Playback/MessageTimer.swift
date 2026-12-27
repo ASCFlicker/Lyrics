@@ -19,13 +19,13 @@ final class MessageTimer {
     }
 
     /// `message` was just shown: runs `clear` once it has been up long enough, unless another
-    /// was shown meanwhile.
-    func shown(_ message: String, clear: @escaping @MainActor () -> Void) {
+    /// was shown meanwhile. `longer` is for one with something to press.
+    func shown(_ message: String, longer: Duration = .zero, clear: @escaping @MainActor () -> Void) {
         announce(message)
         count += 1
         let shown = count
         Task {
-            try? await Task.sleep(for: duration)
+            try? await Task.sleep(for: duration + longer)
             if count == shown { clear() }
         }
     }

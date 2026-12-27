@@ -13,7 +13,6 @@ struct SignInAgainPrompt: View {
 
     @ObservedObject var auth: SpotifyAuthService
     var style: Style = .button
-    @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.compactBrowseHeight) private var compactHeight
     @Environment(\.dynamicTypeSize) private var type
 
@@ -72,7 +71,7 @@ struct SignInAgainPrompt: View {
         if let error = auth.lastError {
             Text(error)
                 .font(.footnote)
-                .foregroundStyle(PlayerStyle.secondaryText(contrast))
+                .foregroundStyle(.paleInk)
                 .multilineTextAlignment(style == .button ? .center : .leading)
         }
     }

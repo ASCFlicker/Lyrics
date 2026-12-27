@@ -6,6 +6,7 @@ struct AlbumView: View {
     let id: String
 
     @StateObject private var model: AlbumPageModel
+    @Environment(\.knownPages) private var known
 
     init(id: String) {
         self.id = id
@@ -14,17 +15,14 @@ struct AlbumView: View {
 
     var body: some View {
         Group {
-            switch model.state {
-            case .idle, .loading:
-                LoadingStateView()
-                    .browseSurface()
-            case .failed(let message):
+            if let message = model.state.failureMessage {
                 ErrorStateView(message: message) { Task { await model.load() } }
                     .browseSurface()
-            case .loaded:
-                if let album = model.album {
-                    AlbumContent(model: model, album: album)
-                }
+            } else if let album = model.album ?? known?.album(id: id) {
+                AlbumContent(model: model, album: album)
+            } else {
+                LoadingStateView()
+                    .browseSurface()
             }
         }
         .navigationTitle(model.album?.name ?? "")
@@ -37,47 +35,83 @@ struct AlbumView: View {
 
 private struct AlbumContent: View {
     @ObservedObject var model: AlbumPageModel
+    /// The model's, or until that has loaded, the one its row had.
     let album: SimplifiedAlbum
 
-    @Environment(\.colorSchemeContrast) private var contrast
+    @ObservedObject private var library = LibraryStore.shared
     @Environment(\.miniPlayerHeight) private var miniPlayerHeight
+    @Environment(AppNavigation.self) private var navigation: AppNavigation?
+
+    /// The songs and their hearts have loaded.
+    @State private var isReady = false
+
+    private var songURIs: [String]? {
+        model.album == nil ? nil : model.tracks.filter(SongQuickActions.canLike).map(\.playURI)
+    }
 
     var body: some View {
-        List {
+        let artworkURL = album.artworkURL(fitting: CollectionHeader.artworkSide)
+        let standIn = ArtworkCache.standIn(for: album.images)
+        let artist = album.artists.count == 1 ? album.artists[0].id.flatMap { $0.isEmpty ? nil : $0 } : nil
+        CollectionPage(artworkURL: artworkURL, standIn: standIn) {
             CollectionHeader(
-                artworkURL: album.artworkURL(fitting: CollectionHeader.artworkSide),
+                artworkURL: artworkURL,
+                standIn: standIn,
                 title: album.name,
                 subtitle: album.artistNames,
-                detail: model.detail,
+                onSubtitle: artist.map { id in { navigation?.open(.artist(id: id)) } },
+                notes: model.notes(of: album),
+                length: model.lengthText,
                 placeholderSymbol: "square.stack",
                 artworkID: album.id,
+                contextURI: album.uri,
                 onPlay: { Task { await model.play() } },
                 onShuffle: { Task { await model.shuffle() } }
             )
-            .browseRow()
+        } content: { header in
+            songs(under: header)
+        }
+        .loadsLikes(of: songURIs, isReady: $isReady)
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                AlbumMenu(album: album)
+            }
+        }
+    }
 
-            ForEach(model.discs) { disc in
+    private func songs(under header: (some View)?) -> some View {
+        List {
+            if let header {
+                header.browseRow()
+            }
+
+            ForEach(isReady ? model.discs : []) { disc in
                 Section {
                     // A row rather than a section header, which would pin with songs scrolling
                     // behind its clear background.
                     if model.showsDiscHeaders {
                         Label("Disc \(disc.number)", systemImage: "opticaldisc")
                             .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(PlayerStyle.secondaryText(contrast))
+                            .foregroundStyle(.paleInk)
                             .accessibilityAddTraits(.isHeader)
                             .browseRow()
                     }
                     ForEach(disc.tracks) { item in
-                        TrackRow(track: item.track, number: item.number) {
-                            Task { await model.play(trackAt: item.index) }
-                        }
-                        .browseRow()
+                        TrackRow(
+                            track: item.track, number: item.number, albumArtists: album.artistNames,
+                            onPlay: { Task { await model.play(trackAt: item.index) } },
+                            isLiked: library.savedState(for: item.track.playURI) == true
+                        )
+                        // Mostly one line each, without covers to keep apart.
+                        .browseRow(vertical: 4, isRuled: true)
                     }
                 }
                 .listSectionSeparator(.hidden)
             }
 
-            if model.isLoadingMoreTracks {
+            if !isReady {
+                RowPlaceholders(count: min(album.totalTracks ?? 8, 8), cover: nil, vertical: 4)
+            } else if model.isLoadingMoreTracks {
                 ProgressView()
                     .tint(.white)
                     .frame(maxWidth: .infinity)
@@ -88,7 +122,7 @@ private struct AlbumContent: View {
                     HStack {
                         Text("Couldn't load all songs")
                             .font(.footnote)
-                            .foregroundStyle(PlayerStyle.secondaryText(contrast))
+                            .foregroundStyle(.paleInk)
                         Spacer()
                         Button("Try Again") {
                             Task { await model.retryRemainingTracks() }
@@ -98,23 +132,16 @@ private struct AlbumContent: View {
                     }
                     .browseRow()
                 }
-                if let released = model.releaseDateText {
-                    Text(released)
-                        .font(.footnote)
-                        .foregroundStyle(PlayerStyle.secondaryText(contrast))
+                if let date = model.releaseDateText {
+                    CollectionFooter(date: date)
                         .browseRow()
                 }
             }
         }
         .contentMargins(.bottom, PlayerStyle.inset + miniPlayerHeight, for: .scrollContent)
         .fadesAboveMiniPlayer()
-        .browseList()
+        .clearList()
         .refreshable { await model.load() }
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                AlbumMenu(album: album)
-            }
-        }
     }
 }
 

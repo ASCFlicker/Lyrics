@@ -18,6 +18,7 @@ struct EpisodeRow: View {
     @Environment(\.appRoute) private var page
     @Environment(\.dynamicTypeSize) private var type
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.ink) private var ink
     /// Tells this row from another of the same episode.
     @State private var row = UUID()
 
@@ -25,7 +26,7 @@ struct EpisodeRow: View {
 
     var body: some View {
         let state = selection?.state(of: .episode(episode), row: row, on: page) ?? .idle
-        let secondary = PlayerStyle.secondaryText(state.isHighlighted ? .increased : contrast)
+        let secondary = PlayerStyle.secondary(ink, state.isHighlighted ? .increased : contrast)
         let isStacked = type.isAccessibilitySize
         // As in `TrackRow`.
         let layout = isStacked
@@ -39,14 +40,17 @@ struct EpisodeRow: View {
             ) {
                 LibraryArtwork(id: episode.id, symbol: "mic.fill")
             }
-            .overlay { SongCoverCue(state: state) }
             .frame(width: PlayerStyle.rowArtworkSide, height: PlayerStyle.rowArtworkSide)
             VStack(alignment: .leading, spacing: PlayerStyle.metadataGap) {
-                Text(episode.name)
-                    .font(.headline)
-                    .foregroundStyle(.white)
-                    .lineLimit(isStacked ? nil : 2)
-                Text(detail)
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    SongNameCue(state: state)
+                    Text(episode.name)
+                        .font(page != nil ? PlayerStyle.entryTitle : PlayerStyle.songTitle)
+                        .foregroundStyle(state.isHighlighted ? ink : .white.opacity(0.94))
+                        .lineLimit(isStacked ? nil : 2)
+                }
+                // How long an episode takes says more than a song's length does.
+                Text("\(AlbumPageModel.formatTotal(ms: episode.durationMs)) · \(detail)")
                     .font(PlayerStyle.subtitle)
                     .foregroundStyle(secondary)
                     .lineLimit(isStacked ? nil : 1)
@@ -54,11 +58,7 @@ struct EpisodeRow: View {
             .multilineTextAlignment(.leading)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
-            Text(TrackRow.formatDuration(ms: episode.durationMs))
-                .font(PlayerStyle.subtitle.monospacedDigit())
-                .foregroundStyle(secondary)
-                .lineLimit(1)
-                .fixedSize()
+            RowMenuButton(color: secondary) { menu }
         }
         .frame(minHeight: PlayerStyle.rowArtworkSide)
         .contentShape(.rect)
@@ -75,11 +75,7 @@ struct EpisodeRow: View {
                 Button("Add to Queue", action: queue)
             }
         }
-        .contextMenu {
-            Button("Play", systemImage: "play.fill", action: play)
-            Button("Add to Queue", systemImage: "text.line.last.and.arrowtriangle.forward", action: queue)
-            AddToPlaylistMenuItem(uri: episode.uri)
-        }
+        .contextMenu { menu }
         .swipeActions(edge: .leading) {
             if swipes.leading.contains(.queue) {
                 Button(action: queue) {
@@ -93,12 +89,21 @@ struct EpisodeRow: View {
         .swipeActions(edge: .trailing, allowsFullSwipe: swipes.allowsFullTrailingSwipe) {
             if swipes.trailing.contains(.remove) {
                 Button("Remove", systemImage: "trash", role: .destructive, action: onRemove)
+                    // Not the page's white.
+                    .tint(.red)
             }
         }
         .sensoryFeedback(.success, trigger: successes)
         .sensoryFeedback(.error, trigger: failures)
         .songHighlight(state, outset: CGSize(width: 8, height: 4))
         .songRow(row, shows: .episode(episode), in: selection)
+    }
+
+    @ViewBuilder
+    private var menu: some View {
+        Button("Play", systemImage: "play.fill", action: play)
+        Button("Add to Queue", systemImage: "text.line.last.and.arrowtriangle.forward", action: queue)
+        AddToPlaylistMenuItem(uri: episode.uri)
     }
 
     /// Highlights the row before Spotify hears of it, as `TrackRow` does.

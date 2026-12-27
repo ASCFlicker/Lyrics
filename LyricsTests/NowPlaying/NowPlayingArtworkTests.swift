@@ -87,7 +87,7 @@ struct NowPlayingArtworkTests {
         await load.value
 
         #expect(artwork.image === art)
-        #expect(artwork.brightness != nil)
+        #expect(artwork.wash != nil)
         #expect(stage.requests == [first, first, first])
     }
 
@@ -108,7 +108,7 @@ struct NowPlayingArtworkTests {
 
         let load = Task { await artwork.load(second) }
         #expect(await waitUntil { artwork.image == nil })
-        #expect(artwork.brightness == nil)
+        #expect(artwork.wash == nil)
         load.cancel()
         stage.finish()
     }
@@ -187,7 +187,7 @@ struct NowPlayingArtworkTests {
         await artwork.load(first)
         await artwork.load(nil)
         #expect(artwork.image == nil)
-        #expect(artwork.brightness == nil)
+        #expect(artwork.wash == nil)
     }
 
     @Test func artAlreadyUpIsntLoadedAgain() async throws {

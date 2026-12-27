@@ -17,16 +17,15 @@ struct PortraitHeaderLayoutTests {
             == NowPlayingHandlePlacement.edgeClearance + NowPlayingHandlePlacement.height)
     }
 
-    @Test func headerKeepsItsPlaceUnderAStatusBar() {
+    @Test func headerClearsTheHandleUnderAStatusBar() {
         let handleBottom = NowPlayingHandlePlacement.bottom(safeAreaTop: 59)
         let top = PortraitHeaderMetrics.top(in: phonePortrait, handleBottom: handleBottom)
-        #expect(top == phonePortrait.minY + PortraitHeaderMetrics.margin)
-        #expect(top - phonePortrait.minY > handleBottom)
+        #expect(top - phonePortrait.minY == handleBottom + PortraitHeaderMetrics.handleGap)
     }
 
     @Test func headerKeepsItsPlaceWithoutAHandle() {
         // iPad and Mac show Now Playing as a section, with nothing to put away.
-        #expect(PortraitHeaderMetrics.top(in: phonePortrait, handleBottom: 0) == phonePortrait.minY + 8)
+        #expect(PortraitHeaderMetrics.top(in: phonePortrait, handleBottom: 0) == phonePortrait.minY + 10)
     }
 
     @Test(arguments: [0.0, 8.0])
@@ -34,7 +33,6 @@ struct PortraitHeaderLayoutTests {
         let handleBottom = NowPlayingHandlePlacement.bottom(safeAreaTop: safeAreaTop)
         let top = PortraitHeaderMetrics.top(in: duoClosedPortrait, handleBottom: handleBottom)
         #expect(top - duoClosedPortrait.minY == handleBottom + PortraitHeaderMetrics.handleGap)
-        #expect(top > duoClosedPortrait.minY + PortraitHeaderMetrics.margin)
     }
 
     @Test func landscapeMarginsAlreadyClearTheHandle() {

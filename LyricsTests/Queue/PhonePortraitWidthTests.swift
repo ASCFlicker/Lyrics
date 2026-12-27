@@ -18,11 +18,11 @@ private let phoneBounds = CGRect(x: 0, y: 59, width: 402, height: 815)
 struct PhonePortraitWidthTests {
     @Test func phoneWithoutSideInsetsKeepsItsMargins() {
         let header = PhonePortraitMetrics.headerEdges(in: phoneBounds, safeArea: phoneSafeArea)
-        #expect(header.minX == 20)
-        #expect(header.maxX == 382)
+        #expect(header.minX == 30)
+        #expect(header.maxX == 372)
         let player = PhonePortraitMetrics.playerColumn(in: phoneBounds, safeArea: phoneSafeArea)
-        #expect(player.x == 24)
-        #expect(player.width == 354)
+        #expect(player.x == 30)
+        #expect(player.width == 342)
     }
 
     @Test func duoHeaderGoesUpToTheStatusBarColumn() {
@@ -83,13 +83,13 @@ struct PhonePortraitWidthTests {
     }
 
     /// The narrowest Now Playing gets on the Mac holds the transport buttons' capsule, which
-    /// keeps its size, and shows some of the title beside the header's art and three buttons.
+    /// keeps its size, and shows some of the title beside the header's art and the song's two buttons.
     @Test func theNarrowestMacWindowHoldsTheControls() {
         let bounds = CGRect(x: 0, y: 0, width: PhonePortraitMetrics.minimumWidth, height: 440)
         let player = PhonePortraitMetrics.playerColumn(in: bounds, safeArea: EdgeInsets())
         #expect(player.width >= 288)
         let header = PhonePortraitMetrics.headerEdges(in: bounds, safeArea: EdgeInsets())
-        #expect(header.maxX - header.minX - 56 - 14 - 8 - 182 >= 44)
+        #expect(header.maxX - header.minX - 56 - 14 - 12 - 83 >= 44)
     }
 
     @Test func narrowScreenNeverGivesANegativeWidth() {

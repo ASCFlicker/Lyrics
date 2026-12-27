@@ -288,6 +288,28 @@ struct SpotifyPlayerServiceTests {
         #expect(player.commandError == nil)
     }
 
+    /// A seek meant for the song that's shown would land in the album's.
+    @Test func theSongIsChangingUntilSpotifySaysWhatPlaysAfterAnAlbumStarts() async {
+        spotify.stub("GET", "me", json: #"{"id": "me"}"#)
+        spotify.stub("GET", "me/player", Self.state(isPlaying: true))
+        spotify.stub("PUT", "me/player/play", .noContent)
+        let player = makePlayer()
+        player.start()
+        defer { player.stop() }
+        #expect(await waitUntil { player.track != nil })
+        #expect(!player.isSongChanging)
+        let playService = PlayService(api: spotify.api, onPlaybackChanged: { player.refreshSoon() })
+        await spotify.tokens.hold()
+
+        let album = Task { await playService.play(contextURI: "spotify:album:al1") }
+        #expect(await waitUntil { playService.isStarting })
+        await spotify.tokens.releaseAll()
+        _ = await album.value
+        #expect(!playService.isStarting)
+        #expect(player.isSongChanging)
+        #expect(await waitUntil { !player.isSongChanging })
+    }
+
     /// The Pause was for the song before the album.
     @Test func startingAnAlbumDropsAPauseStillWaiting() async {
         spotify.stub("GET", "me", json: #"{"id": "me"}"#)

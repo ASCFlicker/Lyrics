@@ -173,10 +173,10 @@ enum TabletopMetrics {
 enum BookMetrics {
     /// Space between the safe area's edges and the content, and between each page and the crease.
     static let margin: CGFloat = 24
+    /// Space under the controls, whose last row has room of its own.
+    static let bottomMargin: CGFloat = 8
     /// Space between the art and the title, and between the title and the controls.
     static let blockGap: CGFloat = 14
-    /// How much of the left page's width the player takes, unless the controls need more.
-    static let blockShare: CGFloat = 0.8
     /// The widest the lyrics' column gets beside the enlarged art.
     static let enlargedColumnWidth: CGFloat = 640
 
@@ -192,13 +192,14 @@ enum BookMetrics {
         return CGRect(x: minX, y: bounds.minY, width: max(0, bounds.maxX - margin - minX), height: bounds.height)
     }
 
-    /// The player block's width on the left page: a share of the page, at least as wide as
-    /// the controls, and never wider than the page.
+    /// The player block's width on the left page: a page's cover (`CollectionHeader`), so that going from
+    /// an album to the player leaves it where it is. At least as wide as the controls, and never wider
+    /// than the page.
     static func blockWidth(in page: CGRect, controlsWidth: CGFloat) -> CGFloat {
-        min(page.width, max(controlsWidth, page.width * blockShare))
+        min(page.width, max(controlsWidth, CollectionHeader.pageCover))
     }
 
-    /// The art, title, and controls as one block, centered on the left page and between the
+    /// The art, title, and controls as one block at the left of its page, centered between the
     /// top and bottom margins. The art is as wide as the block, and smaller when the block
     /// would be too tall for the page.
     static func playerBlock(
@@ -208,9 +209,9 @@ enum BookMetrics {
         controlsHeight: CGFloat
     ) -> (artwork: CGRect, title: CGRect, controls: CGRect) {
         let textHeight = blockGap + titleHeight + blockGap + controlsHeight
-        let side = max(0, min(blockWidth, page.height - margin * 2 - textHeight))
-        let x = page.midX - blockWidth / 2
-        let top = max(page.minY + margin, page.midY - (side + textHeight) / 2)
+        let side = max(0, min(blockWidth, page.height - margin - bottomMargin - textHeight))
+        let x = page.minX
+        let top = max(page.minY + margin, page.midY + (margin - bottomMargin - side - textHeight) / 2)
         let artwork = CGRect(x: x, y: top, width: side, height: side)
         let title = CGRect(x: x, y: artwork.maxY + blockGap, width: blockWidth, height: titleHeight)
         let controls = CGRect(x: x, y: title.maxY + blockGap, width: blockWidth, height: controlsHeight)

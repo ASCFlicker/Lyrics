@@ -15,13 +15,14 @@ struct BrowseFoldTests {
     }
 
     @Test func miniPlayerStaysAboveTheKeyboardOnATallScreen() {
-        // An iPhone upright with the keyboard up has about 480 pt above it.
-        #expect(MiniPlayerRoom.shows(isKeyboardUp: true, height: 480))
+        // An iPad upright with the keyboard up has about 750 pt above it.
+        #expect(MiniPlayerRoom.shows(isKeyboardUp: true, height: 750))
         #expect(MiniPlayerRoom.shows(isKeyboardUp: true, height: MiniPlayerRoom.minimumHeight))
     }
 
-    @Test func miniPlayerStepsAsideForTheKeyboardOnAShortScreen() {
-        // On its side, or iPhone Duo closed and stood on a table, only a strip is left.
+    @Test func miniPlayerStepsAsideForTheKeyboardOnAPhone() {
+        // An iPhone upright has about 480 pt above it, and on its side only a strip.
+        #expect(!MiniPlayerRoom.shows(isKeyboardUp: true, height: 480))
         #expect(!MiniPlayerRoom.shows(isKeyboardUp: true, height: 180))
         #expect(!MiniPlayerRoom.shows(isKeyboardUp: true, height: MiniPlayerRoom.minimumHeight - 1))
     }

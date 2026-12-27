@@ -8,17 +8,17 @@ struct LibraryItemRow: View {
     let id: String
     let symbol: String
     var isRound = false
+    /// What the row opens a page of, which grows out of its cover.
+    var opens: SearchItem? = nil
 
     static let artworkSide: CGFloat = 60
-    // Match the 3x resolution requested by url(fitting:) even when only a large original exists.
-    private static let thumbnails = ArtworkCache(thumbnailPixels: Int(artworkSide * 3))
 
     var body: some View {
-        LibraryRowLabel(title: title, subtitle: subtitle) {
+        LibraryRowLabel(title: title, subtitle: subtitle, opens: opens?.route, item: opens) {
             ArtworkView(
                 url: artworkURL,
                 cornerRadius: isRound ? Self.artworkSide / 2 : PlayerStyle.thumbnailRadius,
-                cache: Self.thumbnails
+                cache: .libraryThumbnails
             ) {
                 LibraryArtwork(id: id, symbol: symbol)
             }
@@ -30,21 +30,17 @@ struct LibraryLikedSongsRow: View {
     @ObservedObject var pager: LibraryPager<SavedTrack>
 
     var body: some View {
-        LibraryRowLabel(title: "Liked Songs", subtitle: LibraryLikedSongsView.subtitle(total: pager.total)) {
-            RoundedRectangle(cornerRadius: PlayerStyle.thumbnailRadius)
-                .fill(LinearGradient(colors: [.indigo, .purple, .pink], startPoint: .topLeading, endPoint: .bottomTrailing))
-                .overlay {
-                    Image(systemName: "heart.fill")
-                        .font(.system(size: 26, weight: .semibold))
-                        .foregroundStyle(.white)
-                }
+        LibraryRowLabel(title: "Liked Songs", subtitle: LibraryLikedSongsView.subtitle(total: pager.total), opens: .likedSongs) {
+            OwnCover.likedSongs.view(cornerRadius: PlayerStyle.thumbnailRadius, symbolSize: 26)
         }
     }
 }
 
-private struct LibraryRowLabel<Cover: View>: View {
+struct LibraryRowLabel<Cover: View>: View {
     let title: String
     let subtitle: String
+    let opens: AppRoute?
+    var item: SearchItem? = nil
     @ViewBuilder let cover: Cover
     @Environment(\.dynamicTypeSize) private var type
 
@@ -55,6 +51,7 @@ private struct LibraryRowLabel<Cover: View>: View {
         layout {
             cover
                 .frame(width: LibraryItemRow.artworkSide, height: LibraryItemRow.artworkSide)
+                .zoomsInto(opens, showing: item)
                 .accessibilityHidden(true)
             LibraryMetadata(title: title, subtitle: subtitle)
         }
@@ -68,19 +65,25 @@ private struct LibraryMetadata: View {
     let title: String
     let subtitle: String
     var onShelf = false
+    /// A song's.
+    var state = SongRowState.idle
     @Environment(\.dynamicTypeSize) private var type
-    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
         VStack(alignment: .leading, spacing: PlayerStyle.metadataGap) {
-            Text(title)
-                .font(onShelf ? .subheadline.bold() : .headline)
-                .foregroundStyle(.white)
-                .lineLimit(type.isAccessibilitySize ? (onShelf ? 3 : nil) : 2)
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                SongNameCue(state: state)
+                Text(title)
+                    .font(onShelf ? .subheadline.weight(.semibold) : PlayerStyle.rowTitle)
+                    .foregroundStyle(.ink)
+                    .lineLimit(type.isAccessibilitySize ? (onShelf ? 3 : nil) : onShelf ? 1 : 2)
+                    .allowsTightening(onShelf)
+                    .minimumScaleFactor(onShelf ? 0.85 : 1)
+            }
             if !subtitle.isEmpty {
                 Text(subtitle)
                     .font(onShelf ? .footnote : PlayerStyle.subtitle)
-                    .foregroundStyle(PlayerStyle.secondaryText(contrast))
+                    .foregroundStyle(.paleInk)
                     .lineLimit(type.isAccessibilitySize ? (onShelf ? 2 : nil) : 1)
             }
         }
@@ -96,20 +99,29 @@ struct LibraryRecentlyPlayedShelf: View {
     let inset: CGFloat
     @Environment(\.dynamicTypeSize) private var type
     @Environment(\.compactBrowseHeight) private var compactHeight
+    @Environment(\.collectionHeaderRoom) private var room
+    @Environment(\.verticalCreaseX) private var creaseX
+    @Environment(\.isLargeLayout) private var isLarge
     @ScaledMetric(relativeTo: .subheadline) private var coverWidth: CGFloat = 142
+
+    private var side: CGFloat {
+        if type.isAccessibilitySize || compactHeight { return 84 }
+        // Leaves the screen for the list below, on a phone and on the open Duo.
+        return creaseX != nil ? min(coverWidth, 120) : isLarge ? coverWidth : min(coverWidth, 96)
+    }
 
     var body: some View {
         if case .loaded(let items) = model.recentlyPlayed, !items.isEmpty {
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 10) {
                 Text("Recently Played")
                     .font(PlayerStyle.title)
-                    .foregroundStyle(.white)
+                    .foregroundStyle(.ink)
                     .accessibilityAddTraits(.isHeader)
                     .padding(.horizontal, inset)
                 ScrollView(.horizontal) {
                     HStack(alignment: .top, spacing: PlayerStyle.artworkGap) {
                         ForEach(items, id: \.track.playURI) { item in
-                            LibraryRecentCard(item: item, side: type.isAccessibilitySize || compactHeight ? 84 : coverWidth) {
+                            LibraryRecentCard(item: item, side: side) {
                                 Task { await model.play(item.replay) }
                             }
                         }
@@ -121,7 +133,7 @@ struct LibraryRecentlyPlayedShelf: View {
                 .scrollIndicators(.hidden)
                 .scrollTargetBehavior(.viewAligned)
             }
-            .padding(.bottom, PlayerStyle.inset)
+            .padding(.bottom, room == .short || !isLarge ? 12 : PlayerStyle.artworkGap)
         }
     }
 }
@@ -141,21 +153,16 @@ private struct LibraryRecentCard: View {
             selection?.select(.track(item.track), row: row, on: page)
             onPlay()
         } label: {
-            VStack(alignment: .leading, spacing: 10) {
-                ArtworkView(url: item.track.artworkURL(fitting: side), cornerRadius: PlayerStyle.coverRadius, hasShadow: true) {
+            VStack(alignment: .leading, spacing: 8) {
+                ArtworkView(
+                    url: item.track.artworkURL(fitting: side),
+                    cornerRadius: PlayerStyle.coverRadius, hasShadow: true
+                ) {
                     LibraryArtwork(id: item.track.id)
                 }
                 .frame(width: side, height: side)
-                .overlay(alignment: .bottomTrailing) {
-                    if state.isHighlighted {
-                        SongCue(state: state)
-                            .font(.system(size: 15, weight: .semibold))
-                            .frame(width: 34, height: 34)
-                            .background(.black.opacity(0.65), in: .circle)
-                            .padding(8)
-                    }
-                }
-                LibraryMetadata(title: item.track.name, subtitle: item.track.artistNames, onShelf: true)
+                LibraryMetadata(title: item.track.name, subtitle: item.track.artistNames, onShelf: true, state: state)
+                    .clearsSideBar()
             }
             // The width leaves out the shelf's margins already.
             .containerRelativeFrame(.horizontal, alignment: .leading) { width, _ in
@@ -163,7 +170,7 @@ private struct LibraryRecentCard: View {
             }
             .contentShape(.rect)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.pressable)
         .accessibilityLabel("\(item.track.name), \(item.track.artistNames)")
         .accessibilityHint("Plays this song again")
         // Under half the gap between cards, so two highlights side by side don't touch.

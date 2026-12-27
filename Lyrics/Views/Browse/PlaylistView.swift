@@ -19,13 +19,17 @@ struct PlaylistView: View {
     @State private var isVisible = false
     @State private var hasOpened = false
     #if os(iOS)
+    @State private var editMode = EditMode.inactive
     @Environment(\.scenePhase) private var scenePhase
     /// The app has been in the background since the page last looked for changes.
     @State private var wasInBackground = false
     #endif
     /// Asks which songs are in Liked Songs as their rows show, so Like says Like or Liked.
     @State private var likeChecks = LikeCheckBatcher()
+    /// The first songs and their hearts have loaded.
+    @State private var isReady = false
     @Environment(\.miniPlayerHeight) private var miniPlayerHeight
+    @Environment(\.knownPages) private var known
 
     init(id: String, service: PlaylistService? = nil) {
         let service = service ?? .shared
@@ -41,6 +45,9 @@ struct PlaylistView: View {
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar { toolbar }
+            #if os(iOS)
+            .environment(\.editMode, $editMode)
+            #endif
             .task {
                 let isOpening = !hasOpened
                 hasOpened = true
@@ -109,20 +116,26 @@ struct PlaylistView: View {
         if let message = model.state.failureMessage, model.playlist == nil {
             ErrorStateView(message: message) { Task { await model.reload() } }
                 .browseSurface()
-        } else if model.playlist == nil {
+        } else if let playlist = model.playlist ?? known?.playlist(id: id) {
+            CollectionPage(
+                artworkURL: playlist.images.url(fitting: CollectionHeader.artworkSide),
+                standIn: ArtworkCache.standIn(for: playlist.images)
+            ) {
+                header(playlist)
+            } content: { header in
+                list(under: header)
+            }
+        } else {
             LoadingStateView()
                 .browseSurface()
-        } else {
-            list
         }
     }
 
-    private var list: some View {
+    private func list(under header: (some View)?) -> some View {
         List {
-            if let playlist = model.playlist {
+            if let header {
                 Section {
-                    header(playlist)
-                        .browseRow()
+                    header.browseRow()
                 }
                 .listSectionSeparator(.hidden)
             }
@@ -148,11 +161,11 @@ struct PlaylistView: View {
             case .visible where model.entries.isEmpty:
                 EmptyStateView(title: "No Songs Yet", systemImage: "music.note.list", message: "Add songs from any song's menu with Add to Playlist.")
                     .browseRow()
-            case .visible:
+            case .visible where isReady:
                 Section {
                     ForEach(Array(model.entries.enumerated()), id: \.element.id) { index, entry in
                         row(entry)
-                            .browseRow()
+                            .browseRow(isRuled: true)
                             .onAppear {
                                 Task { await model.loadMore(after: index) }
                                 if let track = entry.item.track {
@@ -170,14 +183,22 @@ struct PlaylistView: View {
                     }
                 }
                 .listSectionSeparator(.hidden)
-            case nil:
-                EmptyView()
+            case .visible, nil:
+                if model.playlist == nil || !model.entries.isEmpty {
+                    RowPlaceholders(count: min(known?.playlist(id: id)?.itemCount ?? 8, 8))
+                }
             }
         }
         .contentMargins(.bottom, PlayerStyle.inset + miniPlayerHeight, for: .scrollContent)
         .fadesAboveMiniPlayer()
-        .browseList()
+        .clearList()
         .refreshable { await model.reload() }
+        // Only the first ones; the others ask as they show.
+        .loadsLikes(
+            of: model.state.value == nil
+                ? nil : model.entries.prefix(20).compactMap(\.item.track).filter(SongQuickActions.canLike).map(\.playURI),
+            isReady: $isReady
+        )
     }
 
     private var deleteAction: ((IndexSet) -> Void)? {
@@ -196,41 +217,31 @@ struct PlaylistView: View {
     }
 
     private func header(_ playlist: SimplifiedPlaylist) -> some View {
-        let canPlay = model.state.value == .visible && !model.entries.isEmpty
+        let canPlay = (model.total ?? playlist.itemCount) != 0
         return CollectionHeader(
             artworkURL: playlist.images.url(fitting: CollectionHeader.artworkSide),
+            standIn: ArtworkCache.standIn(for: playlist.images),
             title: playlist.name,
-            subtitle: playlist.owner.map { "By \($0.displayName ?? $0.id)" },
-            detail: detailLine(playlist),
+            subtitle: byline(playlist),
+            notes: [(model.total ?? playlist.itemCount).map(Self.countText)].compactMap(\.self),
+            length: !model.hasMore && model.loadedDurationMs > 0 ? AlbumPageModel.formatTotal(ms: model.loadedDurationMs) : nil,
             description: playlist.plainDescription,
             placeholderSymbol: "music.note.list",
             artworkID: playlist.id,
+            contextURI: playlist.uri,
             onPlay: canPlay ? { Task { await model.play() } } : nil,
             onShuffle: canPlay ? { Task { await model.shuffle() } } : nil
         )
     }
 
-    private func detailLine(_ playlist: SimplifiedPlaylist) -> String {
-        var parts: [String] = []
-        if playlist.collaborative {
-            parts.append("Collaborative")
-        } else if let isPublic = playlist.isPublic {
-            parts.append(isPublic ? "Public" : "Private")
-        }
-        let count = model.total ?? playlist.itemCount
-        if let count {
-            var songs = count == 1 ? "1 song" : "\(count) songs"
-            if !model.hasMore, model.loadedDurationMs > 0 {
-                songs += ", " + Self.formatTotal(ms: model.loadedDurationMs)
-            }
-            parts.append(songs)
-        }
-        return parts.joined(separator: " · ")
+    private static func countText(_ count: Int) -> String {
+        count == 1 ? "1 song" : "\(count.formatted()) songs"
     }
 
-    /// `48 min`, `1 hr` or `2 hr 10 min`, as on album pages.
-    static func formatTotal(ms: Int) -> String {
-        AlbumPageModel.formatTotal(ms: ms)
+    /// Whose it is, and who can see it.
+    private func byline(_ playlist: SimplifiedPlaylist) -> String {
+        let sharing = playlist.collaborative ? "Collaborative" : playlist.isPublic.map { $0 ? "Public" : "Private" }
+        return [playlist.owner.map { $0.displayName ?? $0.id }, sharing].compactMap(\.self).joined(separator: " · ")
     }
 
     /// One entry, with its swipes. A row takes one set of actions per edge, so Remove goes in
@@ -240,11 +251,13 @@ struct PlaylistView: View {
         let swipes = RowSwipes.playlistEntry(entry.item, canEditSongs: model.canEditSongs)
         switch entry.item.item {
         case .track(let track):
-            SwipeableTrackRow(track: track) {
+            SwipeableTrackRow(track: track, showsLiked: true) {
                 play(entry)
             } moreTrailing: {
                 if swipes.trailing.contains(.remove) {
                     Button("Remove", systemImage: "trash", role: .destructive) { remove(entry) }
+                        // Not the page's white.
+                        .tint(.red)
                 }
             }
         case .episode(let episode):
@@ -280,11 +293,11 @@ struct PlaylistView: View {
 
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
-        if let playlist = model.playlist {
+        if let playlist = model.playlist ?? known?.playlist(id: id) {
             #if os(iOS)
-            if model.canEditSongs, !model.entries.isEmpty {
-                ToolbarItem(placement: .topBarTrailing) {
-                    EditButton()
+            if editMode == .active {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done", systemImage: "checkmark") { withAnimation { editMode = .inactive } }
                 }
             }
             #endif
@@ -293,10 +306,17 @@ struct PlaylistView: View {
                 RefreshButton { await model.reload() }
             }
             #endif
+            #if os(iOS)
+            if editMode != .active, model.offersEditing(of: playlist) {
+                ToolbarItem(placement: .primaryAction) {
+                    Button("Edit Songs", systemImage: "pencil") { withAnimation { editMode = .active } }
+                }
+            }
+            #endif
             ToolbarItem(placement: .primaryAction) {
                 Menu("More", systemImage: "ellipsis") {
                     if model.canEditDetails {
-                        Button("Edit Details…", systemImage: "pencil") { isEditingDetails = true }
+                        Button("Edit Details…", systemImage: "text.cursor") { isEditingDetails = true }
                     }
                     OpenInSpotifyButton(playlist: playlist)
                     if let url = playlist.webURL {
@@ -311,7 +331,6 @@ struct PlaylistView: View {
 /// A song Spotify no longer has, laid out like the songs around it.
 private struct PlaylistUnavailableRow: View {
     @Environment(\.dynamicTypeSize) private var type
-    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
         // As in `TrackRow`.
@@ -326,7 +345,7 @@ private struct PlaylistUnavailableRow: View {
                 .dynamicTypeSize(...DynamicTypeSize.xxLarge)
             Text("Unavailable song")
                 .font(.headline)
-                .foregroundStyle(PlayerStyle.secondaryText(contrast))
+                .foregroundStyle(.paleInk)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -339,30 +358,17 @@ private struct PlaylistUnavailableRow: View {
 struct PlaylistSongsHiddenView: View {
     let playlist: SimplifiedPlaylist
 
-    @Environment(\.dynamicTypeSize) private var type
-    @Environment(\.colorSchemeContrast) private var contrast
-
     var body: some View {
         VStack(spacing: 12) {
-            Text("Spotify only shares the songs of playlists you own or collaborate on. You can still play this one, or open it in Spotify to see what's in it.")
+            Text("Spotify only shares the songs of playlists you own or collaborate on. You can still play this one here, or open it in Spotify to see what's in it.")
                 .font(.subheadline)
-                .foregroundStyle(PlayerStyle.secondaryText(contrast))
+                .foregroundStyle(.paleInk)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
-            // As in `CollectionHeader`.
-            let layout = type.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 12)) : AnyLayout(HStackLayout(spacing: 12))
-            layout {
-                Button {
-                    Task { await PlayService.shared.play(contextURI: playlist.uri) }
-                } label: {
-                    Label("Play", systemImage: "play.fill")
-                }
-                .buttonStyle(.greenProminent)
-                OpenInSpotifyButton(playlist: playlist)
-                    .buttonStyle(.glass)
-            }
-            .font(.body.weight(.semibold))
-            .controlSize(.large)
+            OpenInSpotifyButton(playlist: playlist)
+                .buttonStyle(.glass)
+                .font(.body.weight(.semibold))
+                .controlSize(.large)
         }
         .frame(maxWidth: 480)
         .frame(maxWidth: .infinity)
@@ -404,12 +410,5 @@ struct AddToPlaylistMenuItem: View {
                 AddToPlaylistPresenter.shared.present(uris: [uri])
             }
         }
-    }
-}
-
-fileprivate extension LoadState {
-    var failureMessage: String? {
-        if case .failed(let message) = self { return message }
-        return nil
     }
 }

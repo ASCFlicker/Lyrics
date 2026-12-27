@@ -3,14 +3,16 @@ import Foundation
 
 /// What the artist page shows: the artist, a shelf per discography section (albums, singles
 /// and EPs, compilations, appears on), a "Latest release" card, and whether the user follows
-/// the artist. Spotify has no top-tracks list for apps in Development Mode, so there's no
-/// "Popular" section.
+/// the artist. Spotify has no top-tracks list for apps in Development Mode, so the page's songs
+/// are the ones its search puts first.
 @MainActor
 final class ArtistPageModel: ObservableObject {
     let id: String
 
     @Published private(set) var state = LoadState<Void>.idle
     @Published private(set) var artist: FullArtist?
+    /// Up to ten of their songs, best match first; empty when there are none to show.
+    @Published private(set) var songs: [Track] = []
     @Published private(set) var shelves: [ArtistAlbumGroup: Shelf] = [:]
     /// The sections are still loading.
     @Published private(set) var isLoadingShelves = false
@@ -109,8 +111,8 @@ final class ArtistPageModel: ObservableObject {
         }
     }
 
-    /// Loads the artist and whether the user follows them together, then the first page of
-    /// each section, one after another in page order so the shelves fill in from the top and
+    /// Loads the artist and whether the user follows them together, then a few songs and the
+    /// first page of each section, one after another in page order so the shelves fill in from the top and
     /// the page never fires a burst of requests. Only the artist itself has to load; a section
     /// or the follow check that fails is left out.
     func load() async {
@@ -139,7 +141,7 @@ final class ArtistPageModel: ObservableObject {
         #if DEBUG
         if isDemo {
             isIncomplete = false
-            return loadDemo()
+            return await loadDemo()
         }
         #endif
         async let following: Void = checkFollowing()
@@ -176,6 +178,10 @@ final class ArtistPageModel: ObservableObject {
         do {
             try await following
             guard generation == self.generation else { return }
+            if let artist, let found = try await someSongs(by: artist) {
+                guard generation == self.generation else { return }
+                songs = found
+            }
             for group in ArtistAlbumGroup.allCases {
                 try Task.checkCancellation()
                 let shelf = try await firstShelf(group)
@@ -195,6 +201,29 @@ final class ArtistPageModel: ObservableObject {
             // Only an interruption gets here: what loaded stays, and the next visit fills in
             // the rest, as the page is still incomplete.
         }
+    }
+
+    /// The songs Spotify's search answers the artist's name with; `nil` when it fails, which leaves
+    /// the page as it was. Throws only when interrupted, as `firstShelf`.
+    private func someSongs(by artist: FullArtist) async throws -> [Track]? {
+        do {
+            let name = artist.name.replacing("\"", with: "")
+            return Self.songs(in: try await api.search("artist:\"\(name)\"", types: [.track]), by: artist.id)
+        } catch {
+            if error.isCancellation { throw error }
+            return nil
+        }
+    }
+
+    /// At most ten, without other artists of the same name, or a song's other versions of it.
+    static func songs(in results: SearchResults, by artistID: String) -> [Track] {
+        var names = Set<String>()
+        let songs = results[.track].items.compactMap { item -> Track? in
+            guard case .track(let track) = item, track.artists.contains(where: { $0.id == artistID }),
+                  names.insert(track.name.lowercased()).inserted else { return nil }
+            return track
+        }
+        return Array(songs.prefix(10))
     }
 
     /// The first page of a section; `nil` when it fails, which leaves the section out. Throws
@@ -224,15 +253,16 @@ final class ArtistPageModel: ObservableObject {
 
     #if DEBUG
     /// The page for `-DemoSong` launches, made up in `LibraryDemo`.
-    private func loadDemo() {
+    private func loadDemo() async {
         guard let demo = LibraryDemo.artist(id: id) else {
             state = .failed("Not in the demo")
             return
         }
+        try? await store.refresh([followURI])
         artist = demo
+        songs = Self.songs(in: LibraryDemo.search(demo.name), by: id)
         shelves = LibraryDemo.artistAlbums(id: id).mapValues { Shelf(albums: $0) }
         state = .loaded(())
-        Task { try? await store.refresh([followURI]) }
     }
     #endif
 
@@ -276,8 +306,7 @@ final class ArtistPageModel: ObservableObject {
         shelves[group]?.albums ?? []
     }
 
-    /// The artist's newest album or single, which stands in for the "Popular" section Spotify
-    /// no longer supports. Each section is newest first, so only the first of each counts.
+    /// The artist's newest album or single. Each section is newest first, so only the first of each counts.
     var latestRelease: SimplifiedAlbum? {
         [ArtistAlbumGroup.album, .single]
             .compactMap { shelves[$0]?.albums.first }
@@ -285,22 +314,20 @@ final class ArtistPageModel: ObservableObject {
     }
 
     /// "Indie Pop, Dream Pop", from the first few genres.
-    var genresText: String? {
-        guard let genres = artist?.genres, !genres.isEmpty else { return nil }
-        return genres.prefix(3).map(\.localizedCapitalized).joined(separator: ", ")
+    static func genresText(of artist: FullArtist) -> String? {
+        guard !artist.genres.isEmpty else { return nil }
+        return artist.genres.prefix(3).map(\.localizedCapitalized).joined(separator: ", ")
     }
 
     // MARK: Actions
 
-    func play() async {
-        guard let artist else { return }
-        await playService.play(contextURI: artist.uri)
-    }
+    /// In its album, so that Next carries on through that, as from Search.
+    func play(_ song: Track) async { await SearchItem.track(song).play(with: playService) }
 
-    func shuffle() async {
-        guard let artist else { return }
-        await playService.shuffle(contextURI: artist.uri)
-    }
+    // These two don't wait for the releases.
+    func play() async { await playService.play(contextURI: "spotify:artist:\(id)") }
+
+    func shuffle() async { await playService.shuffle(contextURI: "spotify:artist:\(id)") }
 
     /// Follows or unfollows. The store shows the new state straight away and puts it back if
     /// Spotify refuses.

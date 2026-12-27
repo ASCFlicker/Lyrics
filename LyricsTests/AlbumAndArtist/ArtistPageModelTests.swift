@@ -114,7 +114,7 @@ struct ArtistPageModelTests {
 
         await model.load()
 
-        #expect(model.genresText == "Indie Pop, Dream Pop")
+        #expect(model.artist.flatMap(ArtistPageModel.genresText) == "Indie Pop, Dream Pop")
     }
 
     @Test func aFailedSectionIsLeftOut() async {
@@ -220,6 +220,9 @@ struct ArtistPageModelTests {
         let more = Task { await model.loadMore(.album) }
         #expect(await waitUntil { await spotify.tokens.waiting == 1 })
         await library.tokens.releaseAll()
+        #expect(await waitUntil { await spotify.tokens.waiting == 2 })
+        // The songs come first, then the albums.
+        await spotify.tokens.releaseNewest()
         #expect(await waitUntil { await spotify.tokens.waiting == 2 })
         await spotify.tokens.releaseNewest()
         #expect(await waitUntil { model.albums(in: .album).first?.id == "new" })

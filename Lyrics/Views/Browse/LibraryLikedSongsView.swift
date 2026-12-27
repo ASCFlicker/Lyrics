@@ -12,26 +12,44 @@ struct LibraryLikedSongsView: View {
     @Environment(\.miniPlayerHeight) private var miniPlayerHeight
 
     var body: some View {
-        List {
+        CollectionPage(artworkURL: OwnCover.likedSongs.url, standIn: OwnCover.likedSongs.image) {
             CollectionHeader(
                 artworkURL: nil,
                 title: "Liked Songs",
                 subtitle: Self.subtitle(total: pager.total),
-                placeholderSymbol: "heart.fill",
-                isLikedSongs: true,
+                ownCover: .likedSongs,
                 onPlay: pager.items.isEmpty ? nil : { Task { await model.playLikedSongs() } },
                 onShuffle: pager.items.isEmpty ? nil : { Task { await model.shuffleLikedSongs() } }
             )
-            .browseRow()
+        } content: { header in
+            songs(under: header)
+        }
+        .navigationTitle("Liked Songs")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+        .task { await pager.loadIfNeeded() }
+        .toolbar {
+            #if os(macOS)
+            ToolbarItem { RefreshButton { await model.refreshLikedSongs() } }
+            #endif
+        }
+        // The model has the change already (`LibraryModel.apply`); this asks for new songs.
+        .onChange(of: store.revision) {
+            Task { await pager.loadIfNeeded() }
+        }
+        .libraryMessage(model, miniPlayerHeight: miniPlayerHeight)
+    }
+
+    private func songs(under header: (some View)?) -> some View {
+        List {
+            if let header {
+                header.browseRow()
+            }
 
             switch pager.state {
             case .idle, .loading:
-                ProgressView()
-                    .tint(.white)
-                    .frame(maxWidth: .infinity)
-                    .padding()
-                    .browseRow()
-                    .accessibilityLabel("Loading")
+                RowPlaceholders(count: 8)
             case .failed(let message):
                 ErrorStateView(message: message) {
                     Task { await pager.loadIfNeeded() }
@@ -48,7 +66,7 @@ struct LibraryLikedSongsView: View {
                         SwipeableTrackRow(track: row.track, offersLike: false) {
                             Task { await model.playLikedSong(at: row.index) }
                         }
-                        .browseRow()
+                        .browseRow(isRuled: true)
                         .onAppear {
                             Task { await pager.loadMore(after: row.index) }
                         }
@@ -61,23 +79,8 @@ struct LibraryLikedSongsView: View {
         }
         .contentMargins(.bottom, PlayerStyle.inset + miniPlayerHeight, for: .scrollContent)
         .fadesAboveMiniPlayer()
-        .browseList()
-        .navigationTitle("Liked Songs")
-        #if os(iOS)
-        .navigationBarTitleDisplayMode(.inline)
-        #endif
-        .task { await pager.loadIfNeeded() }
+        .clearList()
         .refreshable { await model.refreshLikedSongs() }
-        .toolbar {
-            #if os(macOS)
-            ToolbarItem { RefreshButton { await model.refreshLikedSongs() } }
-            #endif
-        }
-        // The model has the change already (`LibraryModel.apply`); this asks for new songs.
-        .onChange(of: store.revision) {
-            Task { await pager.loadIfNeeded() }
-        }
-        .libraryMessage(model, miniPlayerHeight: miniPlayerHeight)
     }
 
     /// "1,234 songs", or a description until the count is known.

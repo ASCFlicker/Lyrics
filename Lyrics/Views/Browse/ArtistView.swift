@@ -1,13 +1,13 @@
 import SwiftUI
 
 /// An artist page, opened through `AppRoute.artist`: the artist's picture and genres, Play,
-/// Shuffle and Follow, a "Latest release" card, and shelves of albums, singles and EPs,
-/// compilations and the albums they appear on. Spotify gives apps in Development Mode no
-/// top-tracks list, so there's no "Popular" section.
+/// Shuffle and Follow, a few songs, a "Latest release" card, and shelves of albums, singles and
+/// EPs, compilations and the albums they appear on.
 struct ArtistView: View {
     let id: String
 
     @StateObject private var model: ArtistPageModel
+    @Environment(\.knownPages) private var known
 
     init(id: String) {
         self.id = id
@@ -16,17 +16,14 @@ struct ArtistView: View {
 
     var body: some View {
         Group {
-            switch model.state {
-            case .idle, .loading:
-                LoadingStateView()
-                    .browseSurface()
-            case .failed(let message):
+            if let message = model.state.failureMessage {
                 ErrorStateView(message: message) { Task { await model.load() } }
                     .browseSurface()
-            case .loaded:
-                if let artist = model.artist {
-                    ArtistContent(model: model, artist: artist)
-                }
+            } else if let artist = model.artist ?? known?.artist(id: id) {
+                ArtistContent(model: model, artist: artist)
+            } else {
+                LoadingStateView()
+                    .browseSurface()
             }
         }
         .navigationTitle(model.artist?.name ?? "")
@@ -39,35 +36,44 @@ struct ArtistView: View {
 
 private struct ArtistContent: View {
     @ObservedObject var model: ArtistPageModel
+    /// The model's, or until that has loaded, the one its row had.
     let artist: FullArtist
 
     @Environment(\.miniPlayerHeight) private var miniPlayerHeight
-    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.browseInset) private var inset
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    /// The header's, so Follow and the Latest Release card line up with it.
+    /// The songs and their hearts have loaded.
+    @State private var hasSongs = false
+    /// The header's, so the Latest Release card lines up with it.
     @State private var headerWidth: CGFloat?
 
     var body: some View {
-        let inset = PlayerStyle.browseInset
         let isHorizontal = CollectionHeader.isHorizontal(
             isAccessibilitySize: dynamicTypeSize.isAccessibilitySize,
             width: headerWidth
         )
+        // As large as the picture gets, along the top of the page.
+        let artworkURL = artist.images.url(fitting: 440)
+        let standIn = ArtworkCache.standIn(for: artist.images)
+        CollectionPage(artworkURL: artworkURL, standIn: standIn, showsPicture: artworkURL != nil) {
+            ArtistHeader(model: model, artist: artist, artworkURL: artworkURL, standIn: standIn)
+            .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { headerWidth = $0 }
+        } content: { header in
+            releases(under: header, inset: inset, isHorizontal: isHorizontal)
+        }
+    }
+
+    private func releases(under header: (some View)?, inset: CGFloat, isHorizontal: Bool) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 28) {
-                CollectionHeader(
-                    artworkURL: artist.images.url(fitting: CollectionHeader.artworkSide),
-                    title: artist.name,
-                    subtitle: model.genresText,
-                    placeholderSymbol: "music.microphone",
-                    artworkID: artist.id,
-                    isRound: true,
-                    onPlay: { Task { await model.play() } },
-                    onShuffle: { Task { await model.shuffle() } },
-                    accessory: AnyView(FollowButton(model: model, artistName: artist.name, isLeading: isHorizontal))
-                )
-                .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { headerWidth = $0 }
-                .padding(.horizontal, inset)
+                if let header {
+                    header.padding(.horizontal, inset)
+                }
+
+                if hasSongs {
+                    ArtistSongs(model: model, artistName: artist.name)
+                        .padding(.horizontal, inset)
+                }
 
                 if let latest = model.latestRelease {
                     LatestReleaseCard(album: latest, maxWidth: isHorizontal ? CollectionHeader.horizontalWidth : 560)
@@ -75,10 +81,14 @@ private struct ArtistContent: View {
                 }
 
                 ForEach(model.visibleGroups, id: \.self) { group in
-                    AlbumShelf(model: model, group: group, inset: inset)
+                    // The latest one has its card above.
+                    let albums = model.albums(in: group).filter { group == .appearsOn || $0.id != model.latestRelease?.id }
+                    if !albums.isEmpty {
+                        AlbumShelf(model: model, group: group, albums: albums, inset: inset)
+                    }
                 }
 
-                if model.isLoadingShelves {
+                if model.artist == nil || model.isLoadingShelves {
                     ProgressView()
                         .tint(.white)
                         .frame(maxWidth: .infinity)
@@ -87,7 +97,7 @@ private struct ArtistContent: View {
                     VStack(spacing: 8) {
                         Text("Couldn't load the releases")
                             .font(.subheadline)
-                            .foregroundStyle(PlayerStyle.secondaryText(contrast))
+                            .foregroundStyle(.paleInk)
                         Button("Try Again") { Task { await model.load() } }
                             .buttonStyle(.glass)
                     }
@@ -96,30 +106,149 @@ private struct ArtistContent: View {
                 } else if model.visibleGroups.isEmpty {
                     Text("No releases to show.")
                         .font(.subheadline)
-                        .foregroundStyle(PlayerStyle.secondaryText(contrast))
+                        .foregroundStyle(.paleInk)
                         .frame(maxWidth: .infinity)
                         .padding(.horizontal, inset)
                 }
             }
             .padding(.top, 8)
             .padding(.bottom, PlayerStyle.inset + miniPlayerHeight)
+            .animation(.easeOut(duration: 0.25), value: model.visibleGroups)
+            .animation(.easeOut(duration: 0.25), value: hasSongs)
         }
+        .loadsLikes(
+            of: model.songs.isEmpty ? nil : model.songs.filter(SongQuickActions.canLike).map(\.playURI),
+            isReady: $hasSongs
+        )
         .fadesAboveMiniPlayer()
-        .browseSurface()
         .refreshable { await model.load() }
     }
 }
 
-/// Follow / Following, hidden while Spotify won't say which it is.
+private struct ArtistSongs: View {
+    @ObservedObject var model: ArtistPageModel
+    let artistName: String
+
+    @ObservedObject private var library = LibraryStore.shared
+    @State private var showsAll = false
+
+    /// How many there are before Show More.
+    private static let count = 4
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("Songs")
+                    .font(PlayerStyle.title)
+                    .foregroundStyle(.ink)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer()
+                if model.songs.count > Self.count {
+                    Button {
+                        withAnimation(.smooth(duration: 0.3)) { showsAll.toggle() }
+                    } label: {
+                        SeeAllLabel(isOpen: showsAll).contentShape(.rect)
+                    }
+                    .buttonStyle(.pressable)
+                    .accessibilityLabel(showsAll ? "Show Fewer Songs" : "Show More Songs")
+                }
+            }
+            VStack(spacing: 16) {
+                let songs = showsAll ? model.songs : Array(model.songs.prefix(Self.count))
+                ForEach(songs, id: \.playURI) { song in
+                    TrackRow(
+                        track: song, albumArtists: artistName,
+                        onPlay: { Task { await model.play(song) } },
+                        isLiked: library.savedState(for: song.playURI) == true
+                    )
+                    .ruled(song.playURI != songs.last?.playURI, gap: 16)
+                }
+            }
+        }
+    }
+}
+
+/// The artist's name over their picture, with Follow beside it; or under a round one where the page
+/// has no picture of its own.
+private struct ArtistHeader: View {
+    let model: ArtistPageModel
+    let artist: FullArtist
+    let artworkURL: URL?
+    let standIn: PlatformImage?
+
+    @Environment(\.pictureRoom) private var pictureRoom
+    @Environment(\.collectionHeaderRoom) private var room
+    @ScaledMetric(relativeTo: .largeTitle) private var nameSize: CGFloat = 44
+
+    var body: some View {
+        if let pictureRoom {
+            VStack(alignment: .leading, spacing: PlayerStyle.artworkGap) {
+                VStack(alignment: .leading, spacing: PlayerStyle.metadataGap) {
+                    Text(artist.name)
+                        .font(.system(size: nameSize, weight: .bold))
+                        .foregroundStyle(.ink)
+                        .lineLimit(3)
+                        .minimumScaleFactor(0.8)
+                        .accessibilityAddTraits(.isHeader)
+                    if let genres = ArtistPageModel.genresText(of: artist), !genres.isEmpty {
+                        Text(genres)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.ink)
+                            .lineLimit(2)
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .shadow(color: .black.opacity(0.3), radius: 8)
+                // Play is where every page has it.
+                HStack(spacing: 12) {
+                    FollowButton(model: model, artistName: artist.name, isLeading: true)
+                        .fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: 0)
+                    CollectionActions(contextURI: artist.uri, onPlay: play, onShuffle: shuffle)
+                }
+            }
+            // Play and Shuffle sit across the picture's lower edge, where it has faded.
+            .frame(minHeight: isWholePage ? nil : pictureRoom + 12, alignment: .bottom)
+        } else {
+            CollectionHeader(
+                artworkURL: artworkURL,
+                standIn: standIn,
+                title: artist.name,
+                subtitle: ArtistPageModel.genresText(of: artist),
+                placeholderSymbol: "music.microphone",
+                artworkID: artist.id,
+                isRound: true,
+                contextURI: artist.uri,
+                onPlay: play,
+                onShuffle: shuffle,
+                accessory: { AnyView(FollowButton(model: model, artistName: artist.name, isLeading: $0)
+                    .frame(maxWidth: .infinity, alignment: $0 ? .leading : .center)) }
+            )
+        }
+    }
+
+    private var isWholePage: Bool {
+        if case .wholePage = room { true } else { false }
+    }
+
+    private func play() { Task { await model.play() } }
+    private func shuffle() { Task { await model.shuffle() } }
+}
+
+/// Follow / Following, hidden when Spotify won't say which it is. Keeps its place while asking.
 private struct FollowButton: View {
     @ObservedObject var model: ArtistPageModel
     let artistName: String
     var isLeading = false
 
-    @Environment(\.colorSchemeContrast) private var contrast
+    private var isAsking: Bool {
+        model.isFollowing == nil && (model.artist == nil || model.isLoadingShelves)
+    }
 
     var body: some View {
-        if let isFollowing = model.isFollowing {
+        if model.isFollowing != nil || isAsking {
+            let isFollowing = model.isFollowing ?? false
             VStack(alignment: isLeading ? .leading : .center, spacing: 6) {
                 Button {
                     Task { await model.toggleFollow() }
@@ -129,7 +258,7 @@ private struct FollowButton: View {
                         systemImage: isFollowing ? "checkmark" : "plus"
                     )
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(.ink)
                     .contentTransition(.symbolEffect(.replace))
                 }
                 .buttonStyle(.glass)
@@ -141,12 +270,16 @@ private struct FollowButton: View {
                     Text(error)
                         .onAppear { MessageTimer.speak(error) }
                         .font(.footnote)
-                        .foregroundStyle(PlayerStyle.secondaryText(contrast))
+                        .foregroundStyle(.paleInk)
                 }
             }
-            .padding(.top, 4)
-            .frame(maxWidth: .infinity, alignment: isLeading ? .leading : .center)
             .animation(.default, value: isFollowing)
+            .opacity(isAsking ? 0 : 1)
+            .animation(.easeOut(duration: 0.2), value: isAsking)
+            .disabled(isAsking)
+            .accessibilityHidden(isAsking)
+            // Not for the answer coming in.
+            .sensoryFeedback(.selection, trigger: model.isFollowing) { old, _ in old != nil }
         }
     }
 }
@@ -168,9 +301,9 @@ private struct LatestReleaseCard: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Latest Release")
                 .font(PlayerStyle.title)
-                .foregroundStyle(.white)
+                .foregroundStyle(.ink)
                 .accessibilityAddTraits(.isHeader)
-            NavigationLink(value: AppRoute.album(id: album.id)) {
+            PageLink(.album(id: album.id)) {
                 layout {
                     ArtworkView(
                         url: album.artworkURL(fitting: 88),
@@ -188,10 +321,11 @@ private struct LatestReleaseCard: View {
                         }
                         Text(album.name)
                             .font(.headline)
-                            .foregroundStyle(.white)
+                            .foregroundStyle(.ink)
                             .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
                             .fixedSize(horizontal: false, vertical: true)
-                        Text(ArtistAlbumTile.kind(of: album))
+                        // The date above has the year.
+                        Text(ArtistAlbumTile.kind(of: album, showsYear: album.releaseDate == nil))
                             .font(PlayerStyle.subtitle)
                             .foregroundStyle(secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -206,9 +340,10 @@ private struct LatestReleaseCard: View {
                 }
                 .padding(12)
                 .contentShape(.rect)
-                .glassEffect(.regular.interactive(), in: .rect(cornerRadius: PlayerStyle.largeCoverRadius))
+                .glassEffect(.regular.interactive(), in: .rect(cornerRadius: PlayerStyle.boxRadius + 4))
+                .growsInto(.album(id: album.id), showing: .album(album), cornerRadius: PlayerStyle.boxRadius + 4)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.pressable)
             .frame(maxWidth: maxWidth, alignment: .leading)
             .accessibilityElement(children: .combine)
         }
@@ -219,25 +354,25 @@ private struct LatestReleaseCard: View {
 private struct AlbumShelf: View {
     @ObservedObject var model: ArtistPageModel
     let group: ArtistAlbumGroup
+    let albums: [SimplifiedAlbum]
     let inset: CGFloat
 
-    @Environment(\.colorSchemeContrast) private var contrast
-
     var body: some View {
-        let albums = model.albums(in: group)
         VStack(alignment: .leading, spacing: 12) {
             Text(group.title)
                 .font(PlayerStyle.title)
-                .foregroundStyle(.white)
+                .foregroundStyle(.ink)
                 .padding(.horizontal, inset)
                 .accessibilityAddTraits(.isHeader)
+                // See `PageLink`.
+                .zIndex(1)
             ScrollView(.horizontal) {
                 LazyHStack(alignment: .top, spacing: PlayerStyle.artworkGap) {
                     ForEach(albums) { album in
-                        NavigationLink(value: AppRoute.album(id: album.id)) {
+                        PageLink(.album(id: album.id)) {
                             ArtistAlbumTile(album: album, showsArtists: group == .appearsOn)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.pressable)
                         .onAppear {
                             if album.id == albums.last?.id {
                                 Task { await model.loadMore(group) }
@@ -252,7 +387,7 @@ private struct AlbumShelf: View {
                         VStack(spacing: 8) {
                             Text("Couldn't load everything")
                                 .font(.caption)
-                                .foregroundStyle(PlayerStyle.secondaryText(contrast))
+                                .foregroundStyle(.paleInk)
                                 .multilineTextAlignment(.center)
                             Button("Try Again") { Task { await model.loadMore(group) } }
                                 .buttonStyle(.glass)
@@ -273,14 +408,14 @@ struct ArtistAlbumTile: View {
     let album: SimplifiedAlbum
     var showsArtists = false
 
-    static let side: CGFloat = 150
+    /// Two and the gap between them are as wide as iPhone Duo's right page.
+    static let side: CGFloat = 168
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @Environment(\.colorSchemeContrast) private var contrast
     @ScaledMetric(relativeTo: .subheadline) private var scaledSide: CGFloat = ArtistAlbumTile.side
 
     var body: some View {
-        let width = dynamicTypeSize.isAccessibilitySize ? 104 : min(scaledSide, 180)
+        let width = dynamicTypeSize.isAccessibilitySize ? 104 : min(scaledSide, 200)
         VStack(alignment: .leading, spacing: 8) {
             ArtworkView(
                 url: album.artworkURL(fitting: width),
@@ -290,6 +425,7 @@ struct ArtistAlbumTile: View {
                 LibraryArtwork(id: album.id, symbol: "square.stack")
             }
             .frame(width: width, height: width)
+            .zoomsInto(.album(id: album.id), showing: .album(album))
             ZStack(alignment: .topLeading) {
                 // Titles wrap at these sizes. The shelf takes its height from the tiles loaded
                 // first, so a longer title further along would run into the heading below.
@@ -312,11 +448,11 @@ struct ArtistAlbumTile: View {
         return VStack(alignment: .leading, spacing: PlayerStyle.metadataGap) {
             Text(album.name)
                 .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.white)
+                .foregroundStyle(.ink)
                 .lineLimit(isLarge ? 2 : 1, reservesSpace: reservesSpace)
             Text(showsArtists ? album.artistNames : Self.kind(of: album))
                 .font(.footnote)
-                .foregroundStyle(PlayerStyle.secondaryText(contrast))
+                .foregroundStyle(.paleInk)
                 // A year and type fit on one line; several artists may not.
                 .lineLimit(isLarge ? 2 : 1, reservesSpace: reservesSpace && showsArtists)
         }
@@ -325,9 +461,9 @@ struct ArtistAlbumTile: View {
     }
 
     /// "2024 · Single".
-    static func kind(of album: SimplifiedAlbum) -> String {
+    static func kind(of album: SimplifiedAlbum, showsYear: Bool = true) -> String {
         let type = album.albumType.map(\.localizedCapitalized)
-        return [album.releaseYear, type].compactMap { $0 }.joined(separator: " · ")
+        return [showsYear ? album.releaseYear : nil, type].compactMap { $0 }.joined(separator: " · ")
     }
 }
 

@@ -162,15 +162,10 @@ final class AlbumPageModel: ObservableObject {
 
     // MARK: Playing
 
-    func play() async {
-        guard let album else { return }
-        await playService.play(contextURI: album.uri)
-    }
+    // These two don't wait for the songs.
+    func play() async { await playService.play(contextURI: "spotify:album:\(id)") }
 
-    func shuffle() async {
-        guard let album else { return }
-        await playService.shuffle(contextURI: album.uri)
-    }
+    func shuffle() async { await playService.shuffle(contextURI: "spotify:album:\(id)") }
 
     /// Plays the album from the track at `index` in `tracks`, so the rest of the album follows.
     func play(trackAt index: Int) async {
@@ -205,23 +200,22 @@ final class AlbumPageModel: ObservableObject {
     /// Disc headers only make sense when there's more than one disc.
     var showsDiscHeaders: Bool { discs.count > 1 }
 
-    /// "Album · 2024 · 12 songs, 48 min". The time is left out until every track has loaded.
-    var detail: String? {
-        guard let album else { return nil }
-        var parts: [String] = []
-        if let type = album.albumType, !type.isEmpty {
-            parts.append(type.capitalized)
-        }
-        if let year = album.releaseYear, !year.isEmpty {
-            parts.append(year)
-        }
+    /// The small print beside the cover: "2024", "12 songs".
+    func notes(of album: SimplifiedAlbum) -> [String] {
+        // An album is what one expects; a single or a compilation says so.
+        let kind = album.albumType.flatMap { $0.isEmpty || $0.lowercased() == "album" ? nil : $0.capitalized }
+        return [kind, album.releaseYear, countText(of: album)].compactMap(\.self).filter { !$0.isEmpty }
+    }
+
+    func countText(of album: SimplifiedAlbum) -> String {
         let count = album.totalTracks ?? tracks.count
-        var songs = count == 1 ? "1 song" : "\(count) songs"
-        if hasAllTracks, !tracks.isEmpty {
-            songs += ", " + Self.formatTotal(ms: tracks.reduce(0) { $0 + $1.durationMs })
-        }
-        parts.append(songs)
-        return parts.joined(separator: " · ")
+        return count == 1 ? "1 song" : "\(count) songs"
+    }
+
+    /// "48 min", once every track has loaded.
+    var lengthText: String? {
+        guard hasAllTracks, !tracks.isEmpty else { return nil }
+        return Self.formatTotal(ms: tracks.reduce(0) { $0 + $1.durationMs })
     }
 
     /// The full release date, such as "May 17, 2024", as precise as Spotify says.
