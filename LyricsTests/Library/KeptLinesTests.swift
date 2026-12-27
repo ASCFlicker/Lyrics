@@ -108,6 +108,33 @@ struct KeptLinesTests {
         #expect(KeptLines(file: file).lines == before)
     }
 
+    /// Removing a line says how much goes with it.
+    @Test func aLineCanBeInTwoPassages() throws {
+        let lines = KeptLines(file: file)
+        try lines.keep(kept("Leave the light on", "I'll be home"))
+        try lines.keep(kept("I'll be home", "Long way down"))
+        #expect(lines.count(with: "I'll be home", of: track()) == 2)
+        #expect(lines.count(with: "Long way down", of: track()) == 1)
+        #expect(lines.count(with: "I'll be home", of: track("tr2")) == 0)
+        try lines.removeAll(with: "I'll be home", of: track())
+        #expect(lines.lines.isEmpty)
+    }
+
+    // MARK: Words
+
+    @Test func onlyWordsWithSpacesAroundThemStayWhole() {
+        #expect("Leave the light on".wordRows == "Leave\nthe\nlight\non")
+        #expect("夜の明かりを、消さないで".wordRows.isEmpty)
+        #expect("夜のUnforgettable明かり Baby".unbrokenWords == ["Unforgettable", "Baby"])
+    }
+
+    @Test func aLineStartsFromTheSideItsFirstLetterDoes() {
+        #expect("“שלום” I said".isRightToLeft)
+        #expect(!"I said שלום".isRightToLeft)
+        #expect("I said שלום".hasRightToLeft)
+        #expect(!"1, 2, 3".isRightToLeft)
+    }
+
     // MARK: Search
 
     @Test func searchFindsTheStartsOfWordsInAnyOrder() throws {

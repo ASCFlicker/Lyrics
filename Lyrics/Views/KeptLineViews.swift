@@ -11,11 +11,14 @@ struct KeepsLine: ViewModifier {
     func body(content: Content) -> some View {
         if let track, line != .instrumental {
             let isKept = KeptLines.shared.isKept(line.text, of: track)
+            // Two passages can have it in both.
+            let count = isKept ? KeptLines.shared.count(with: line.text, of: track) : 0
+            let action = !isKept ? "Add to Kept Lines" : count > 1 ? "Remove \(count) Kept Lines" : "Remove from Kept Lines"
             // With its quotation mark, or the menu's own picture of the line would have a piece missing until
             // it has closed.
             // And with half the space to the lines around it, where a finger is as likely to be.
             content.padding(.leading, Self.margin).padding(.vertical, Self.gap).contentShape(.rect).contextMenu {
-                Button(isKept ? "Remove from Kept Lines" : "Add to Kept Lines", systemImage: isKept ? "minus.circle" : "quote.opening") {
+                Button(action, systemImage: isKept ? "minus.circle" : "quote.opening") {
                     toggle(line, of: track, isKept: isKept)
                 }
                 Button("Copy", systemImage: "document.on.document") { Pasteboard.copy(line.text) }
@@ -26,7 +29,7 @@ struct KeepsLine: ViewModifier {
             }
             .padding(.vertical, -Self.gap)
             .padding(.leading, -Self.margin)
-            .accessibilityAction(named: isKept ? "Remove from Kept Lines" : "Add to Kept Lines") { toggle(line, of: track, isKept: isKept) }
+            .accessibilityAction(named: action) { toggle(line, of: track, isKept: isKept) }
         } else {
             content
         }
@@ -47,7 +50,10 @@ struct KeepsLine: ViewModifier {
     }
 
     static func remove(_ line: LyricLine, of track: Track) {
-        save("Removed from Kept Lines") { try KeptLines.shared.removeAll(with: line.text, of: track) }
+        let count = KeptLines.shared.count(with: line.text, of: track)
+        save(count > 1 ? "Removed \(count) Kept Lines" : "Removed from Kept Lines") {
+            try KeptLines.shared.removeAll(with: line.text, of: track)
+        }
     }
 
     /// `line` is what was kept, to go to from the message.

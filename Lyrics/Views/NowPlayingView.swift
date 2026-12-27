@@ -279,6 +279,7 @@ struct NowPlayingView: View {
             artworkEnlarged: enlarged,
             playerHidden: hidesPlayer,
             handleBottom: handleBottom,
+            windowControlsBottom: windowControlsBottom,
             isHalfOpen: isHalfOpen,
             hasTwoPages: creaseX != nil,
             safeArea: safeArea,
@@ -1324,6 +1325,8 @@ struct NowPlayingLayout: Layout {
     /// How far the handle that puts the player away reaches below the top, or 0 without one.
     /// The portrait arrangements start below it; the landscape ones' top margin already clears it.
     var handleBottom: CGFloat = 0
+    /// How far a small iPad window's own buttons reach below the top, in the corner where the art is.
+    var windowControlsBottom: CGFloat = 0
     /// iPhone Duo's hinge is part way open. On its inner screen, which is large, the pieces
     /// then keep off the crease: see `NowPlayingFold`.
     var isHalfOpen: Bool
@@ -1481,6 +1484,9 @@ struct NowPlayingLayout: Layout {
         let handleReach = NowPlayingHandlePlacement.touchBottom(handleBottom: handleBottom)
         let buttons = Metrics.buttons(in: bounds, size: buttonsSize)
         let controlsWidth = minimumWidth(of: pieces[.controls])
+        // What's on the left keeps off the window's buttons.
+        let below = max(0, windowControlsBottom - margin)
+        let clear = CGRect(x: bounds.minX, y: bounds.minY + below, width: bounds.width, height: max(0, bounds.height - below))
 
         if artworkEnlarged {
             // As on iPad: large art beside a column of lyrics, title, and controls, the controls
@@ -1490,7 +1496,7 @@ struct NowPlayingLayout: Layout {
             // a line or two between the buttons and the title here, so they start right under
             // the buttons, where their top edge fades.
             let top = Metrics.buttonsBottom(in: bounds, buttonsHeight: buttonsHeight, handleReach: handleReach)
-            let artwork = Metrics.enlargedArtwork(in: bounds, controlsWidth: controlsWidth)
+            let artwork = Metrics.enlargedArtwork(in: clear, controlsWidth: controlsWidth)
             let columnX = artwork.maxX + Metrics.enlargedGap
             let column = max(0, bounds.maxX - margin - columnX)
             let controlsHeight = height(of: pieces[.controls], width: column)
@@ -1513,9 +1519,9 @@ struct NowPlayingLayout: Layout {
         let top = Metrics.lyricsTop(in: bounds, buttonsHeight: buttonsHeight, handleReach: handleReach)
         let columnWidth = Metrics.columnWidth(boundsWidth: bounds.width, controlsWidth: controlsWidth)
         let controlsHeight = height(of: pieces[.controls], width: columnWidth)
-        let titleRoom = Metrics.titleRoom(in: bounds, controlsHeight: controlsHeight)
+        let titleRoom = Metrics.titleRoom(in: clear, controlsHeight: controlsHeight)
         let player = Metrics.playerColumn(
-            in: bounds,
+            in: clear,
             titleHeight: height(of: pieces[.title], width: columnWidth, room: titleRoom),
             controlsHeight: controlsHeight,
             controlsWidth: controlsWidth

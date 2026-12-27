@@ -40,8 +40,8 @@ final class CoverFlight {
             /// has taken its turn.
             func scale(in frame: CGRect) -> CGFloat { width > 0 ? min(max(frame.width / width, 0.5), 1) : 1 }
 
-            /// Hebrew, Arabic and the like.
-            var isRightToLeft: Bool { text.isRightToLeft }
+            /// Hebrew or Arabic, or with some in it.
+            var hasRightToLeft: Bool { text.hasRightToLeft }
         }
     }
 
@@ -835,7 +835,7 @@ private struct FlightEnd: ViewModifier {
     private var canFly: Bool {
         guard piece == .cover || !type.isAccessibilitySize else { return false }
         // Its words fly one by one, from the left.
-        return piece != .line || line.map { !$0.isRightToLeft } == true
+        return piece != .line || line.map { !$0.hasRightToLeft } == true
     }
 
     func body(content: Content) -> some View {

@@ -294,7 +294,7 @@ struct KeptLineWords: View {
             ).size
         }
         let whole = bounds(100, width: .greatestFiniteMagnitude)
-        let widest = (text as String).isUnspaced ? 0 : (text as String).split(whereSeparator: \.isWhitespace)
+        let widest = (text as String).unbrokenWords
             .map { (String($0) as NSString).size(withAttributes: [.font: PlayerStyle.sungPlatformFont(size: 100)]).width }.max() ?? 0
         var size = widest > 0 ? min(largest, room.width / widest * 98) : largest
         while size > 17, bounds(size, width: room.width).height > room.height { size *= 0.95 }

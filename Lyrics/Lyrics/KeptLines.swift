@@ -184,6 +184,9 @@ final class KeptLines {
         try save(lines.filter { $0.id != id })
     }
 
+    /// How many of what was kept this line is in.
+    func count(with text: String, of track: Track) -> Int { lines(of: track).count { $0.parts.contains(text) } }
+
     /// Whatever this line is in.
     func removeAll(with text: String, of track: Track) throws {
         try readIfNeeded()

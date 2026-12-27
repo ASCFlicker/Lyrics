@@ -3,12 +3,21 @@ import SwiftUI
 extension String {
     /// As it's printed: lyrics come with a typewriter's apostrophes.
     nonisolated var typeset: String { replacing("'", with: "’") }
-    /// Its words one under another, for `EvenLines` to see how wide the longest is.
-    nonisolated var wordRows: String { isUnspaced ? "" : split(whereSeparator: \.isWhitespace).joined(separator: "\n") }
-    /// Japanese and Chinese are written without spaces, and go on in the next row anywhere.
-    nonisolated var isUnspaced: Bool { unicodeScalars.contains { (0x3040...0x9FFF).contains($0.value) } }
-    /// Hebrew and Arabic.
-    nonisolated var isRightToLeft: Bool { unicodeScalars.contains { (0x0590...0x08FF).contains($0.value) } }
+    /// What has to stay on one row. Japanese and Chinese are written without spaces, and go on in the next
+    /// anywhere; a word of another language among them doesn't.
+    nonisolated var unbrokenWords: [Substring] {
+        split { $0.isWhitespace || $0.unicodeScalars.contains { (0x3000...0x9FFF).contains($0.value) } }
+    }
+    /// Those one under another, for `EvenLines` to see how wide the longest is.
+    nonisolated var wordRows: String { unbrokenWords.joined(separator: "\n") }
+    /// Whether any of it is Hebrew or Arabic.
+    nonisolated var hasRightToLeft: Bool { unicodeScalars.contains(where: \.isRightToLeft) }
+    /// Whether it starts from the right, as its first letter does.
+    nonisolated var isRightToLeft: Bool { unicodeScalars.first(where: \.properties.isAlphabetic)?.isRightToLeft == true }
+}
+
+private extension Unicode.Scalar {
+    nonisolated var isRightToLeft: Bool { (0x0590...0x08FF).contains(value) }
 }
 
 /// The player and library put type and artwork directly on the cover's color.

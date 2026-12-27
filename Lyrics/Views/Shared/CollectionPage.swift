@@ -383,7 +383,6 @@ private struct BarName: View {
     let name: String
     let isShown: Bool
     let reader: PageCoverReader
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         HStack(spacing: 9) {
@@ -397,7 +396,7 @@ private struct BarName: View {
                 .foregroundStyle(.white)
                 .lineLimit(1)
                 .opacity(isShown ? 1 : 0)
-                .offset(x: isShown || reduceMotion ? 0 : 14)
+                .offset(x: isShown ? 0 : 14)
                 .animation(.easeOut(duration: 0.25), value: isShown)
         }
         .accessibilityHidden(!isShown)
