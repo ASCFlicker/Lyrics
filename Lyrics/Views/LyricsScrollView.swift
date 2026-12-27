@@ -80,6 +80,8 @@ struct LyricsScrollView: View {
     @Environment(NowPlayingArtwork.self) private var artwork: NowPlayingArtwork?
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var type
+    @ScaledMetric(relativeTo: .subheadline) private var largeNotice: CGFloat = 88
 
     private struct Held {
         let lines: Range<Int>
@@ -93,6 +95,12 @@ struct LyricsScrollView: View {
 
     private static let space = NamedCoordinateSpace.named("lyrics")
 
+    /// Which part of the lyrics shows.
+    private struct Room: Equatable {
+        let y: CGFloat
+        let height: CGFloat
+    }
+
     private final class Offset {
         var y: CGFloat = 0
     }
@@ -101,7 +109,10 @@ struct LyricsScrollView: View {
     private var anchor: UnitPoint { UnitPoint(x: 0.5, y: isLow ? 0.37 : 0.3) }
     /// There's little height for them, as on a closed iPhone Duo, whose upper third is one line.
     @State private var isLow = false
-    @State private var resizeChangesWidth = false
+    /// Until when the lines are still finding their places at a new width.
+    @State private var rewrapsUntil = ContinuousClock.now
+    /// One more each time the line that's kept in view has to be gone back to meanwhile.
+    @State private var moves = 0
     /// The instrumental dots' id, kept apart from line ids, which start at 0.
     private static let dotsID = -1
 
@@ -167,7 +178,7 @@ struct LyricsScrollView: View {
                             .accessibilityAction { select(line) }
                             .modifier(KeepsLine(line: line, track: track, hold: hold))
                             .modifier(PulledLine(index: index, hold: hold, isInSight: isInSight(index)))
-                            .onGeometryChange(for: CGRect.self, of: { $0.frame(in: Self.space) }) { hold.frames[index] = $0 }
+                            .onGeometryChange(for: CGRect.self, of: { $0.frame(in: Self.space) }) { place(index, at: $0) }
                             .background { Color.clear.id(Spot(line: line.id)) }
                             .padding(.top, verseStarts.contains(index) && shownBreak?.nextIndex != index ? verseGap : 0)
                         }
@@ -281,6 +292,7 @@ struct LyricsScrollView: View {
                 // being read, which would otherwise scroll them back once it settles.
                 if LyricsResize.endsPendingResize(phase) {
                     resizeGeneration += 1
+                    rewrapsUntil = .now
                     visibleLines.releaseReadingLine()
                 }
                 switch phase {
@@ -311,18 +323,19 @@ struct LyricsScrollView: View {
             }
             // Likewise, for the task that waits for a resize to settle.
             .onChange(of: settledResizes) { follow(proxy) }
-            .onChange(of: isLow) {
-                if !resizeChangesWidth { follow(proxy) }
-            }
+            .onChange(of: moves) { stay(proxy) }
+            .onChange(of: isLow) { if !isRewrapping { follow(proxy) } }
             .scrollPosition($position)
-            .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { _, y in
-                offset.y = y
+            .onScrollGeometryChange(for: Room.self) { Room(y: $0.contentOffset.y, height: $0.containerSize.height) } action: { old, new in
+                offset.y = new.y
+                // On its way to a new size.
+                if old.height != new.height, isRewrapping { moves += 1 }
             }
-            // A change in height alone keeps the scroll offset, which would leave the sung line
-            // at an edge. Shifting the offset keeps it in place as the album art glides. A change
-            // in width rewraps the lines, so the old offset can be in another part of the song.
-            // Go to the line itself and put it back once the resize settles. Mid-drag the lines
-            // stay under the user's finger.
+            // A change in height alone keeps the scroll offset, which would leave the sung line at an
+            // edge, so the list glides to where it is at its place, along with the album art. A change in
+            // width rewraps the lines, in steps if it's animated, and at each the sung line is somewhere
+            // else: `place` has the list go straight back to it. Mid-drag the lines stay under the user's
+            // finger instead.
             //
             // While the user reads, a new width (iPhone Duo folding or unfolding, which changes
             // the type size too) rewraps every line, and the shifted offset would land somewhere
@@ -330,12 +343,11 @@ struct LyricsScrollView: View {
             // again once the resize has settled. Further resizes put back the same one until they
             // scroll again.
             .onGeometryChange(for: CGSize.self) { $0.size } action: { old, new in
-                let changesWidth = old.width > 0 && old.width != new.width
-                resizeChangesWidth = changesWidth
                 isLow = new.height < 440
                 guard old.height > 0, old != new, scrollPhase != .interacting else { return }
                 resizeGeneration += 1
                 let currentResize = resizeGeneration
+                if old.width != new.width { rewrapsUntil = .now + LyricsResize.settleDelay * LyricsResize.followRepeats }
                 if LyricsResize.keepsReadingLine(isBrowsing: isBrowsing, old: old, new: new),
                    let line = visibleLines.holdReadingLine() {
                     proxy.scrollTo(Spot(line: line), anchor: LyricsResize.readingAnchor)
@@ -351,11 +363,11 @@ struct LyricsScrollView: View {
                     }
                     return
                 }
-                if changesWidth, canFollow {
-                    follow(proxy, isScrubbing ? nil : .artworkResize)
+                if isRewrapping, canFollow {
+                    scroll(proxy, animated: false)
                 } else {
                     withAnimation(.artworkResize) {
-                        position.scrollTo(y: max(0, offset.y + anchor.y * (old.height - new.height)))
+                        position.scrollTo(y: max(0, rest(in: new.height) ?? offset.y + anchor.y * (old.height - new.height)))
                     }
                 }
                 // The animation can report completion before the scroll view has applied the resize.
@@ -529,6 +541,31 @@ struct LyricsScrollView: View {
         onSelect?(line)
     }
 
+    private var isRewrapping: Bool { .now < rewrapsUntil }
+
+    /// `frame` is among the other lines.
+    private func place(_ index: Int, at frame: CGRect) {
+        let hasMoved = hold.frames[index]?.minY != frame.minY
+        hold.frames[index] = frame
+        guard hasMoved, isRewrapping, lines.indices.contains(index) else { return }
+        if isBrowsing ? lines[index].id == visibleLines.readingLine : index == anchorIndex { moves += 1 }
+    }
+
+    /// Goes straight back to the line that's kept in view.
+    private func stay(_ proxy: ScrollViewProxy) {
+        if isBrowsing, let line = visibleLines.readingLine {
+            proxy.scrollTo(Spot(line: line), anchor: LyricsResize.readingAnchor)
+        } else if canFollow {
+            scroll(proxy, animated: false)
+        }
+    }
+
+    /// The scroll offset that has the sung line at its place.
+    private func rest(in height: CGFloat) -> CGFloat? {
+        guard canFollow, shownBreak == nil, let line = hold.frames[anchorIndex] else { return nil }
+        return line.minY + anchor.y * (line.height - height)
+    }
+
     private var canFollow: Bool {
         !isBrowsing && isSynced && !voiceOverEnabled && !isHeld && held == nil
     }
@@ -588,15 +625,18 @@ struct LyricsScrollView: View {
             let foot = hasControlsAway ? 48 : geo.safeAreaInsets.bottom
             // One line's height, however tall the list is, and gone just before the controls, or it
             // would leave the tops of letters there.
-            // And above the tip, while it's there.
-            let end = max(0.3, 1 - (foot + (showsHint || hasMessage || pullNote != nil ? 88 : 8)) / height)
+            // And above the tip, while it's there. Its buttons go under its words where those are large.
+            let hasNotice = showsHint || hasMessage || pullNote != nil
+            let end = max(0.3, 1 - (foot + (!hasNotice ? 8 : type.isAccessibilitySize ? largeNotice : 88)) / height)
             // Where there's little height, the line before goes up close to the song's name.
             let isLow = Self.topFadeEnd * height < 60
+            // Beside a large cover on a phone there's room for only the sung line, which stays clear.
+            let sung = anchor.y * max(height - 44, 0)
             LinearGradient(
                 stops: [
-                    .init(color: .clear, location: isLow ? 14 / height : 0),
-                    .init(color: .black, location: isLow ? 74 / height : Self.topFadeEnd),
-                    .init(color: .black, location: max(0.2, end - 96 / height)),
+                    .init(color: .clear, location: isLow ? min(14, sung / 2) / height : 0),
+                    .init(color: .black, location: isLow ? min(74, sung) / height : Self.topFadeEnd),
+                    .init(color: .black, location: max(0.2, end - 96 / height, hasNotice ? 0 : min((sung + 44) / height, end))),
                     .init(color: .clear, location: end)
                 ],
                 startPoint: .top,
