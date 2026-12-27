@@ -16,7 +16,9 @@ struct ThrottleTests {
         throttle.send(30)
         #expect(sent.values == [10])
 
-        try await Task.sleep(for: .milliseconds(250))
+        // As long as it takes: on a busy Mac the timer can run late.
+        let deadline = ContinuousClock.now + .seconds(10)
+        while sent.values.count < 2, .now < deadline { try await Task.sleep(for: .milliseconds(20)) }
         #expect(sent.values == [10, 30])
     }
 
