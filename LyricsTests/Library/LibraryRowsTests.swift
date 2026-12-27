@@ -91,14 +91,14 @@ struct CollectionLayoutTests {
         let width: CGFloat = 152
         let window = await HostedWindow(size: CGSize(width: width, height: 460), readsAccessibility: true) {
             CollectionHeader(
-                artworkURL: nil, title: "Road Trip", subtitle: "By You", isLikedSongs: true,
+                artworkURL: nil, title: "Road Trip", subtitle: "By You", ownCover: .likedSongs,
                 onPlay: {}, onShuffle: {}
             )
         }
         defer { window.close() }
         let play = try #require(window.elements.first { $0.label == "Play" }).frame
         let shuffle = try #require(window.elements.first { $0.label == "Shuffle" }).frame
-        #expect(play.maxY <= shuffle.minY)
+        #expect(play.maxX <= shuffle.minX)
         for frame in [play, shuffle] {
             #expect(frame.minX >= -1)
             #expect(frame.maxX <= width + 1)

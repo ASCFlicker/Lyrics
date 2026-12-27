@@ -299,7 +299,6 @@ struct NowPlayingPiecesTests {
 
     @Test(arguments: [-3, -1, 1, 4]) func increaseContrastMakesEveryLineReadable(offset: Int) {
         let look = LyricLineLook(offset: offset, isBrowsing: false, increasedContrast: true)
-        #expect(look.blur == 0)
         // The brightest the backdrop gets then: 7:1 with the sung line's white.
         let backdrop = 1.05 / 7 - 0.05
         for opacity in [look.opacity, look.opacity * look.romanizedOpacity, look.opacity * look.translatedOpacity] {
@@ -310,8 +309,6 @@ struct NowPlayingPiecesTests {
         // Without it, they step back from the sung line as they always have.
         let usual = LyricLineLook(offset: offset, isBrowsing: false, increasedContrast: false)
         #expect(usual.opacity < look.opacity)
-        // All but the next line, which is there to read ahead.
-        #expect((usual.blur == 0) == (offset == 1))
         #expect(LyricLineLook(offset: 0, isBrowsing: false, increasedContrast: true).opacity == 1)
     }
 

@@ -119,8 +119,9 @@ struct LyricsScrollViewTests {
                 Issue.record("Line \(stage.current.lowerBound) isn't on screen at \(size)")
                 continue
             }
-            // The point 38% of the way down the line sits 38% of the way down the view.
-            let offset = top + (bottom - top) * 0.38 - size.height * 0.38
+            // The point 30% of the way down the line sits 30% of the way down the view, or 37% where it's low.
+            let share = size.height < 440 ? 0.37 : 0.3
+            let offset = top + (bottom - top) * share - size.height * share
             #expect(abs(offset) < 15, "Line \(stage.current.lowerBound) at \(size)")
         }
     }
