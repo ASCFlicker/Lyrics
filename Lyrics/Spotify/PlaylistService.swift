@@ -60,15 +60,19 @@ final class PlaylistService: ObservableObject {
         changes = [:]
     }
 
-    /// The signed-in user's ID, fetched once per sign-in; `nil` when Spotify won't say.
-    func currentUserID() async -> String? {
+    /// The signed-in user's ID, where it has been asked for already.
+    var knownUserID: String? {
         #if DEBUG
         if isDemo { return LibraryDemo.userID }
         #endif
+        guard let cachedUserID, cachedUserID.generation == currentSignIn else { return nil }
+        return cachedUserID.id
+    }
+
+    /// The signed-in user's ID, fetched once per sign-in; `nil` when Spotify won't say.
+    func currentUserID() async -> String? {
+        if let knownUserID { return knownUserID }
         guard let generation = currentSignIn else { return nil }
-        if let cachedUserID, cachedUserID.generation == generation {
-            return cachedUserID.id
-        }
         // Concurrent callers (a page and a sheet opening together) share one request, if it
         // was asked for this sign-in: one from before may answer for the account before.
         if let userIDTask, userIDTask.generation == generation {

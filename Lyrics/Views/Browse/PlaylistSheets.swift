@@ -144,14 +144,14 @@ struct AddToPlaylistSheet: View {
                 .overlay {
                     Image(systemName: "plus")
                         .font(.title2.weight(.semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(.ink)
                 }
                 .frame(width: LibraryItemRow.artworkSide, height: LibraryItemRow.artworkSide)
                 .accessibilityHidden(true)
 
             Text("New Playlist…")
                 .font(.headline)
-                .foregroundStyle(.white)
+                .foregroundStyle(.ink)
                 .multilineTextAlignment(.leading)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -268,7 +268,6 @@ struct PlaylistDetailsForm: View {
     @MainActor static var lastError: String?
 
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.colorSchemeContrast) private var contrast
     /// The save on its way. The form stays up until it's done or cancelled, so its result
     /// can't come after the form has closed.
     @State private var saving: Task<Void, Never>?
@@ -311,7 +310,7 @@ struct PlaylistDetailsForm: View {
                         Toggle("Public", isOn: $isPublic)
                     } footer: {
                         Text("Public playlists can appear on your Spotify profile.")
-                            .foregroundStyle(PlayerStyle.secondaryText(contrast))
+                            .foregroundStyle(.paleInk)
                     }
                     .modifier(FormGroupStyle())
                 }
@@ -319,7 +318,7 @@ struct PlaylistDetailsForm: View {
                     Section {
                         Label {
                             Text(error)
-                                .foregroundStyle(.white)
+                                .foregroundStyle(.ink)
                         } icon: {
                             Image(systemName: "exclamationmark.triangle")
                                 .foregroundStyle(.red)
@@ -364,7 +363,7 @@ struct PlaylistDetailsForm: View {
 
     /// The system's placeholder gray is too faint over the backdrop.
     private func prompt(_ text: LocalizedStringKey) -> Text {
-        Text(text).foregroundStyle(PlayerStyle.secondaryText(contrast))
+        Text(text).foregroundStyle(.paleInk)
     }
 
     /// Creates a playlist from what was typed, for whoever opened the form. `nil` when Spotify

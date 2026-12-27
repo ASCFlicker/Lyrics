@@ -83,7 +83,7 @@ struct LoginView: View {
                 .frame(maxWidth: 300)
                 .padding(.vertical, 6)
             }
-            .buttonStyle(.greenProminent)
+            .buttonStyle(.lightProminent)
             .tint(spotifyGreen)
             .controlSize(.large)
             .disabled(auth.isAuthenticating || !Config.isConfigured)
@@ -107,7 +107,7 @@ struct LoginView: View {
             .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
-            .glassEffect(.regular.tint(tint.opacity(0.35)), in: .rect(cornerRadius: PlayerStyle.coverRadius))
+            .glassEffect(.regular.tint(tint.opacity(0.35)), in: .rect(cornerRadius: PlayerStyle.boxRadius))
             .frame(maxWidth: 300)
     }
 }

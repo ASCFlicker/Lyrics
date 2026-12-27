@@ -29,6 +29,7 @@ final class PlayService: ObservableObject {
         let service = PlayService(deviceResolver: ConnectDeviceResolver.shared, upNext: .shared)
         service.onPlaybackStarting = { SpotifyPlayerService.shared.willStartPlayback() }
         SpotifyPlayerService.shared.onResuming = { [weak service] in service?.wasOvertaken() }
+        SpotifyPlayerService.shared.onPausing = { [weak service] in service?.wasPaused() }
         return service
     }()
 
@@ -36,6 +37,9 @@ final class PlayService: ObservableObject {
     @Published private(set) var errorMessage: String?
     /// A short confirmation, such as "Added to queue"; cleared after a few seconds.
     @Published private(set) var confirmation: String?
+    private var undo: (@MainActor () -> Void)?
+    /// The kept line that `confirmation` is about, to go to from there.
+    private(set) var confirmedLine: KeptLine?
 
     /// Finds a device when none is active.
     var deviceResolver: ActiveDeviceResolver
@@ -89,14 +93,34 @@ final class PlayService: ObservableObject {
         playbackRequest += 1
     }
 
+    /// Pause was tapped on the player. What's on its way to Spotify still gets there, but nothing more is
+    /// sent that would play over it: songs still loading, or those to shuffle.
+    func wasPaused() {
+        pauses += 1
+    }
+    private var pauses = 0
+
+    /// Before loading what's to be played, which takes a while: whether that's still wanted once it's there.
+    func reserve() -> @MainActor () -> Bool {
+        playbackRequest += 1
+        onPlaybackStarting()
+        return { [weak self, playbackRequest, pauses] in
+            self?.playbackRequest == playbackRequest && self?.pauses == pauses
+        }
+    }
+
+    /// Spotify has been asked for something else to play, and hasn't answered.
+    var isStarting: Bool { requestsUnderway > 0 }
+    private var requestsUnderway = 0
+
     // MARK: Commands
 
-    /// Plays a context (album, playlist, artist, show), from `offset` when given.
-    /// Returns whether it worked.
+    /// Plays a context (album, playlist, artist, show), from `offset` when given, and that from
+    /// `positionMs`. Returns whether it worked.
     @discardableResult
-    func play(contextURI: String, offset: PlayOffset? = nil) async -> Bool {
+    func play(contextURI: String, offset: PlayOffset? = nil, positionMs: Int? = nil) async -> Bool {
         await run("Play") { [api] device in
-            try await api.play(contextURI: contextURI, offset: offset, deviceID: device)
+            try await api.play(contextURI: contextURI, offset: offset, positionMs: positionMs, deviceID: device)
         }
     }
 
@@ -129,11 +153,11 @@ final class PlayService: ObservableObject {
     /// URI, such as Liked Songs. Lists longer than `maxURIs` are cut to a window that starts a
     /// little before `index`. Returns whether it worked.
     @discardableResult
-    func play(trackURIs: [String], startingAt index: Int = 0) async -> Bool {
+    func play(trackURIs: [String], startingAt index: Int = 0, positionMs: Int? = nil) async -> Bool {
         guard !trackURIs.isEmpty else { return false }
         let (uris, start) = Self.window(of: trackURIs, around: index)
         return await run("Play") { [api] device in
-            try await api.play(uris: uris, offset: .position(start), deviceID: device)
+            try await api.play(uris: uris, offset: .position(start), positionMs: positionMs, deviceID: device)
         }
     }
 
@@ -179,10 +203,19 @@ final class PlayService: ObservableObject {
     }
 
     /// Shows `message` in the same toast as playback's confirmations, for actions beside
-    /// playback such as adding a song to Liked Songs.
-    func announce(confirmation message: String) {
+    /// playback such as adding a song to Liked Songs. With `undo`, it can be taken back from there.
+    func announce(confirmation message: String, about line: KeptLine? = nil, undo: (@MainActor () -> Void)? = nil) {
         errorMessage = nil
-        show(confirmation: message)
+        show(confirmation: message, about: line, undo: undo)
+    }
+
+    /// Takes back what `confirmation` says was done; nil where that can't be.
+    var undoConfirmed: (() -> Void)? {
+        guard confirmation != nil, let undo else { return nil }
+        return { [weak self] in
+            self?.confirmation = nil
+            undo()
+        }
     }
 
     /// Shows `message` in the same toast as playback's errors.
@@ -218,11 +251,12 @@ final class PlayService: ObservableObject {
     private func shuffle(thenPlay play: @escaping (_ deviceID: String?) async throws -> Void) async {
         let signIn = currentSignIn()
         var number = playbackRequest
+        let pauses = pauses
         let (shuffled, device) = await runWithDevice("Shuffle") { [self] device in
             number = playbackRequest
             try await api.setShuffle(true, deviceID: device)
         }
-        guard shuffled == .accepted, signIn == currentSignIn(), number == playbackRequest else { return }
+        guard shuffled == .accepted, signIn == currentSignIn(), number == playbackRequest, pauses == self.pauses else { return }
         await run("Play") { retryDevice in
             try await play(retryDevice ?? device)
         }
@@ -256,8 +290,10 @@ final class PlayService: ObservableObject {
         errorMessage = nil
         if changesPlayback {
             playbackRequest += 1
+            requestsUnderway += 1
             onPlaybackStarting()
         }
+        defer { if changesPlayback { requestsUnderway -= 1 } }
         let number = playbackRequest
         let signIn = currentSignIn()
         var isCurrent: Bool { signIn == currentSignIn() && (!changesPlayback || number == playbackRequest) }
@@ -281,6 +317,8 @@ final class PlayService: ObservableObject {
             // Thrown before anything is sent, or once Spotify has refused it.
             if error is CancellationError { return (.dropped, resolvedDevice) }
             let outcome: CommandOutcome = SpotifyPlayerService.wasNotCarriedOut(error) ? .refused : .unknown
+            // It may be playing all the same.
+            if changesPlayback, isCurrent, outcome == .unknown { onPlaybackChanged() }
             return (outcome, resolvedDevice)
         }
     }
@@ -300,8 +338,10 @@ final class PlayService: ObservableObject {
         errorTimer.shown(message) { [weak self] in self?.errorMessage = nil }
     }
 
-    private func show(confirmation message: String) {
+    private func show(confirmation message: String, about line: KeptLine? = nil, undo: (@MainActor () -> Void)? = nil) {
+        self.undo = undo
+        confirmedLine = line
         confirmation = message
-        confirmationTimer.shown(message) { [weak self] in self?.confirmation = nil }
+        confirmationTimer.shown(message, longer: undo == nil ? .zero : .seconds(3)) { [weak self] in self?.confirmation = nil }
     }
 }

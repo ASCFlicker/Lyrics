@@ -55,6 +55,13 @@ struct Track: Decodable, Hashable, Identifiable {
         uri ?? "spotify:track:\(id)"
     }
 
+    /// Its page on the web, which opens the Spotify app where that is; none for local files.
+    var webURL: URL? {
+        let parts = playURI.split(separator: ":")
+        guard parts.count == 3, parts[1] == "track" || parts[1] == "episode" else { return nil }
+        return URL(string: "https://open.spotify.com/\(parts[1])/\(parts[2])")
+    }
+
     var artistNames: String {
         artists.map(\.name).joined(separator: ", ")
     }

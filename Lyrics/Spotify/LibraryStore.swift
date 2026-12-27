@@ -261,15 +261,16 @@ final class LibraryStore: ObservableObject {
 
     // MARK: Cache
 
-    /// The demo's answers: the artists in its library are followed, and nothing else is saved,
-    /// so liking and saving can be tried.
+    /// The demo's answers: the artists in its library are followed and its Liked Songs liked, and
+    /// nothing else is saved, so liking and saving can be tried.
     private func rememberDemo(_ uris: [String]) {
         #if DEBUG
-        let followed = Set(LibraryDemo.artists?.items.map(\.uri) ?? [])
+        let saved = Set(LibraryDemo.artists?.items.map(\.uri) ?? [])
+            .union(LibraryDemo.likedSongs?.items.map(\.track.playURI) ?? [])
         #else
-        let followed = Set<String>()
+        let saved = Set<String>()
         #endif
-        remember(uris, answers: uris.map(followed.contains))
+        remember(uris, answers: uris.map(saved.contains))
     }
 
     private func remember(_ uris: [String], answers: [Bool]) {

@@ -392,10 +392,13 @@ struct SongQuickActionsTests {
             return
         }
 
-        #expect(await actions.like(track) == .added)
+        // The demo's own songs are its Liked Songs.
         #expect(await actions.like(track) == .alreadyLiked)
+        let other = self.song(uri: "spotify:track:other")
+        #expect(await actions.like(other) == .added)
+        #expect(await actions.like(other) == .alreadyLiked)
 
         #expect(spotify.requests.isEmpty)
-        #expect(actions.library.savedState(for: "spotify:track:demo-tr1") == true)
+        #expect(actions.library.savedState(for: other.playURI) == true)
     }
 }

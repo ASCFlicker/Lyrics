@@ -29,6 +29,8 @@ final class SpotifyPlayerService: ObservableObject {
     private let api: SpotifyAPI
     /// Run when Play goes looking for a device to resume on.
     var onResuming: @MainActor () -> Void = {}
+    /// Run when Pause is tapped.
+    var onPausing: @MainActor () -> Void = {}
     /// Finds a device to resume on when none is active; its argument is whether it may ask.
     private let resolveDevice: @MainActor (_ canAsk: Bool, _ isWanted: @escaping @MainActor () -> Bool) async -> String?
     private let upNext: @MainActor () -> UpNext
@@ -51,6 +53,9 @@ final class SpotifyPlayerService: ObservableObject {
     /// A stopped session's in-flight work must never settle a later session's commands.
     private var commandSession = 0
     private var waitingForSkippedTrack = false
+    /// Something was started outside these controls, and Spotify hasn't said since what's playing.
+    private var isAwaitingStart = false
+    var isSongChanging: Bool { skipUnderway != nil || waitingForSkippedTrack || isAwaitingStart }
     /// The skips on their way, ending with whether any may have left the song that was playing.
     /// One can take a moment (it first hands over a song from Up Next), and a Pause overtaking it
     /// would be undone by it, so Play, Pause, seeks and further skips wait for it.
@@ -269,6 +274,7 @@ final class SpotifyPlayerService: ObservableObject {
         lanes = CommandLanes()
         pendingCommands = 0
         waitingForSkippedTrack = false
+        isAwaitingStart = false
         lastPollDate = .distantPast
         lastIdleCheckDate = .distantPast
         skipDrops += 1
@@ -482,16 +488,19 @@ final class SpotifyPlayerService: ObservableObject {
         let shouldPlay = !isPlaying
         let now = Date()
         let durationMs = track?.durationMs
+        // Where a seek just before this put it, which an idle player refuses as well.
+        let positionMs = position.position(at: now, durationMs: durationMs)
         let waits = lanes.isBusy(.playPause)
         let starts = playbackStarts
         let drops = skipDrops
+        if !shouldPlay { onPausing() }
         sendTransport(
             in: .playPause,
             recover: { [weak self, generation = transportGeneration + 1] error in
                 // Spotify's player went idle (paused a while ago, say): find a device to resume on.
                 guard let self, shouldPlay, error as? SpotifyAPIError == .noActiveDevice else { return false }
                 guard transportGeneration == generation, skipDrops == drops else { return true }
-                return resumeOnAnotherDevice()
+                return resumeOnAnotherDevice(at: positionMs)
             },
             change: { $0.set(isPlaying: shouldPlay, positionMs: $0.position(at: now, durationMs: durationMs), at: now) }
         ) { [weak self, api] in
@@ -508,12 +517,11 @@ final class SpotifyPlayerService: ObservableObject {
     /// picked. Runs outside the command that failed, since commands hold back the polls and
     /// picking can take a while. Tapping Play again meanwhile takes over from the first tap, and
     /// the resolver has them share one look. Returns `false` with no song to resume.
-    private func resumeOnAnotherDevice() -> Bool {
+    private func resumeOnAnotherDevice(at positionMs: Int) -> Bool {
         guard let track else { return false }
         onResuming()
         // The song as it is now: Spotify may stop reporting it while a device is picked.
         let context = options?.context
-        let positionMs = interpolatedProgressMs
         let canAsk = !isOutOfSight
         let signIn = currentSignIn()
         let generation = transportGeneration
@@ -725,6 +733,7 @@ final class SpotifyPlayerService: ObservableObject {
         #endif
         guard pollTask != nil else { return }
         seekedAt = nil
+        isAwaitingStart = true
         playbackStarts += 1
         acceptedPlaying = nil
         dropWaiting(in: [.seek])
@@ -974,6 +983,7 @@ final class SpotifyPlayerService: ObservableObject {
             lastAnsweredPoll = number
             backgroundedAt = nil
             waitingForSkippedTrack = false
+            isAwaitingStart = false
             // The position was true somewhere between sending and receiving; the middle is the best guess.
             await apply(
                 state?.nowPlaying,

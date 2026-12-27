@@ -211,19 +211,21 @@ struct FoldLayoutTests {
         #expect(right.width >= capsuleWidth)
     }
 
-    @Test func playerFillsTheLeftPage() {
+    @Test func playerIsAsWideAsAPagesCoverOnTheLeftPage() {
         let left = BookMetrics.leftPage(in: bookBounds, creaseX: crease)
         let width = BookMetrics.blockWidth(in: left, controlsWidth: capsuleWidth)
-        #expect(width == left.width * BookMetrics.blockShare)
+        // So that going from an album to the player leaves the cover where it is.
+        #expect(width == min(left.width, CollectionHeader.pageCover))
         #expect(width >= capsuleWidth)
         let block = BookMetrics.playerBlock(in: left, blockWidth: width, titleHeight: 60, controlsHeight: 170)
         for piece in [block.artwork, block.title, block.controls] {
             #expect(piece.minX >= left.minX)
             #expect(piece.maxX <= left.maxX)
             #expect(piece.minY >= left.minY + BookMetrics.margin - 0.001)
-            #expect(piece.maxY <= left.maxY - BookMetrics.margin + 0.001)
+            #expect(piece.maxY <= left.maxY - BookMetrics.bottomMargin + 0.001)
         }
-        #expect(abs(block.title.midX - left.midX) < 0.001)
+        #expect(block.artwork.minX == left.minX)
+        #expect(block.title.minX == left.minX)
         #expect(block.title.minY == block.artwork.maxY + BookMetrics.blockGap)
         #expect(block.controls.minY == block.title.maxY + BookMetrics.blockGap)
         // Bigger than the iPad arrangement's art on the same screen.
@@ -232,7 +234,9 @@ struct FoldLayoutTests {
 
     @Test func blockWidensForTheControlsButStaysOnThePage() {
         let narrow = CGRect(x: 24, y: 0, width: 320, height: 600)
-        #expect(BookMetrics.blockWidth(in: narrow, controlsWidth: capsuleWidth) == capsuleWidth)
+        #expect(BookMetrics.blockWidth(in: narrow, controlsWidth: capsuleWidth) == narrow.width)
+        let left = BookMetrics.leftPage(in: bookBounds, creaseX: crease)
+        #expect(BookMetrics.blockWidth(in: left, controlsWidth: 400) == 400)
         let tiny = CGRect(x: 24, y: 0, width: 200, height: 600)
         #expect(BookMetrics.blockWidth(in: tiny, controlsWidth: capsuleWidth) == tiny.width)
     }
@@ -242,7 +246,7 @@ struct FoldLayoutTests {
         let width = BookMetrics.blockWidth(in: left, controlsWidth: capsuleWidth)
         let tall = BookMetrics.playerBlock(in: left, blockWidth: width, titleHeight: 160, controlsHeight: 260)
         #expect(tall.artwork.width < width)
-        #expect(tall.controls.maxY <= left.maxY - BookMetrics.margin + 0.001)
+        #expect(tall.controls.maxY <= left.maxY - BookMetrics.bottomMargin + 0.001)
         let tooTall = BookMetrics.playerBlock(in: left, blockWidth: width, titleHeight: 400, controlsHeight: 400)
         #expect(tooTall.artwork.width == 0)
         #expect(tooTall.artwork.minY == left.minY + BookMetrics.margin)

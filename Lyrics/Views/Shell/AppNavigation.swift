@@ -22,6 +22,10 @@ enum AppRoute: Hashable {
     case playlist(id: String)
     /// Liked Songs, in the Library.
     case likedSongs
+    /// The lines kept from songs, in the Library.
+    case keptLines
+    /// One of them, on a page of its own.
+    case keptLine(KeptLineSpot)
     /// Search's See All, for one type of result.
     case searchCategory(SearchCategoryLoader)
 }
@@ -45,6 +49,8 @@ final class AppNavigation {
     }
     var searchPath: [AppRoute] = []
     var libraryPath: [AppRoute] = []
+    /// iPhone: Account is open, over the sections. On iPad and Mac it's a section of its own.
+    var showsAccount = false
     /// iPhone: the player is up, covering the sections and the tab bar.
     private(set) var isNowPlayingExpanded: Bool
     /// Where `open` pushes a page while Now Playing or Account is showing.
@@ -105,6 +111,7 @@ final class AppNavigation {
         if nowPlayingIsTab {
             selection = .nowPlaying
         } else {
+            showsAccount = false
             isNowPlayingExpanded = true
         }
     }
@@ -137,8 +144,9 @@ final class AppNavigation {
 final class NowPlayingPull {
     var offset: CGFloat = 0
 
-    /// Where the player sits: following the pull while it's up, and out of sight below the
-    /// screen, `below` it, while it's down. When it `fades` (Reduce Motion), it's down in place.
+    /// Where the player sits: following the pull while it's up, and `below` it, at the mini player
+    /// or out of sight under the screen, while it's down. When it `fades` (Reduce Motion), it's
+    /// down in place.
     static func position(isUp: Bool, offset: CGFloat, below: CGFloat, fades: Bool = false) -> CGFloat {
         isUp ? offset : fades ? 0 : below
     }
@@ -154,17 +162,6 @@ enum NowPlayingDismissDrag {
     /// Letting go puts the player away after a long enough pull or a quick flick down.
     static func dismisses(translation: CGFloat, predictedTranslation: CGFloat) -> Bool {
         translation > 120 || (translation > 20 && predictedTranslation > 320)
-    }
-
-    /// How far the player comes down before the side toolbar steps aside, so a sideways drag
-    /// that wobbles down a point or two leaves it be.
-    static let toolbarThreshold: CGFloat = 10
-
-    /// Whether the side toolbar is aside during a drag: from when the player is pulled
-    /// `toolbarThreshold` down until the drag ends, so it doesn't blink as the finger goes up
-    /// and down.
-    static func toolbarStepsAside(translation: CGFloat, alreadyAside: Bool) -> Bool {
-        alreadyAside || offset(translation: translation) > toolbarThreshold
     }
 }
 
@@ -231,6 +228,8 @@ struct AppRouteDestination: View {
             if let library {
                 LibraryLikedSongsView(model: library, pager: library.likedSongs)
             }
+        case .keptLines: KeptLinesView()
+        case .keptLine(let spot): KeptLinePage(spot: spot)
         case .searchCategory(let loader): SearchCategoryView(loader: loader)
         }
     }

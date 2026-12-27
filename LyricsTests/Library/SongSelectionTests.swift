@@ -266,12 +266,12 @@ struct SongSelectionTests {
 
     // MARK: Looks
 
-    @Test func aHighlightShowsAtOnceAndOnlyFadesAway() {
-        for state in [SongRowState.selected, .playing, .paused] {
-            #expect(SongHighlight.animation(to: state, reduceMotion: false) == nil)
+    @Test func aTapShowsAtOnceAndOnlyFadesAway() {
+        #expect(SongHighlight.animation(to: .selected, reduceMotion: false) == nil)
+        for state in [SongRowState.idle, .playing, .paused] {
+            #expect(SongHighlight.animation(to: state, reduceMotion: false) != nil)
+            #expect(SongHighlight.animation(to: state, reduceMotion: true) == nil)
         }
-        #expect(SongHighlight.animation(to: .idle, reduceMotion: false) != nil)
-        #expect(SongHighlight.animation(to: .idle, reduceMotion: true) == nil)
     }
 
     @Test func everyHighlightHasASymbolAndWords() {

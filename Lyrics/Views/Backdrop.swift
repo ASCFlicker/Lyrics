@@ -1,4 +1,3 @@
-import CoreImage
 import SwiftUI
 import ImageIO
 #if os(macOS)
@@ -6,11 +5,13 @@ import AppKit
 
 /// Album art as the platform decodes it.
 typealias PlatformImage = NSImage
+typealias PlatformFont = NSFont
 #else
 import UIKit
 
 /// Album art as the platform decodes it.
 typealias PlatformImage = UIImage
+typealias PlatformFont = UIFont
 #endif
 
 extension Image {
@@ -74,159 +75,13 @@ struct MeshBackdrop: View {
     }
 }
 
-/// Blurred album art behind Now Playing; falls back to the mesh when there is no artwork.
-struct ArtworkBackdrop: View {
-    let image: PlatformImage?
-    /// How bright the art is, from `ArtworkBrightness`; bright art gets a darker shade.
-    var brightness: Double? = nil
-    /// On screen, rather than down with the iPhone's player.
-    var isShowing = true
-    /// Optional pre-blurred copy of `image` for browse screens; `nil` draws the live 60 pt blur.
-    var blurredImage: PlatformImage? = nil
-
-    @Environment(\.colorSchemeContrast) private var contrast
-
-    var body: some View {
-        let shade = BackdropShade.over(brightness: brightness, increasedContrast: contrast == .increased)
-        ZStack {
-            if let image {
-                Color.clear
-                    .overlay {
-                        if let blurredImage {
-                            Image(platformImage: blurredImage)
-                                .resizable()
-                                .scaledToFill()
-                                .scaleEffect(1.3)
-                        } else {
-                            Image(platformImage: image)
-                                .resizable()
-                                .scaledToFill()
-                                .blur(radius: 60, opaque: true)
-                                .saturation(1.4)
-                                .scaleEffect(1.3)
-                        }
-                    }
-                    .clipped()
-                    .id(image)
-                    .transition(.opacity)
-            } else {
-                MeshBackdrop(isShowing: isShowing)
-                    .transition(.opacity)
-            }
-
-            // Keeps white lyrics legible on bright covers.
-            BackdropShadeView(top: shade.top, bottom: shade.bottom)
-        }
-        .ignoresSafeArea()
-        .animation(.easeInOut(duration: 0.8), value: image)
-    }
-}
-
-/// Renders a small sRGB pre-blurred backdrop matching `ArtworkBackdrop`'s live 60 pt blur and
-/// 1.4 saturation for any view size, so scrolling browse screens don't re-blur every frame.
-enum BrowseBackdropImage {
-    static let targetLongEdge: CGFloat = 128
-    static let defaultSigma: Double = 8.0
-    static let blurRadius: CGFloat = 60
-    static let saturation: Double = 1.4
-    static let minimumSigma: Double = 1.0
-    static let maximumSigma: Double = 40.0
-
-    private static let sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
-    // sRGB working space matches SwiftUI's live blur color math (linear Core Image shifts colors).
-    private static let context = CIContext(options: [
-        .cacheIntermediates: false,
-        .workingColorSpace: sRGB
-    ])
-
-    /// Quantized Gaussian sigma in `targetLongEdge` pixels matching `.blur(radius: 60)` on a
-    /// `.scaledToFill()` cover drawn inside `viewSize`.
-    static func sigma(forImageSize imageSize: CGSize, viewSize: CGSize) -> Double {
-        guard imageSize.width > 0, imageSize.height > 0,
-              viewSize.width > 0, viewSize.height > 0 else {
-            return defaultSigma
-        }
-        let fillScale = max(viewSize.width / imageSize.width, viewSize.height / imageSize.height)
-        let drawnLongEdge = max(imageSize.width, imageSize.height) * fillScale
-        let raw = Double((blurRadius / drawnLongEdge) * targetLongEdge)
-        // Quarter-sigma steps stay within a few 8-bit levels across phones, iPad, Duo, and Mac.
-        let quantized = (raw * 4).rounded() / 4
-        return min(maximumSigma, max(minimumSigma, quantized))
-    }
-
-    static func sigma(for image: PlatformImage?, in viewSize: CGSize) -> Double {
-        let imageSize: CGSize
-        if let cg = cgImage(from: image), cg.width > 0, cg.height > 0 {
-            imageSize = CGSize(width: cg.width, height: cg.height)
-        } else if let size = image?.size, size.width > 0, size.height > 0 {
-            imageSize = size
-        } else {
-            imageSize = CGSize(width: 1, height: 1)
-        }
-        return sigma(forImageSize: imageSize, viewSize: viewSize)
-    }
-
-    @MainActor
-    static func render(_ image: PlatformImage, sigma: Double) async -> PlatformImage? {
-        guard let cg = cgImage(from: image) else { return nil }
-        let blurred = await makeOffMain(from: cg, sigma: sigma)
-        guard !Task.isCancelled, let blurred else { return nil }
-        #if os(macOS)
-        return NSImage(cgImage: blurred, size: CGSize(width: blurred.width, height: blurred.height))
-        #else
-        return UIImage(cgImage: blurred)
-        #endif
-    }
-
-    @concurrent
-    private static func makeOffMain(from artwork: CGImage, sigma: Double) async -> CGImage? {
-        guard !Task.isCancelled else { return nil }
-        return make(from: artwork, sigma: sigma)
-    }
-
-    static func make(from artwork: CGImage, sigma: Double = defaultSigma) -> CGImage? {
-        guard artwork.width > 0, artwork.height > 0, sigma > 0 else { return nil }
-        let input = CIImage(cgImage: artwork)
-        let scale = targetLongEdge / max(input.extent.width, input.extent.height)
-        let small = input.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
-        let blurred = small
-            .clampedToExtent()
-            .applyingGaussianBlur(sigma: sigma)
-            .cropped(to: small.extent)
-            .applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: saturation])
-        return context.createCGImage(blurred, from: small.extent, format: .RGBA8, colorSpace: sRGB)
-    }
-
-    private static func cgImage(from image: PlatformImage?) -> CGImage? {
-        guard let image else { return nil }
-        #if os(macOS)
-        return image.cgImage(forProposedRect: nil, context: nil, hints: nil)
-        #else
-        return image.cgImage
-        #endif
-    }
-}
-
-/// Draws a `BackdropShade`. Animatable, so it darkens along with the art fading in.
-@Animatable
-private struct BackdropShadeView: View {
-    var top: Double
-    var bottom: Double
-
-    var body: some View {
-        LinearGradient(
-            colors: [.black.opacity(top), .black.opacity(bottom)],
-            startPoint: .top,
-            endPoint: .bottom
-        )
-    }
-}
-
 /// Square artwork, or a placeholder symbol. Give it an image already loaded (Now Playing) or a
 /// URL, which it loads through `ArtworkCache` (browse rows and headers).
 struct ArtworkView<Placeholder: View>: View {
     var image: PlatformImage?
     var url: URL?
+    /// Shown while the art at `url` loads: a smaller copy that's here already.
+    var standIn: PlatformImage?
     var cornerRadius: CGFloat
     var hasShadow = true
     /// How often to ask for the art before settling for the placeholder.
@@ -235,6 +90,8 @@ struct ArtworkView<Placeholder: View>: View {
     @ViewBuilder let placeholder: () -> Placeholder
 
     @State private var loaded: LoadedImage?
+    /// The art didn't come at the first try, so the placeholder takes its place meanwhile.
+    @State private var hasFailed = false
 
     private struct LoadedImage {
         let url: URL
@@ -265,6 +122,7 @@ struct ArtworkView<Placeholder: View>: View {
 
     init(
         url: URL?,
+        standIn: PlatformImage? = nil,
         cornerRadius: CGFloat,
         hasShadow: Bool = false,
         cache: ArtworkCache? = nil,
@@ -272,6 +130,7 @@ struct ArtworkView<Placeholder: View>: View {
         @ViewBuilder placeholder: @escaping () -> Placeholder
     ) {
         self.url = url
+        self.standIn = standIn
         self.tries = tries
         self.cornerRadius = cornerRadius
         self.hasShadow = hasShadow
@@ -284,16 +143,21 @@ struct ArtworkView<Placeholder: View>: View {
         let loadedForURL = loaded?.url == url ? loaded?.image : nil
         // Read the cache synchronously so returning rows show cached art on frame 1 instead of
         // flashing the placeholder until `.task` runs. Never show a previous URL's image.
-        let shown = image ?? loadedForURL ?? url.flatMap(cache.cachedImage(for:))
+        let shown = image ?? loadedForURL ?? url.flatMap(cache.cachedImage(for:)) ?? standIn
         Color.clear
             .aspectRatio(1, contentMode: .fit)
             .overlay {
                 if let shown {
                     Image(platformImage: shown)
                         .resizable()
+                        // Spotify's largest pictures are smaller than the places they fill.
+                        .interpolation(.high)
                         .scaledToFill()
-                } else {
+                } else if url == nil || hasFailed {
                     placeholder()
+                } else {
+                    // Quiet: a list of bright placeholders would flash as its covers come in.
+                    Rectangle().fill(.white.opacity(0.08))
                 }
             }
             .clipShape(.rect(cornerRadius: cornerRadius))
@@ -308,11 +172,14 @@ struct ArtworkView<Placeholder: View>: View {
                     return
                 }
                 loaded = nil
+                hasFailed = false
                 let image = await ArtworkRetry.image(tries: tries, fetch: {
                     await cache.image(for: url)
-                })
+                }, onFailure: { hasFailed = true })
                 guard !Task.isCancelled else { return }
-                loaded = image.map { LoadedImage(url: url, image: $0) }
+                withAnimation(.easeOut(duration: 0.25)) {
+                    loaded = image.map { LoadedImage(url: url, image: $0) }
+                }
             }
             .accessibilityHidden(true)
     }
@@ -339,6 +206,17 @@ final class ArtworkCache {
     static let shared = ArtworkCache()
     /// Song, episode and search rows use one cache for their 44 pt thumbnails.
     static let rowThumbnails = ArtworkCache(thumbnailPixels: Int(PlayerStyle.rowArtworkSide * 3))
+    /// The Library's rows. Match the 3x resolution requested by url(fitting:) even when only a
+    /// large original exists.
+    static let libraryThumbnails = ArtworkCache(thumbnailPixels: Int(LibraryItemRow.artworkSide * 3))
+
+    /// Any copy of a cover that some list has shown, for its page while the large one loads.
+    static func standIn(for images: [SpotifyImage]) -> PlatformImage? {
+        let urls = images.compactMap { $0.url.flatMap(URL.init(string:)) }
+        return [shared, libraryThumbnails, rowThumbnails].lazy
+            .compactMap { cache in urls.lazy.compactMap(cache.cachedImage(for:)).first }
+            .first
+    }
 
     nonisolated static let defaultCountLimit = 300
     /// 96 MiB holds ~61 full 640×640 RGBA covers (~1.56 MiB each) or ~279 300×300 covers,

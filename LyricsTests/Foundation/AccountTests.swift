@@ -62,21 +62,13 @@ struct AccountSummaryTests {
 struct DeviceButtonTintTests {
     let remote = ConnectDevice(id: "d1", name: "Living Room", type: "Speaker", isActive: true)
 
-    @Test func greenWhileAnotherDevicePlays() {
-        #expect(DeviceButton.Tint(style: .glass, remote: remote) == .green)
-        #expect(DeviceButton.Tint(style: .plain, remote: remote) == .green)
+    @Test func theSongsColorInTheMiniPlayerWhileAnotherDevicePlays() {
+        #expect(DeviceButton.Tint(style: .plain, remote: remote) == .ink)
     }
 
     @Test func whiteOnNowPlayingsGlass() {
         #expect(DeviceButton.Tint(style: .glass, remote: nil) == .white)
-    }
-
-    @Test func toolbarItemIsGreenOnlyWhileAnotherDevicePlays() {
-        #expect(DeviceButton.Tint(style: .toolbar, remote: remote) == .green)
-        #expect(DeviceButton.Tint(style: .toolbar, remote: remote).color == .green)
-        // Otherwise the toolbar's own colour, like the items beside it in iPhone Duo's side bar.
-        #expect(DeviceButton.Tint(style: .toolbar, remote: nil) == .white)
-        #expect(DeviceButton.Tint(style: .toolbar, remote: nil).color == nil)
+        #expect(DeviceButton.Tint(style: .glass, remote: remote) == .white)
     }
 
     @Test func greyInTheMiniPlayer() {
@@ -89,16 +81,16 @@ struct DeviceButtonTintTests {
 
     @Test func iPhoneShowsTheIconWithoutTheName() {
         #expect(DeviceButton.shownName(of: remote, isLargeLayout: false) == nil)
-        // Still green, so playing elsewhere shows without the name.
-        #expect(DeviceButton.Tint(style: .glass, remote: remote) == .green)
     }
 
-    /// The mini player in a small Mac window: 216 points beside the sidebar, or 360.
+    /// The mini player in a small Mac window, 216 points beside the sidebar, on an iPhone (402),
+    /// a large one (440) and an open iPhone Duo.
     @Test func theMiniPlayerNamesTheDeviceOnlyWithRoomForIt() {
         #expect(!MiniPlayer.Room(width: 216).forDevices)
         #expect(!MiniPlayer.Room(width: 216).forDeviceName)
-        #expect(MiniPlayer.Room(width: 320).forDevices)
-        #expect(!MiniPlayer.Room(width: 360).forDeviceName)
+        #expect(!MiniPlayer.Room(width: 402).forDevices)
+        #expect(MiniPlayer.Room(width: 440).forDevices)
+        #expect(!MiniPlayer.Room(width: 440).forDeviceName)
         #expect(MiniPlayer.Room(width: 700).forDeviceName)
     }
 

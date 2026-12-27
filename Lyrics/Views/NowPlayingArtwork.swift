@@ -1,7 +1,6 @@
 import SwiftUI
 
-/// The playing song's album art for Now Playing, and how bright it is, which decides how much
-/// `ArtworkBackdrop` darkens it.
+/// The playing song's album art for Now Playing, or a page's cover, and its colors.
 ///
 /// Art that fails to load is asked for again for as long as its song plays: the iPhone's
 /// player never leaves the screen's hierarchy, and songs from one album share their art, so
@@ -10,8 +9,10 @@ import SwiftUI
 @Observable
 final class NowPlayingArtwork {
     private(set) var image: PlatformImage?
-    /// See `ArtworkBrightness`; `nil` without art.
-    private(set) var brightness: Double?
+    /// `nil` without art.
+    private(set) var ink: CoverInk?
+    /// `nil` without art.
+    private(set) var wash: CoverWash?
 
     /// How long the last song's art stays up while the next one's loads. Most art arrives
     /// sooner, so it goes straight from one to the other rather than by way of the placeholder.
@@ -33,8 +34,9 @@ final class NowPlayingArtwork {
         self.sleep = sleep
     }
 
-    /// Shows the art at `url` once it's here. Cancel it when the song's art changes.
-    func load(_ url: URL?) async {
+    /// Shows the art at `url` once it's here. Cancel it when the song's art changes. `standIn` is
+    /// a smaller copy that's here already, for a page's colors, which need no better.
+    func load(_ url: URL?, standIn: PlatformImage? = nil) async {
         guard let url else {
             show(nil)
             return
@@ -45,20 +47,33 @@ final class NowPlayingArtwork {
             return
         }
         startGrace()
-        let loaded = await ArtworkRetry.image(fetch: { await self.fetch(url) }, sleep: sleep) {
-            // Don't leave the previous song's art up for this one.
-            self.show(nil)
+        let loaded = if let standIn { standIn } else {
+            await ArtworkRetry.image(fetch: { await self.fetch(url) }, sleep: sleep) {
+                // Don't leave the previous song's art up for this one.
+                self.show(nil)
+            }
         }
         guard let loaded else { return }
-        let brightness = await ArtworkBrightness.measure(loaded)
+        let look = await CoverLook.measure(loaded)
         guard !Task.isCancelled else { return }
-        show(loaded, from: url, brightness: brightness)
+        show(loaded, from: url, look: look)
     }
 
-    private func show(_ image: PlatformImage?, from url: URL? = nil, brightness: Double? = nil) {
+    /// Shows a small copy of the art at `url` that's here already, at once, so that a page opens
+    /// in its own colors.
+    func show(_ standIn: PlatformImage, for url: URL) {
+        guard url != shownURL, let artwork = standIn.artworkCGImage else { return }
+        show(standIn, from: url, look: CoverLook(artwork))
+    }
+
+    /// Whether these are the colors of `track`'s cover, and not still the last song's.
+    func isOf(_ track: Track) -> Bool { shownURL != nil && shownURL == track.artworkURL }
+
+    private func show(_ image: PlatformImage?, from url: URL? = nil, look: CoverLook? = nil) {
         endGrace()
         self.image = image
-        self.brightness = brightness
+        ink = look?.ink
+        wash = look?.wash
         shownURL = url
     }
 
@@ -115,26 +130,32 @@ enum ArtworkRetry {
     }
 }
 
-/// How bright the bright part of an album cover is, as a relative luminance: 0 for black and 1
-/// for white, on the scale contrast ratios are worked out from. An average over the whole cover
-/// would miss one that's half white, whose white half can be right behind the title.
-enum ArtworkBrightness {
-    /// The cover is measured in this many squares a side, each about as large as what the
-    /// backdrop's blur mixes together.
-    static let squares = 8
-    /// The bright part is this share of the squares, the brightest ones.
-    static let brightShare = 0.25
+/// What a page takes from its cover besides the picture.
+struct CoverLook: Equatable, Sendable {
+    let ink: CoverInk
+    let wash: CoverWash?
 
-    /// Measured off the main thread, since it decodes the image. `nil` if it can't be read.
-    static func measure(_ image: PlatformImage) async -> Double? {
-        guard let artwork = image.artworkCGImage else { return nil }
-        return await Task.detached(priority: .userInitiated) { measure(artwork) }.value
+    /// `nil` if the cover can't be read.
+    nonisolated init?(_ artwork: CGImage) {
+        guard let pixels = ArtworkBrightness.pixels(of: artwork) else { return nil }
+        ink = CoverInk.measure(pixels)
+        wash = CoverWash(pixels, ink: ink)
     }
 
-    static func measure(_ artwork: CGImage) -> Double? {
-        // Drawn four times finer than needed and then averaged, as shrinking a cover this far
-        // in one go can skip over detail.
-        let side = squares * 4
+    /// Off the main thread, since it decodes the image.
+    static func measure(_ image: PlatformImage) async -> CoverLook? {
+        guard let artwork = image.artworkCGImage else { return nil }
+        return await Task.detached(priority: .userInitiated) { CoverLook(artwork) }.value
+    }
+}
+
+/// An album cover's pixels, and how much light is in them.
+enum ArtworkBrightness {
+    /// Not smaller, as shrinking a cover very far in one go can skip over detail.
+    private static let side = 32
+
+    /// The cover, shrunk to `side` by `side`, row by row, as sRGB from 0 to 1.
+    static func pixels(of artwork: CGImage) -> [SIMD3<Double>]? {
         var pixels = [UInt8](repeating: 0, count: side * side * 4)
         let drawn = pixels.withUnsafeMutableBytes { buffer -> Bool in
             guard
@@ -154,36 +175,9 @@ enum ArtworkBrightness {
             return true
         }
         guard drawn else { return nil }
-
-        var luminances: [Double] = []
-        for row in 0..<squares {
-            for column in 0..<squares {
-                var sums = (red: 0.0, green: 0.0, blue: 0.0)
-                for y in row * 4..<(row + 1) * 4 {
-                    for x in column * 4..<(column + 1) * 4 {
-                        let pixel = (y * side + x) * 4
-                        sums.red += Double(pixels[pixel])
-                        sums.green += Double(pixels[pixel + 1])
-                        sums.blue += Double(pixels[pixel + 2])
-                    }
-                }
-                let scale = 1.0 / (16 * 255)
-                luminances.append(luminance(red: sums.red * scale, green: sums.green * scale, blue: sums.blue * scale))
-            }
+        return stride(from: 0, to: pixels.count, by: 4).map {
+            SIMD3(Double(pixels[$0]), Double(pixels[$0 + 1]), Double(pixels[$0 + 2])) / 255
         }
-        return brightPart(of: luminances)
-    }
-
-    /// The average of the brightest `brightShare` of `luminances`.
-    static func brightPart(of luminances: [Double]) -> Double {
-        guard !luminances.isEmpty else { return 0 }
-        let count = max(1, Int((Double(luminances.count) * brightShare).rounded()))
-        return luminances.sorted(by: >).prefix(count).reduce(0, +) / Double(count)
-    }
-
-    /// The relative luminance of an sRGB color, its components from 0 to 1.
-    static func luminance(red: Double, green: Double, blue: Double) -> Double {
-        0.2126 * linear(red) + 0.7152 * linear(green) + 0.0722 * linear(blue)
     }
 
     /// An sRGB component as an amount of light.
@@ -207,31 +201,13 @@ private extension PlatformImage {
     }
 }
 
-/// How dark the shade over the blurred album art is, at its top and bottom edges, as black's
-/// opacity. White titles and lyrics go over it, so a bright cover gets a darker one.
-struct BackdropShade: Equatable {
+/// How dark the shade over the mesh is, at its top and bottom edges, as black's opacity. White
+/// text goes over it.
+struct BackdropShade {
     var top: Double
     var bottom: Double
 
-    /// Over most covers, and over the mesh when there's no art.
     static let usual = BackdropShade(top: 0.25, bottom: 0.55)
-
-    /// The least contrast white text keeps with the bright part of the art: what the Web
-    /// Content Accessibility Guidelines ask for body text, and with Increase Contrast, their
-    /// stricter level.
-    static func minimumContrast(increased: Bool) -> Double {
-        increased ? 7 : 4.5
-    }
-
-    /// The shade over art this bright (see `ArtworkBrightness`): the usual one, except where
-    /// that would leave white text short of its contrast.
-    static func over(brightness: Double?, increasedContrast: Bool) -> BackdropShade {
-        guard let brightness, brightness > 0 else { return usual }
-        // The brightest the backdrop may be behind white text, whose own luminance is 1.
-        let brightest = 1.05 / minimumContrast(increased: increasedContrast) - 0.05
-        let needed = 1 - ArtworkBrightness.gray(luminance: brightest) / ArtworkBrightness.gray(luminance: brightness)
-        return BackdropShade(top: max(usual.top, needed), bottom: max(usual.bottom, needed))
-    }
 
     /// The opacity of the white text that's dimmed to stand back from the title, such as the
     /// artist's name: `usual`, or more with Increase Contrast.

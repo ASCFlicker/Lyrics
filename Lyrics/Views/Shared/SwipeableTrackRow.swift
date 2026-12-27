@@ -84,6 +84,8 @@ struct SwipeableTrackRow<MoreTrailing: View>: View {
     var isPlaying = false
     /// False in Liked Songs, where every song is liked already.
     var offersLike = true
+    /// Marks songs that are in Liked Songs already, as Search does.
+    var showsLiked = false
     /// Runs before playing, queueing or liking (Search remembers the search).
     var onUse: () -> Void = {}
     /// See `TrackRow.showsCurrentTrack`.
@@ -119,6 +121,7 @@ struct SwipeableTrackRow<MoreTrailing: View>: View {
         let swipes = RowSwipes.song(track, offersLike: offersLike)
         // The menu keeps Like while editing; only the edge the (−) button opens loses it.
         let edges = swipes.whileEditing(editState)
+        let isLiked = library.savedState(for: track.playURI) == true
         TrackRow(
             track: track,
             number: number,
@@ -130,6 +133,7 @@ struct SwipeableTrackRow<MoreTrailing: View>: View {
             },
             onQueue: queue,
             onLike: swipes.trailing.contains(.like) ? like : nil,
+            isLiked: showsLiked && isLiked,
             queueEditing: queueEditing
         )
         .swipeActions(edge: .leading) {
@@ -143,7 +147,6 @@ struct SwipeableTrackRow<MoreTrailing: View>: View {
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: edges.allowsFullTrailingSwipe) {
             if edges.trailing.contains(.like) {
-                let isLiked = library.savedState(for: track.playURI) == true
                 Button(action: like) {
                     Label(isLiked ? "Liked" : "Like", systemImage: isLiked ? "heart.fill" : "heart")
                         .accessibilityLabel(isLiked ? "Liked" : "Add to Liked Songs")
@@ -181,6 +184,7 @@ extension SwipeableTrackRow where MoreTrailing == EmptyView {
         number: Int? = nil,
         isPlaying: Bool = false,
         offersLike: Bool = true,
+        showsLiked: Bool = false,
         onUse: @escaping () -> Void = {},
         showsCurrentTrack: Bool = true,
         onPlay: @escaping () -> Void
@@ -190,6 +194,7 @@ extension SwipeableTrackRow where MoreTrailing == EmptyView {
             number: number,
             isPlaying: isPlaying,
             offersLike: offersLike,
+            showsLiked: showsLiked,
             onUse: onUse,
             showsCurrentTrack: showsCurrentTrack,
             onPlay: onPlay,

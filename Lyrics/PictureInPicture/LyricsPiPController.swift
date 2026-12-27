@@ -584,19 +584,18 @@ private struct LyricsPiPSourceView: UIViewRepresentable {
 
 /// Floats the lyrics over other apps, or brings them back.
 struct LyricsPiPButton: View {
-    enum Style {
-        /// A glass circle in Now Playing's header, holding Picture in Picture's source.
-        case glass
-        /// An item in a system toolbar, a symbol and a title, so the system can show it down
-        /// the side of iPhone Duo's screen. A toolbar draws its own items, so the source can't
-        /// go with it: put `LyricsPiPLayerHost` on the screen beside the toolbar instead.
-        case toolbar
-    }
-
-    var style: Style = .glass
+    /// In a toolbar, which draws its own items, Picture in Picture's source can't go with the
+    /// button: put `LyricsPiPLayerHost` on the screen beside the toolbar instead.
+    let style: LyricsToolStyle
     @ObservedObject private var controller = LyricsPiPController.shared
 
     var body: some View {
+        // Some devices can't float anything, so there it's not offered.
+        if AVPictureInPictureController.isPictureInPictureSupported() { button }
+    }
+
+    @ViewBuilder
+    private var button: some View {
         switch style {
         case .glass:
             Button {
@@ -609,6 +608,17 @@ struct LyricsPiPButton: View {
             .buttonStyle(.glass)
             .buttonBorderShape(.circle)
             .controlSize(.large)
+            .disabled(!controller.isPossible && !controller.isActive)
+            .background { LyricsPiPLayerHost() }
+            .accessibilityLabel(title)
+        case .plain:
+            Button {
+                controller.toggle()
+            } label: {
+                PlayerIcon(symbol: symbol, isOn: controller.isActive)
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.white.opacity(controller.isActive ? 1 : 0.75))
             .disabled(!controller.isPossible && !controller.isActive)
             .background { LyricsPiPLayerHost() }
             .accessibilityLabel(title)

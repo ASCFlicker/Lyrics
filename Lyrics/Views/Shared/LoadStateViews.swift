@@ -12,6 +12,11 @@ enum LoadState<Value> {
         return nil
     }
 
+    var failureMessage: String? {
+        if case .failed(let message) = self { return message }
+        return nil
+    }
+
     var isLoading: Bool {
         if case .loading = self { return true }
         return false
@@ -72,15 +77,13 @@ struct ErrorStateView: View {
     let message: String
     var retry: (() -> Void)? = nil
 
-    @Environment(\.colorSchemeContrast) private var contrast
-
     var body: some View {
         ContentUnavailableView {
             Label("Couldn't Load", systemImage: "exclamationmark.triangle")
-                .foregroundStyle(.white)
+                .foregroundStyle(.ink)
         } description: {
             Text(message)
-                .foregroundStyle(PlayerStyle.secondaryText(contrast))
+                .foregroundStyle(.paleInk)
         } actions: {
             if let retry {
                 Button("Try Again", action: retry)
@@ -96,16 +99,14 @@ struct EmptyStateView: View {
     let systemImage: String
     var message: String? = nil
 
-    @Environment(\.colorSchemeContrast) private var contrast
-
     var body: some View {
         ContentUnavailableView {
             Label(title, systemImage: systemImage)
-                .foregroundStyle(.white)
+                .foregroundStyle(.ink)
         } description: {
             if let message {
                 Text(message)
-                    .foregroundStyle(PlayerStyle.secondaryText(contrast))
+                    .foregroundStyle(.paleInk)
             }
         }
         .fillsPage()
@@ -117,5 +118,46 @@ extension View {
     /// the mini player under it comes up to the middle of the window.
     func fillsPage() -> some View {
         frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+/// Gray stand-ins for a list's rows while it loads, laid out like them, so that nothing moves
+/// when they come.
+struct RowPlaceholders: View {
+    var count = 6
+    /// The rows' covers; nil for an album's numbers.
+    var cover: CGFloat? = PlayerStyle.rowArtworkSide
+    var isRound = false
+    var vertical: CGFloat = 8
+
+    /// Titles and names of different lengths, as a list has.
+    private static let widths: [(title: CGFloat, name: CGFloat)] = [(148, 92), (112, 76), (176, 104), (128, 64), (96, 88), (160, 72)]
+
+    var body: some View {
+        ForEach(0..<count, id: \.self) { index in
+            let widths = Self.widths[index % Self.widths.count]
+            HStack(spacing: PlayerStyle.artworkGap) {
+                if let cover {
+                    RoundedRectangle(cornerRadius: isRound ? cover / 2 : PlayerStyle.thumbnailRadius)
+                        .frame(width: cover, height: cover)
+                } else {
+                    Capsule().frame(width: 12, height: 10).frame(width: 28)
+                }
+                VStack(alignment: .leading, spacing: 9) {
+                    Capsule().frame(width: widths.title, height: 11)
+                    if cover != nil {
+                        Capsule().frame(width: widths.name, height: 9)
+                    }
+                }
+            }
+            .foregroundStyle(.white.opacity(0.08))
+            .frame(maxWidth: .infinity, minHeight: PlayerStyle.rowArtworkSide, alignment: .leading)
+            // Fewer may come than there are of these.
+            .opacity(1 - 0.75 * Double(index) / Double(max(count - 1, 1)))
+            .accessibilityElement()
+            .accessibilityLabel("Loading")
+            .accessibilityHidden(index > 0)
+            .browseRow(vertical: vertical)
+        }
     }
 }

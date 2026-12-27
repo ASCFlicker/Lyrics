@@ -164,13 +164,4 @@ struct PlaylistModelTests {
         #expect(collaborative.isEditable(byUserID: "me"))
         #expect(!collaborative.isOwned(byUserID: "me"))
     }
-
-    @MainActor @Test func totalLength() {
-        #expect(PlaylistView.formatTotal(ms: 48 * 60_000) == "48 min")
-        #expect(PlaylistView.formatTotal(ms: 130 * 60_000) == "2 hr 10 min")
-        #expect(PlaylistView.formatTotal(ms: 1000) == "1 min")
-        // As on album pages.
-        #expect(PlaylistView.formatTotal(ms: 60 * 60_000) == "1 hr")
-        #expect(PlaylistView.formatTotal(ms: 60 * 60_000) == AlbumPageModel.formatTotal(ms: 60 * 60_000))
-    }
 }

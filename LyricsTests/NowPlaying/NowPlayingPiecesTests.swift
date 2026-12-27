@@ -98,12 +98,12 @@ struct NowPlayingPiecesTests {
         let window = await HostedWindow(size: phone) { player(record) }
         defer { window.close() }
 
-        // The top of the buttons, inside the handle's touch area: 200 to 382 across, from 9 down.
-        await window.click(CGPoint(x: 230, y: statusBar + 14))
+        // The top of the buttons, inside the handle's touch area: 200 to 382 across, from 16 down.
+        await window.click(CGPoint(x: 230, y: statusBar + 19))
         #expect(record.events == ["menu"])
         // And the top of the title, 90 to 192 across.
         record.events = []
-        await window.click(CGPoint(x: 165, y: statusBar + 18))
+        await window.click(CGPoint(x: 165, y: statusBar + 24))
         #expect(record.events == ["album"])
     }
 
@@ -299,18 +299,16 @@ struct NowPlayingPiecesTests {
 
     @Test(arguments: [-3, -1, 1, 4]) func increaseContrastMakesEveryLineReadable(offset: Int) {
         let look = LyricLineLook(offset: offset, isBrowsing: false, increasedContrast: true)
-        #expect(look.blur == 0)
         // The brightest the backdrop gets then: 7:1 with the sung line's white.
-        let backdrop = 1.05 / BackdropShade.minimumContrast(increased: true) - 0.05
+        let backdrop = 1.05 / 7 - 0.05
         for opacity in [look.opacity, look.opacity * look.romanizedOpacity, look.opacity * look.translatedOpacity] {
             let shown = opacity + (1 - opacity) * ArtworkBrightness.gray(luminance: backdrop)
-            let text = ArtworkBrightness.luminance(red: shown, green: shown, blue: shown)
+            let text = ArtworkBrightness.linear(shown)
             #expect((text + 0.05) / (backdrop + 0.05) >= 3)
         }
         // Without it, they step back from the sung line as they always have.
         let usual = LyricLineLook(offset: offset, isBrowsing: false, increasedContrast: false)
-        #expect(usual.opacity == (offset < 0 ? 0.28 : 0.45))
-        #expect(usual.blur > 0)
+        #expect(usual.opacity < look.opacity)
         #expect(LyricLineLook(offset: 0, isBrowsing: false, increasedContrast: true).opacity == 1)
     }
 

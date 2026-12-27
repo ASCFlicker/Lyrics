@@ -45,6 +45,6 @@ struct QueueInsetTests {
 
     @Test func largeLayoutsInsetFurtherThanPhoneOnes() {
         #expect(LyricsScrollView.lineInset(isLarge: true) == 32)
-        #expect(LyricsScrollView.lineInset(isLarge: false) == 24)
+        #expect(LyricsScrollView.lineInset(isLarge: false) == 30)
     }
 }

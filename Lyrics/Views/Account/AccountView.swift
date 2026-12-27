@@ -1,21 +1,23 @@
 import SwiftUI
 
-/// The Account section: who's signed in, and logging out. It used to be a menu beside the
-/// song on Now Playing, where the device button sits now.
+/// Account: who's signed in, and logging out. A section on iPad and Mac, and a sheet on iPhone.
 struct AccountView: View {
     @ObservedObject var coordinator: PlaybackCoordinator
     @ObservedObject var auth: SpotifyAuthService
+    /// Closes the sheet; nil for the section.
+    var onDone: (() -> Void)? = nil
     @State private var confirmsLogout = false
+    /// What's on it, for a sheet no taller than that.
+    @State private var height: CGFloat = 230
 
-    @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.isLargeLayout) private var isLarge
     @Environment(\.miniPlayerHeight) private var miniPlayerHeight
+    @Environment(\.browseInset) private var inset
     @ScaledMetric(relativeTo: .title2) private var avatarSide: CGFloat = 72
 
     var body: some View {
         let summary = AccountSummary(name: coordinator.accountName)
-        let inset = PlayerStyle.browseInset
 
         ScrollView {
             VStack(alignment: .leading, spacing: PlayerStyle.inset) {
@@ -27,13 +29,21 @@ struct AccountView: View {
             .padding(.horizontal, inset)
             .padding(.top, 12)
             .padding(.bottom, PlayerStyle.inset + miniPlayerHeight)
+            .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height = $0 }
         }
         .fadesAboveMiniPlayer()
         .browseSurface()
         .navigationTitle("Account")
+        // Under its bar.
+        .presentationDetents([.height(height + 64), .large])
         #if os(iOS)
-        .toolbarTitleDisplayMode(isLarge ? .large : .inlineLarge)
+        .toolbarTitleDisplayMode(onDone != nil ? .inline : isLarge ? .large : .inlineLarge)
         #endif
+        .toolbar {
+            if let onDone {
+                ToolbarItem(placement: .confirmationAction) { Button("Done", action: onDone) }
+            }
+        }
         .confirmationDialog("Log out of Spotify?", isPresented: $confirmsLogout, titleVisibility: .visible) {
             Button("Log Out", role: .destructive) {
                 AccountSummary.logOut(coordinator: coordinator, auth: auth)
@@ -59,11 +69,11 @@ struct AccountView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(summary.title)
                     .font(.title2.bold())
-                    .foregroundStyle(.white)
+                    .foregroundStyle(.ink)
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
                 Text(summary.subtitle)
                     .font(PlayerStyle.subtitle)
-                    .foregroundStyle(PlayerStyle.secondaryText(contrast))
+                    .foregroundStyle(.paleInk)
             }
             .multilineTextAlignment(.leading)
             .fixedSize(horizontal: false, vertical: true)
@@ -81,7 +91,7 @@ struct AccountView: View {
                 } label: {
                     Label {
                         Text("Log Out")
-                            .foregroundStyle(.white)
+                            .foregroundStyle(.ink)
                     } icon: {
                         Image(systemName: "rectangle.portrait.and.arrow.right")
                             .foregroundStyle(.red)
@@ -94,11 +104,11 @@ struct AccountView: View {
                 }
                 .buttonStyle(.plain)
             }
-            .glassEffect(.regular, in: .rect(cornerRadius: PlayerStyle.largeCoverRadius))
+            .glassEffect(.regular, in: .rect(cornerRadius: PlayerStyle.boxRadius + 4))
 
-            Text("Logging out stops following what Spotify plays here. Spotify keeps playing on your devices.")
+            Text("Logging out disconnects this app from Spotify. Music keeps playing on your devices.")
                 .font(.footnote)
-                .foregroundStyle(PlayerStyle.secondaryText(contrast))
+                .foregroundStyle(.paleInk)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 16)
         }

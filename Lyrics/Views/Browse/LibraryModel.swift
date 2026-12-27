@@ -262,10 +262,10 @@ final class LibraryModel: ObservableObject {
 
     /// Plays Liked Songs from the top, loading enough of it to fill `playWindow`.
     func playLikedSongs() async {
-        let generation = store.generation
+        let generation = store.generation, isWanted = playService.reserve()
         await likedSongs.loadAll(upTo: Self.playWindow)
-        // Signed out meanwhile: these are the songs of the account before.
-        guard generation == store.generation else { return }
+        // Signed out meanwhile: these are the songs of the account before. Or something else was played.
+        guard generation == store.generation, isWanted() else { return }
         await playService.play(trackURIs: likedSongURIs, startingAt: 0)
     }
 
@@ -277,9 +277,9 @@ final class LibraryModel: ObservableObject {
     /// Turns shuffle on and plays `playWindow` songs picked at random from the newest
     /// `shufflePool` liked songs.
     func shuffleLikedSongs() async {
-        let generation = store.generation
+        let generation = store.generation, isWanted = playService.reserve()
         await likedSongs.loadAll(upTo: Self.shufflePool)
-        guard generation == store.generation else { return }
+        guard generation == store.generation, isWanted() else { return }
         let pool = Array(likedSongURIs.prefix(Self.shufflePool))
         await playService.shuffle(trackURIs: Array(pool.shuffled().prefix(Self.playWindow)))
     }

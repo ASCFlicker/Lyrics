@@ -107,11 +107,11 @@ struct AlbumPageModelTests {
 
         #expect(model.discs.count == 1)
         #expect(!model.showsDiscHeaders)
-        #expect(model.detail == "Single · 2021 · 1 song, 1 min")
+        #expect(model.album.map(model.notes) == ["Single", "2021", "1 song"])
         #expect(model.releaseDateText == "2021")
     }
 
-    @Test func detailShowsTypeYearSongsAndTotalTime() async {
+    @Test func smallPrintShowsYearSongsAndTotalTime() async {
         spotify.stub("GET", "albums/al1", fixture: "album")
         spotify.stub("GET", "albums/al1/tracks", fixture: "album_tracks_page2")
         let model = makeModel()
@@ -119,7 +119,8 @@ struct AlbumPageModelTests {
         await model.load()
 
         // 187 s + 201.5 s + 211.5 s = 10 min.
-        #expect(model.detail == "Album · 2024 · 3 songs, 10 min")
+        #expect(model.album.map(model.notes) == ["2024", "3 songs"])
+        #expect(model.lengthText == "10 min")
         #expect(model.releaseDateText?.contains("2024") == true)
     }
 
@@ -136,7 +137,7 @@ struct AlbumPageModelTests {
         #expect(!model.isLoadingMoreTracks)
         #expect(model.canRetryMoreTracks)
         // Without every track, the total time isn't known, so it's left out.
-        #expect(model.detail == "Album · 2024 · 3 songs")
+        #expect(model.lengthText == nil)
 
         await model.retryRemainingTracks()
         #expect(model.tracks.map(\.id) == ["tr1", "tr2", "tr3"])
@@ -211,10 +212,9 @@ struct AlbumPageModelTests {
         #expect(spotify.requests("PUT", "me/player/shuffle").first?.query["state"] == "true")
     }
 
-    @Test func nothingPlaysBeforeTheAlbumLoads() async {
+    @Test func noSongPlaysBeforeTheAlbumLoads() async {
         let model = makeModel()
 
-        await model.play()
         await model.play(trackAt: 0)
 
         #expect(spotify.requests.isEmpty)

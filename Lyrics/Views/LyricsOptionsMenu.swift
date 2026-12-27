@@ -10,9 +10,7 @@ struct LyricsOptionsMenu: View {
     @Binding var showRomanization: Bool
     @Binding var showTranslation: Bool
     @Binding var translationModel: LyricsTranslation.Model
-    /// In a system toolbar, which draws the button itself from a symbol and a title, so the
-    /// system can show it down the side of iPhone Duo's screen; otherwise a glass circle.
-    var inToolbar = false
+    let style: LyricsToolStyle
 
     private var translationAvailability: LyricsTranslation.Availability {
         LyricsTranslation.availability(of: translationModels)
@@ -47,15 +45,18 @@ struct LyricsOptionsMenu: View {
                     EmptyView()
                 }
             } label: {
-                if inToolbar {
+                switch style {
+                case .toolbar:
                     Label("Lyrics options", systemImage: "textformat")
-                } else {
+                case .plain:
+                    PlayerIcon(symbol: "textformat")
+                case .glass:
                     Image(systemName: "textformat")
                         .font(.body.weight(.semibold))
                         .frame(minWidth: 24, minHeight: 24)
                 }
             }
-            .modifier(GlassCircle(applies: !inToolbar))
+            .modifier(LyricsToolLook(style: style))
             // The Mac otherwise adds a chevron beside the circle.
             .menuIndicator(.hidden)
             .accessibilityLabel("Lyrics options")
@@ -92,17 +93,23 @@ struct LyricsOptionsMenu: View {
     }
 }
 
-/// Now Playing's glass circle around a header button; nothing in a toolbar, which has its own look.
-private struct GlassCircle: ViewModifier {
-    var applies: Bool
+/// Now Playing's glass circle around a header button, or a white symbol; nothing in a toolbar,
+/// which has its own look.
+private struct LyricsToolLook: ViewModifier {
+    let style: LyricsToolStyle
 
     func body(content: Content) -> some View {
-        if applies {
+        switch style {
+        case .glass:
             content
                 .buttonStyle(.glass)
                 .buttonBorderShape(.circle)
                 .controlSize(.large)
-        } else {
+        case .plain:
+            content
+                .buttonStyle(.plain)
+                .foregroundStyle(.white.opacity(0.75))
+        case .toolbar:
             content
         }
     }

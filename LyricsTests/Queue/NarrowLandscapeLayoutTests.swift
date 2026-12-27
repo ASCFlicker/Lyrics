@@ -218,8 +218,9 @@ struct NarrowLandscapeLayoutTests {
         let player = PadLandscapeMetrics.playerBlock(
             in: smallMacWindow, columnWidth: column, blockWidth: block, titleHeight: titleHeight, controlsHeight: 170
         )
-        // The art keeps the screen's share rather than growing with the block.
-        #expect(player.artwork.width == PadLandscapeMetrics.share(of: smallMacWindow))
+        // The art grows with the block as far as the margins let it.
+        #expect(player.artwork.width > PadLandscapeMetrics.share(of: smallMacWindow))
+        #expect(player.artwork.width <= block)
         #expect(player.artwork.minY - smallMacWindow.minY >= PadLandscapeMetrics.margin)
         #expect(smallMacWindow.maxY - player.controls.maxY >= PadLandscapeMetrics.margin)
         // Still centered between the top and bottom.

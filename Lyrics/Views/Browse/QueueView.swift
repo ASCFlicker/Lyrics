@@ -19,7 +19,6 @@ struct QueueView: View {
     @ObservedObject private var playService = PlayService.shared
     @Environment(AppNavigation.self) private var navigation: AppNavigation?
     @Environment(\.isLargeLayout) private var isLarge
-    @Environment(\.colorSchemeContrast) private var contrast
     @State private var errorMessage: String?
     /// The queue's `orderCount` when it was last loaded.
     @State private var loadedOrderCount: Int?
@@ -95,7 +94,7 @@ struct QueueView: View {
         HStack {
             Text("Queue")
                 .font(PlayerStyle.title)
-                .foregroundStyle(.white)
+                .foregroundStyle(.ink)
                 .accessibilityAddTraits(.isHeader)
             Spacer()
             Button(action: onClose) {
@@ -161,7 +160,7 @@ struct QueueView: View {
                 if next.isEmpty && !isLoadingSpotify {
                     Text("Nothing queued. Spotify plays more once this ends, depending on your Autoplay setting.")
                         .font(PlayerStyle.subtitle)
-                        .foregroundStyle(PlayerStyle.secondaryText(contrast))
+                        .foregroundStyle(.paleInk)
                         .padding(.vertical, 6)
                 } else {
                     // The same song can be queued twice, so rows are told apart by position (in
@@ -194,7 +193,7 @@ struct QueueView: View {
                     VStack(alignment: .leading, spacing: 8) {
                         Label(error, systemImage: "exclamationmark.triangle")
                             .font(.footnote)
-                            .foregroundStyle(PlayerStyle.secondaryText(contrast))
+                            .foregroundStyle(.paleInk)
                         Button("Try Again") { Task { await load(maxAge: 0) } }
                             .font(.footnote.weight(.semibold))
                             .buttonStyle(.glass)
@@ -267,7 +266,7 @@ struct QueueView: View {
     private func sectionTitle(_ title: String) -> some View {
         Text(title)
             .font(.headline)
-            .foregroundStyle(.white)
+            .foregroundStyle(.ink)
             .padding(.vertical, 4)
             .accessibilityAddTraits(.isHeader)
     }
@@ -275,7 +274,7 @@ struct QueueView: View {
     private func message(_ text: String) -> some View {
         Text(text)
             .font(.body.weight(.semibold))
-            .foregroundStyle(PlayerStyle.secondaryText(contrast))
+            .foregroundStyle(.paleInk)
             .multilineTextAlignment(.center)
             .padding(.horizontal, inset)
             .frame(maxWidth: .infinity, maxHeight: .infinity)

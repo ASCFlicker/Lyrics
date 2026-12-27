@@ -1,8 +1,8 @@
 import SwiftUI
 
-/// The main action on a screen, such as Play: the system's prominent glass in the app's green,
-/// with a black label, as white is too faint on that green.
-struct GreenProminentButtonStyle: PrimitiveButtonStyle {
+/// The main action on a screen, such as Play: the system's prominent glass in a light tint, a
+/// page's ink or Spotify's green, with a black label, as white is too faint on either.
+struct LightProminentButtonStyle: PrimitiveButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         Button(role: configuration.role, action: configuration.trigger) {
             ProminentLabel(label: configuration.label)
@@ -19,12 +19,12 @@ struct GreenProminentButtonStyle: PrimitiveButtonStyle {
         #endif
 
         var body: some View {
-            label.foregroundStyle(isGreen ? Color.black : .white)
+            label.foregroundStyle(isTinted ? Color.black : .white)
         }
 
         /// The system draws the glass dark gray instead while the button is disabled, and on
         /// the Mac while its window is in the background. Black wouldn't show on that.
-        private var isGreen: Bool {
+        private var isTinted: Bool {
             #if os(macOS)
             isEnabled && appearsActive
             #else
@@ -34,6 +34,6 @@ struct GreenProminentButtonStyle: PrimitiveButtonStyle {
     }
 }
 
-extension PrimitiveButtonStyle where Self == GreenProminentButtonStyle {
-    static var greenProminent: GreenProminentButtonStyle { GreenProminentButtonStyle() }
+extension PrimitiveButtonStyle where Self == LightProminentButtonStyle {
+    static var lightProminent: LightProminentButtonStyle { LightProminentButtonStyle() }
 }

@@ -40,7 +40,8 @@ final class LibraryOrder<Item: Equatable> {
 
 struct LibraryPagedRows<Item: Decodable & Sendable & Equatable, ID: Hashable, Row: View>: View {
     @ObservedObject var pager: LibraryPager<Item>
-    let likedSongs: LibraryPager<SavedTrack>
+    /// Leads the playlists, being one itself.
+    var likedSongs: LibraryPager<SavedTrack>? = nil
     let sort: LibrarySort
     let id: KeyPath<Item, ID>
     let name: (Item) -> String
@@ -74,10 +75,20 @@ struct LibraryPagedRows<Item: Decodable & Sendable & Equatable, ID: Hashable, Ro
 
     var body: some View {
         LazyVGrid(columns: columns, alignment: .leading, spacing: 16) {
-            NavigationLink(value: AppRoute.likedSongs) {
-                LibraryLikedSongsRow(pager: likedSongs)
+            if let likedSongs {
+                PageLink(.likedSongs) {
+                    LibraryLikedSongsRow(pager: likedSongs)
+                }
+                PageLink(.keptLines) {
+                    LibraryKeptLinesRow(count: KeptLines.shared.lines.count)
+                }
             }
-            if case .loaded = pager.state {
+            switch pager.state {
+            case .idle, .loading:
+                RowPlaceholders(count: 6, cover: LibraryItemRow.artworkSide, isRound: empty == .artists)
+            case .failed:
+                EmptyView()
+            case .loaded:
                 let items = order.items(pager.items, sort: sort, locale: locale, name: name)
                 let lead = prefetchLead
                 let prefetchStart = items.count - LibraryPager<Item>.prefetchDistance - lead
@@ -91,16 +102,11 @@ struct LibraryPagedRows<Item: Decodable & Sendable & Equatable, ID: Hashable, Ro
             }
         }
         .scrollTargetLayout()
-        .buttonStyle(.plain)
+        .buttonStyle(.pressable)
         // An open Duo's side toolbar makes the columns unequal. Center the gutter on
         // the physical crease so the second column's artwork stays on the right page.
-        .onGeometryChange(for: CGFloat?.self) { proxy in
-            guard let creaseX else { return nil }
-            let frame = proxy.frame(in: .global)
-            let left = creaseX - frame.minX
-            let right = frame.maxX - creaseX
-            guard min(left, right) >= 260 else { return nil }
-            return left - PlayerStyle.inset / 2
+        .onGeometryChange(for: CGFloat?.self) { [creaseX] proxy in
+            FoldedPages.leftWidth(creaseX: creaseX, frame: proxy.frame(in: .global)).map { $0 - PlayerStyle.inset / 2 }
         } action: { firstColumn = $0 }
         .onGeometryChange(for: Int.self) { [columnWidth] proxy in
             max(1, Int((proxy.size.width + PlayerStyle.inset) / (columnWidth + PlayerStyle.inset)))
@@ -115,9 +121,7 @@ struct LibraryPagedRows<Item: Decodable & Sendable & Equatable, ID: Hashable, Ro
     private var status: some View {
         switch pager.state {
         case .idle, .loading:
-            ProgressView("Loading \(empty.title)…")
-                .tint(.white)
-                .padding(.vertical, PlayerStyle.inset)
+            EmptyView()
         case .failed(let message):
             ErrorStateView(message: message, retry: retry)
         case .loaded:
