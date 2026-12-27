@@ -85,12 +85,13 @@ struct LibraryView: View {
                 HStack(alignment: .top, spacing: 0) {
                     if let todaysLine, let leftPage {
                         KeptCard(line: todaysLine, place: .library, size: .today)
-                            .frame(width: max(leftPage - inset - PlayerStyle.inset, 0))
+                            // The space between them is over the crease, as between the list's columns.
+                            .frame(width: max(leftPage - inset - PlayerStyle.inset / 2, 0))
                             .padding(.leading, inset)
                             .padding(.trailing, PlayerStyle.inset - inset)
                             .padding(.bottom, PlayerStyle.artworkGap)
                     }
-                    LibraryRecentlyPlayedShelf(model: model, inset: inset)
+                    LibraryRecentlyPlayedShelf(model: model, inset: inset, isBesideLine: todaysLine != nil && leftPage != nil)
                         .environment(\.sideBarX, sideBarX)
                 }
                 .fixedSize(horizontal: false, vertical: true)

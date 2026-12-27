@@ -97,6 +97,8 @@ private struct LibraryMetadata: View {
 struct LibraryRecentlyPlayedShelf: View {
     @ObservedObject var model: LibraryModel
     let inset: CGFloat
+    /// The line of the day is to its left, on an open iPhone Duo.
+    var isBesideLine = false
     @Environment(\.dynamicTypeSize) private var type
     @Environment(\.compactBrowseHeight) private var compactHeight
     @Environment(\.collectionHeaderRoom) private var room
@@ -130,6 +132,7 @@ struct LibraryRecentlyPlayedShelf: View {
                 }
                 .contentMargins(.horizontal, inset, for: .scrollContent)
                 .scrollClipDisabled()
+                .fadesOffStart(isBesideLine, margin: inset)
                 .scrollIndicators(.hidden)
                 .scrollTargetBehavior(.viewAligned)
             }

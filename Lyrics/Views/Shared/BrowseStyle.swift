@@ -86,6 +86,23 @@ extension View {
         }
     }
 
+    /// Has a row that scrolls sideways end where it starts, fading in its margin, when there's something else
+    /// to its left. On the right it goes on under what an iPhone Duo has down the side. False keeps it.
+    func fadesOffStart(_ fades: Bool, margin: CGFloat) -> some View {
+        mask {
+            HStack(spacing: 0) {
+                LinearGradient(colors: [fades ? .clear : .black, .black], startPoint: .leading, endPoint: .trailing)
+                    // As far as the highlight around the first one.
+                    .frame(width: max(margin - 6, 0))
+                Color.black
+            }
+            .padding(.leading, fades ? 0 : -400)
+            .padding(.trailing, -400)
+            // For the shadows.
+            .padding(.vertical, -40)
+        }
+    }
+
     /// Fades a name out before it would go under the buttons down the side of an iPhone Duo. Covers do go
     /// under them.
     func clearsSideBar() -> some View { modifier(ClearsSideBar()) }

@@ -84,7 +84,7 @@ private struct ArtistContent: View {
                     // The latest one has its card above.
                     let albums = model.albums(in: group).filter { group == .appearsOn || $0.id != model.latestRelease?.id }
                     if !albums.isEmpty {
-                        AlbumShelf(model: model, group: group, albums: albums, inset: inset)
+                        AlbumShelf(model: model, group: group, albums: albums, inset: inset, isRightPage: header == nil)
                     }
                 }
 
@@ -356,6 +356,8 @@ private struct AlbumShelf: View {
     let group: ArtistAlbumGroup
     let albums: [SimplifiedAlbum]
     let inset: CGFloat
+    /// The artist is to its left, on an open iPhone Duo.
+    let isRightPage: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -398,6 +400,7 @@ private struct AlbumShelf: View {
             }
             .contentMargins(.horizontal, inset, for: .scrollContent)
             .scrollClipDisabled()
+            .fadesOffStart(isRightPage, margin: inset)
             .scrollIndicators(.hidden)
         }
     }
