@@ -8,6 +8,7 @@ struct TranslationShimmer: View {
     let seed: Int
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isVisible = false
 
     /// Apple Intelligence's glow palette.
     static let colors: [Color] = [
@@ -26,11 +27,15 @@ struct TranslationShimmer: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .overlay(alignment: .leading) {
                 GeometryReader { proxy in
-                    TimelineView(.animation(paused: reduceMotion)) { context in
+                    TimelineView(.animation(paused: reduceMotion || !isVisible)) { context in
                         bar(size: proxy.size, phase: phase(at: context.date))
                     }
                 }
             }
+            // The eager lyrics stack keeps offscreen timelines alive. Animate even a sliver
+            // of the bar and resume at the same wall-clock phase as its neighbors.
+            .onScrollVisibilityChange(threshold: 0.01) { isVisible = $0 }
+            .onDisappear { isVisible = false }
             .accessibilityElement()
             .accessibilityLabel("Translating")
     }
@@ -83,12 +88,14 @@ struct TranslationShimmer: View {
 }
 
 #Preview {
-    VStack(alignment: .leading, spacing: 4) {
-        Text("너를 사랑해")
-            .font(.title.bold())
-        TranslationShimmer(font: .title3, seed: 3)
+    ScrollView {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("너를 사랑해")
+                .font(.title.bold())
+            TranslationShimmer(font: .title3, seed: 3)
+        }
+        .padding()
     }
     .foregroundStyle(.white)
-    .padding()
     .background(.black)
 }
