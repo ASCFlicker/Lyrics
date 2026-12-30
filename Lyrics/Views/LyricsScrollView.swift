@@ -893,6 +893,8 @@ private struct EvenLyricText: View, Equatable {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.legibilityWeight) private var legibilityWeight
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.locale) private var locale
+    @Environment(\.layoutDirection) private var layoutDirection
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.text == rhs.text && lhs.size == rhs.size
@@ -904,7 +906,9 @@ private struct EvenLyricText: View, Equatable {
             size: size,
             dynamicTypeSize: dynamicTypeSize,
             legibilityWeight: legibilityWeight,
-            displayScale: displayScale
+            displayScale: displayScale,
+            locale: locale,
+            layoutDirection: layoutDirection
         )) {
             Text(text)
             Text(text.wordRows).hidden()

@@ -22,6 +22,8 @@ struct EvenLinesCacheTests {
         @Environment(\.dynamicTypeSize) private var dynamicTypeSize
         @Environment(\.legibilityWeight) private var legibilityWeight
         @Environment(\.displayScale) private var displayScale
+        @Environment(\.locale) private var locale
+        @Environment(\.layoutDirection) private var layoutDirection
 
         var body: some View {
             EvenLines(cacheKey: .init(
@@ -29,7 +31,9 @@ struct EvenLinesCacheTests {
                 size: size,
                 dynamicTypeSize: dynamicTypeSize,
                 legibilityWeight: legibilityWeight,
-                displayScale: displayScale
+                displayScale: displayScale,
+                locale: locale,
+                layoutDirection: layoutDirection
             )) {
                 Text(text)
                 Text(text.wordRows).hidden()

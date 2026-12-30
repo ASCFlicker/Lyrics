@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import Lyrics
 
@@ -47,11 +48,12 @@ struct BackdropTests {
         let time = 12.5
         let a = Float(sin(time * 0.35)) * 0.12
         let b = Float(cos(time * 0.27)) * 0.12
-        #expect(MeshBackdrop.points(at: time) == [
+        let expected: [SIMD2<Float>] = [
             [0, 0], [0.5 + b, 0], [1, 0],
             [0, 0.5 + a], [0.5 + b, 0.5 - a], [1, 0.5 - b],
             [0, 1], [0.5 - a, 1], [1, 1]
-        ])
+        ]
+        #expect(MeshBackdrop.points(at: time) == expected)
     }
 
     @Test func theDotsHoldStillWhileThePlayerIsDown() {

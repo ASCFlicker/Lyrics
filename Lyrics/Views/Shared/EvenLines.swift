@@ -15,6 +15,8 @@ struct EvenLines: Layout {
         let dynamicTypeSize: DynamicTypeSize
         let legibilityWeight: LegibilityWeight?
         let displayScale: CGFloat
+        let locale: Locale
+        let layoutDirection: LayoutDirection
     }
 
     var cacheKey: CacheKey? = nil
@@ -37,6 +39,8 @@ struct EvenLines: Layout {
         guard let width = proposal.width, width.isFinite, width > 0 else { return text.sizeThatFits(proposal) }
         if let size = cache.sizes[width] { return size }
         let size = Self.size(of: text, words: subviews.dropFirst().first, width: width)
+        // A window resize can propose hundreds of widths to every row.
+        if cache.sizes.count >= 8 { cache.sizes.removeAll(keepingCapacity: true) }
         cache.sizes[width] = size
         return size
     }

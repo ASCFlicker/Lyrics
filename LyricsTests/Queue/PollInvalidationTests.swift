@@ -61,7 +61,7 @@ struct PollInvalidationTests {
         }
 
         #expect(count.changes == 0)
-        #expect(count.polls >= 10)
+        #expect(count.polls == 10)
         #expect(player.interpolatedProgressMs >= 60_100)
     }
 
@@ -76,7 +76,7 @@ struct PollInvalidationTests {
         for _ in 0..<3 { await player.pollOnce() }
 
         #expect(count.changes == 0)
-        #expect(count.polls >= 6)
+        #expect(count.polls == 6)
         #expect(player.track?.id == "tr1")
         #expect(player.progressMs == 60_000)
     }

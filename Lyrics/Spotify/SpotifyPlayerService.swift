@@ -993,7 +993,6 @@ final class SpotifyPlayerService: ObservableObject {
             )
             guard isCurrent() else { return }
             setIfChanged(\.options, to: Self.options(from: state, keeping: options, showingSong: track != nil))
-            polled.send()
         } catch {
             // Includes the cancellation from a logout, which shouldn't greet the next sign-in, and
             // requests cut off by a suspension.
