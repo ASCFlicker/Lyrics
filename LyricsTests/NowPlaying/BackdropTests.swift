@@ -30,6 +30,30 @@ struct BackdropTests {
         #expect(MeshBackdrop.isPaused(reduceMotion: true, isShowing: true))
     }
 
+    // MARK: Drift
+
+    /// Drawing less often must not turn the drift into visible steps.
+    @Test func theMeshMovesInSmallSteps() {
+        let step = MeshBackdrop.frameInterval
+        // Both waves come back together after 2π / 0.01 seconds.
+        for time in stride(from: 0, to: 2 * Double.pi / 0.01, by: 0.5) {
+            for (from, to) in zip(MeshBackdrop.points(at: time), MeshBackdrop.points(at: time + step)) {
+                #expect(max(abs(to.x - from.x), abs(to.y - from.y)) < 0.003)
+            }
+        }
+    }
+
+    @Test func theMeshKeepsItsPath() {
+        let time = 12.5
+        let a = Float(sin(time * 0.35)) * 0.12
+        let b = Float(cos(time * 0.27)) * 0.12
+        #expect(MeshBackdrop.points(at: time) == [
+            [0, 0], [0.5 + b, 0], [1, 0],
+            [0, 0.5 + a], [0.5 + b, 0.5 - a], [1, 0.5 - b],
+            [0, 1], [0.5 - a, 1], [1, 1]
+        ])
+    }
+
     @Test func theDotsHoldStillWhileThePlayerIsDown() {
         #expect(!InstrumentalDotsPause.lyricsPlay(isPlaying: true, isShowing: false, isInBreak: true))
         #expect(InstrumentalDotsPause.lyricsPlay(isPlaying: true, isShowing: true, isInBreak: true))
