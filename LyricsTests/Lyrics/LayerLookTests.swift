@@ -107,5 +107,68 @@ struct LayerLookTests {
         expect(seen(CGPoint(x: 0, y: 200), in: view, layer), CGPoint(x: 0, y: 200))
         #expect(scale.beginTime > 0)
     }
+
+    // MARK: In SwiftUI
+
+    private final class Stage: ObservableObject {
+        @Published var look = LayerLookTests.next
+        @Published var line = 0
+        @Published var words = "Porch light"
+        var placed = 0
+    }
+
+    private struct Placed: Layout {
+        let stage: Stage
+
+        func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+            MainActor.assumeIsolated { stage.placed += 1 }
+            return subviews[0].sizeThatFits(proposal)
+        }
+
+        func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+            subviews[0].place(at: bounds.origin, proposal: proposal)
+        }
+    }
+
+    private struct StageView: View {
+        @ObservedObject var stage: Stage
+
+        var body: some View {
+            LayerLook(look: stage.look, motion: LayerLookTests.spring, moment: stage.line, id: stage.words) {
+                Text(stage.words)
+            }
+        }
+    }
+
+    /// Or every line would be, whenever the song goes on to the next.
+    @Test func aStepIsAnimatedWithoutLayingOutTheListAgain() async throws {
+        let stage = Stage()
+        let window = await HostedWindow(size: CGSize(width: 300, height: 200)) { Placed(stage: stage) { StageView(stage: stage) } }
+        defer { window.close() }
+        let view = try #require(window.views(LayerLookView.self).first), layer = try #require(view.layer)
+        #expect(abs(layer.opacity - 0.4) < 0.001 && layer.animationKeys() == nil)
+
+        // SwiftUI compares views of a kind only from the second time on.
+        stage.line = 1
+        await window.settle()
+
+        let placed = stage.placed
+        stage.look = Self.sung
+        stage.line = 2
+        await window.settle()
+        #expect(layer.opacity == 1)
+        #expect(layer.animation(forKey: "fade") is CASpringAnimation)
+        #expect(stage.placed == placed)
+
+        // At the same line there's nothing to move for.
+        stage.look = Self.next
+        await window.settle()
+        #expect(abs(layer.opacity - 0.4) < 0.001 && layer.animationKeys() == nil)
+
+        let width = view.frame.width
+        stage.words = "Porch light on the river"
+        await window.settle()
+        #expect(view.frame.width > width && stage.placed > placed)
+    }
 }
 #endif

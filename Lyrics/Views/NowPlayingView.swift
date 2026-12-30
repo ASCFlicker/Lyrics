@@ -176,7 +176,7 @@ struct NowPlayingView: View {
             languages: coordinator.lineLanguages,
             model: showTranslation ? activeTranslationModel : nil,
             preferred: translationModel,
-            currentIndex: coordinator.current.lowerBound,
+            currentIndex: { coordinator.current.lowerBound },
             // Publish directly from the binding setter so rapid updates aren't dropped across nested AppKit runs.
             translated: Binding(
                 get: { translated },
@@ -610,33 +610,35 @@ struct NowPlayingView: View {
                 LyricsStatusView(symbol: nil, text: PlaybackCoordinator.loadingStatus)
             }
         } else {
-            LyricsScrollView(
-                lines: coordinator.lines,
-                current: coordinator.current,
-                clock: coordinator.clock,
-                instrumentalBreak: coordinator.instrumentalBreak,
-                romanized: shownRomanization,
-                translated: shownTranslation,
-                translating: showsTranslation ? translated.pending : [],
-                onSelect: auth.canControlPlayback ? { line in
-                    // Round up so the tapped line, not the one before it, becomes current.
-                    coordinator.seek(to: Int((line.time * 1000).rounded(.up)) + 1)
-                } : nil,
-                footer: sourcesFooter,
-                isPlaying: InstrumentalDotsPause.lyricsPlay(
-                    isPlaying: coordinator.isPlaying,
-                    isShowing: isShowing,
-                    isInBreak: coordinator.instrumentalBreak != nil
-                ),
-                isScrubbing: coordinator.isScrubbing,
-                track: coordinator.track,
-                hasControlsAway: showsLyricsOnly,
-                bringControls: bringControls,
-                onPull: { isSet in withAnimation(.smooth(duration: 0.35)) { isPullingLine = isSet } },
-                onTip: { showsTip = $0 },
-                offersTips: isShowing && !showsQueue,
-                flight: showsQueue ? nil : .init(space: .named(Self.space), offset: CGSize(width: safeArea.leading, height: safeArea.top))
-            )
+            BuiltApart {
+                LyricsScrollView(
+                    lines: coordinator.lines,
+                    current: coordinator.current,
+                    clock: coordinator.clock,
+                    instrumentalBreak: coordinator.instrumentalBreak,
+                    romanized: shownRomanization,
+                    translated: shownTranslation,
+                    translating: showsTranslation ? translated.pending : [],
+                    onSelect: auth.canControlPlayback ? { line in
+                        // Round up so the tapped line, not the one before it, becomes current.
+                        coordinator.seek(to: Int((line.time * 1000).rounded(.up)) + 1)
+                    } : nil,
+                    footer: sourcesFooter,
+                    isPlaying: InstrumentalDotsPause.lyricsPlay(
+                        isPlaying: coordinator.isPlaying,
+                        isShowing: isShowing,
+                        isInBreak: coordinator.instrumentalBreak != nil
+                    ),
+                    isScrubbing: coordinator.isScrubbing,
+                    track: coordinator.track,
+                    hasControlsAway: showsLyricsOnly,
+                    bringControls: bringControls,
+                    onPull: { isSet in withAnimation(.smooth(duration: 0.35)) { isPullingLine = isSet } },
+                    onTip: { showsTip = $0 },
+                    offersTips: isShowing && !showsQueue,
+                    flight: showsQueue ? nil : .init(space: .named(Self.space), offset: CGSize(width: safeArea.leading, height: safeArea.top))
+                )
+            }
             // On behind the controls, to the foot of the screen.
             .safeAreaPadding(.bottom, controlsRoom)
             .padding(.bottom, -controlsRoom)
@@ -925,6 +927,14 @@ enum EnlargedArtwork {
     static func tapped(isShown: Bool, showsQueue: Bool, fitsQueue: Bool) -> (enlarged: Bool, showsQueue: Bool) {
         isShown ? (false, showsQueue) : (true, showsQueue && fitsQueue)
     }
+}
+
+/// Goes through `content` again by itself as something it reads changes, such as the line being sung, and
+/// not the view around it as well.
+struct BuiltApart<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+
+    var body: some View { content() }
 }
 
 /// Holds the dots of an instrumental break still while the iPhone's player is down, where

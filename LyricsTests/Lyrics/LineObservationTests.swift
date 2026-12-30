@@ -197,5 +197,36 @@ struct LineObservationTests {
         #expect(counts.breakOnly - base.2 == 2)
         #expect(counts.both - base.3 == 5)
     }
+
+    private struct PlayerView: View {
+        let coordinator: SungLineState
+        let counts: ViewCounts
+        var body: some View {
+            let _ = (counts.unrelated += 1)
+            BuiltApart {
+                let _ = (counts.shownLine = coordinator.current.lowerBound)
+                Text("\(coordinator.current.lowerBound)")
+            }
+        }
+    }
+
+    /// The lyrics are built inside the player, which has much else that no line changes.
+    @Test func aLineLeavesWhatIsAroundTheLyricsAsItIs() async {
+        reset()
+        defer { reset() }
+        let counts = ViewCounts()
+        let window = await HostedWindow(size: CGSize(width: 200, height: 120)) {
+            PlayerView(coordinator: coordinator, counts: counts)
+        }
+        defer { window.close() }
+        let built = counts.unrelated
+        for line in 1...3 {
+            coordinator.update(current: line..<(line + 1), instrumentalBreak: nil)
+            await window.settle(.milliseconds(30))
+        }
+        await window.settle()
+        #expect(counts.shownLine == 3)
+        #expect(counts.unrelated == built)
+    }
     #endif
 }

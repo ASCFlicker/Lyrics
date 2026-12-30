@@ -393,8 +393,9 @@ struct LyricsTranslationModifier: ViewModifier {
     /// `nil` turns translation off. Every language in the song uses this one.
     let model: LyricsTranslation.Model?
     let preferred: LyricsTranslation.Model
-    /// The line being sung (or the next one, between lines), where translation starts.
-    let currentIndex: Int
+    /// The line being sung (or the next one, between lines), where translation starts. Asked for only then,
+    /// so a new line doesn't have all of this gone through again.
+    let currentIndex: @MainActor () -> Int
     @Binding var translated: TranslatedLyrics
 
     @State private var configuration: TranslationSession.Configuration?
@@ -495,7 +496,7 @@ struct LyricsTranslationModifier: ViewModifier {
             }
         }
         guard !Task.isCancelled else { return }
-        groups = LyricsTranslation.ordered(usable, from: currentIndex, in: lines)
+        groups = LyricsTranslation.ordered(usable, from: currentIndex(), in: lines)
         skippedGroups = skipped
         translations = saved
         startGroup(from: 0, model: model, trackID: trackID)
@@ -544,7 +545,7 @@ struct LyricsTranslationModifier: ViewModifier {
         let generation = generation
         let lineIDs = group.lineIDsByText
         // Start a line early, so the one just sung (still on screen) is included.
-        let texts = LyricsTranslation.texts(in: lines, from: currentIndex - 1).filter {
+        let texts = LyricsTranslation.texts(in: lines, from: currentIndex() - 1).filter {
             lineIDs[$0] != nil && translations[group.language]?[$0] == nil
         }
         guard !texts.isEmpty else {

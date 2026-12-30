@@ -6,6 +6,8 @@ struct KeepsLine: ViewModifier {
     /// `nil` where lines can't be kept.
     let track: Track?
     let hold: LyricHold
+    /// See `LineRoom`.
+    var isThere = true
     @Environment(NowPlayingArtwork.self) private var artwork: NowPlayingArtwork?
 
     func body(content: Content) -> some View {
@@ -17,7 +19,7 @@ struct KeepsLine: ViewModifier {
             // With its quotation mark, or the menu's own picture of the line would have a piece missing until
             // it has closed.
             // And with half the space to the lines around it, where a finger is as likely to be.
-            content.padding(.leading, Self.margin).padding(.vertical, Self.gap).contentShape(.rect).contextMenu {
+            content.padding(.leading, Self.margin).padding(.vertical, Self.gap).contentShape(LineRoom(isThere: isThere)).contextMenu {
                 Button(action, systemImage: isKept ? "minus.circle" : "quote.opening") {
                     toggle(line, of: track, isKept: isKept)
                 }

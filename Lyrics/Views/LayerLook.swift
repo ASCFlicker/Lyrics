@@ -64,35 +64,63 @@ struct Course {
 
 /// Has the render server fade and scale `content`, which the app would otherwise do again for every frame.
 /// `content` is built again only as `id` changes, or the environment that text goes by.
-struct LayerLook<Content: View, ID: Equatable, Moment: Equatable>: NSViewRepresentable {
+struct LayerLook<Content: View, ID: Equatable, Moment: Equatable>: View {
     let look: StepBack
     let moment: Moment
     /// How another look that comes with another moment is moved to. Any other is there at once.
     let motion: (_ old: Moment, _ new: Moment) -> StepMotion?
     let id: ID
     @ViewBuilder let content: Content
+    @Environment(\.layoutDirection) private var direction
+    @State private var place = LayerPlace()
+
+    private struct Step: Equatable { let look: StepBack, moment: Moment, isMirrored: Bool }
+
+    var body: some View {
+        let step = Step(look: look, moment: moment, isMirrored: direction == .rightToLeft)
+        LayeredContent(place: place, first: (look, step.isMirrored), id: id, content: content)
+            .equatable()
+            // Straight to the layer: an update of the view would have all the lines measured and placed again,
+            // as if its size could be another.
+            .onChange(of: step) { old, new in
+                place.view?.show(new.look, isMirrored: new.isMirrored, motion: old.moment == new.moment ? nil : motion(old.moment, new.moment))
+            }
+    }
+}
+
+/// Where a `LayerLook` finds its view.
+@MainActor
+private final class LayerPlace {
+    weak var view: LayerLookView?
+}
+
+/// The content of a `LayerLook`, which is the same however far it has stepped back.
+private struct LayeredContent<Content: View, ID: Equatable>: NSViewRepresentable, Equatable {
+    let place: LayerPlace
+    /// The look it comes with.
+    let first: (look: StepBack, isMirrored: Bool)
+    let id: ID
+    let content: Content
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id && lhs.place === rhs.place }
 
     @MainActor
     final class Coordinator {
         fileprivate var shown: (id: ID, environment: TextEnvironment)?
-        fileprivate var moment: Moment?
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeNSView(context: Context) -> LayerLookView {
         context.coordinator.shown = (id, TextEnvironment(context.environment))
-        return LayerLookView(hosting: NSHostingController(rootView: root(context.environment)))
+        let view = LayerLookView(hosting: NSHostingController(rootView: root(context.environment)))
+        view.show(first.look, isMirrored: first.isMirrored, motion: nil)
+        place.view = view
+        return view
     }
 
     func updateNSView(_ view: LayerLookView, context: Context) {
         rebuild(view, context)
-        let old = context.coordinator.moment
-        context.coordinator.moment = moment
-        view.show(
-            look, isMirrored: context.environment.layoutDirection == .rightToLeft,
-            motion: old.flatMap { $0 == moment ? nil : motion($0, moment) }
-        )
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: LayerLookView, context: Context) -> CGSize? {

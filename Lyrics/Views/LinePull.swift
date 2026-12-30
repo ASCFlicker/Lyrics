@@ -101,7 +101,10 @@ struct PulledLine: ViewModifier {
     func body(content: Content) -> some View {
         let isPulled = hold.pulled?.contains(index) == true
         content
+            // See `LineRoom`.
+            #if os(iOS)
             .allowsHitTesting(isInSight)
+            #endif
             .offset(x: isPulled ? hold.distance : 0)
             .opacity(hold.pulled == nil || isPulled ? 1 : 0.4)
     }

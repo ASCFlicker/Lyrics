@@ -74,5 +74,25 @@ struct LyricRowTests {
         defer { window.close() }
         #expect(window.elements.map(\.label) == ["Porch light, Translating"])
     }
+
+    /// Only a line in sight can be clicked, yet VoiceOver finds one that isn't in the same place.
+    @Test func aLineOutOfSightTakesNoClicks() async throws {
+        var frames: [CGRect] = []
+        for isInSight in [true, false] {
+            var shown = values, picked = 0
+            shown.isInSight = isInSight
+            shown.canSelect = true
+            let window = await HostedWindow(size: CGSize(width: 400, height: 200), readsAccessibility: true) {
+                LyricRow(values: shown, space: Self.space, hold: hold, visibleLines: visibleLines, select: { picked += 1 }, place: { _ in })
+                    .coordinateSpace(Self.space)
+            }
+            defer { window.close() }
+            let frame = try #require(window.elements.first?.frame)
+            frames.append(frame)
+            await window.click(CGPoint(x: 60, y: 100))
+            #expect(picked == (isInSight ? 1 : 0))
+        }
+        #expect(frames[0] == frames[1] && frames[0].height > 0, "\(frames)")
+    }
     #endif
 }

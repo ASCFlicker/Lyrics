@@ -42,8 +42,7 @@ struct PlaybackPanel<Tools: View>: View {
                 controls
                     .modifier(RestsWithControls())
             }
-            // A tick for each line that goes by under the finger.
-            .sensoryFeedback(.selection, trigger: coordinator.current.lowerBound) { _, _ in coordinator.isScrubbing }
+            .modifier(ScrubTicks(coordinator: coordinator))
         }
     }
 
@@ -102,6 +101,15 @@ struct PlaybackPanel<Tools: View>: View {
         #endif
         // Its symbol ends where the rows above do, not the room around it.
         .padding(.trailing, -PlayerIcon.margin)
+    }
+}
+
+/// A tick for each line that goes by under the finger. Apart, so the controls aren't built again for each line sung.
+private struct ScrubTicks: ViewModifier {
+    let coordinator: PlaybackCoordinator
+
+    func body(content: Content) -> some View {
+        content.sensoryFeedback(.selection, trigger: coordinator.current.lowerBound) { _, _ in coordinator.isScrubbing }
     }
 }
 

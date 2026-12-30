@@ -77,8 +77,6 @@ struct LyricsScrollView: View {
     /// One more each time that's over.
     @State private var releases = 0
     @State private var pointingOut: Task<Void, Never>?
-    /// When the lyrics last went to another line.
-    @State private var lastScroll = ContinuousClock.now
     @Environment(CoverFlight.self) private var playerFlight: CoverFlight?
     @State private var showsHint = false
     @ObservedObject private var playService = PlayService.shared
@@ -111,6 +109,8 @@ struct LyricsScrollView: View {
         var y: CGFloat = 0
         /// How much of the lyrics shows.
         var height: CGFloat = 0
+        /// When the lyrics last went to another line. Nothing shows it, so it's not for the view to hear of.
+        var lastScroll = ContinuousClock.now
     }
 
     /// What the lyrics follow, together, as the lines make room for the one while the list goes to the other.
@@ -160,6 +160,8 @@ struct LyricsScrollView: View {
         let verseStarts = Self.verseStarts(in: lines), verseGap: CGFloat = isLarge ? 30 : 22
         let tracksFlight = playerFlight != nil
         let activeFlight = tracksFlight ? flight : nil
+        // Looked up here, once, and not by every row for itself.
+        let kept = keptRows, pulled = hold.pulled
         let _ = latest.update(anchorIndex: anchorIndex, hasControlsAway: hasControlsAway, bringControls: bringControls, onSelect: onSelect)
         ScrollViewReader { proxy in
             ScrollView {
@@ -180,7 +182,6 @@ struct LyricsScrollView: View {
                             .transition(.opacity)
                         case .line(let index, let line):
                             let canSelect = line.isSynced && onSelect != nil
-                            let isKept = track.map { KeptLines.shared.isKept(line.text, of: $0) } ?? false
                             // Plain lyrics have no sung line, so every line shows clearly.
                             // Further off they're all alike, and needn't be drawn again for every line.
                             let offset = line.isSynced ? min(max(distance(of: index), -2), 3) : 0
@@ -196,8 +197,8 @@ struct LyricsScrollView: View {
                                     isLarge: isLarge,
                                     isBrowsing: isBrowsing,
                                     isScrubbing: isScrubbing,
-                                    isPulled: hold.pulled?.contains(index) == true,
-                                    isKept: isKept,
+                                    isPulled: pulled?.contains(index) == true,
+                                    isKept: kept.contains(index),
                                     isInSight: isInSight(offset: offset, isSynced: line.isSynced),
                                     canSelect: canSelect,
                                     tracksFlight: tracksFlight,
@@ -230,7 +231,7 @@ struct LyricsScrollView: View {
                     #endif
                     PullBand(hold: hold)
                     KeptMarks(
-                        marks: marks, hold: hold, scale: LyricLineView.scale(isLarge: isLarge),
+                        marks: marks(of: kept), hold: hold, scale: LyricLineView.scale(isLarge: isLarge),
                         animation: LyricLineView.animation(isScrubbing: isScrubbing)
                     )
                     // Words on their way here would cross the mark beside their place.
@@ -495,20 +496,26 @@ struct LyricsScrollView: View {
         return starts.count * 3 > lines.count ? [] : Set(starts)
     }
 
+    /// Which of the lines are kept.
+    private var keptRows: Set<Int> {
+        guard let track else { return [] }
+        return Set(lines.indices.filter { KeptLines.shared.isKept(lines[$0].text, of: track) })
+    }
+
     /// Where the words start that are kept, or on their way to that.
-    private var marks: [KeptMarks.Mark] {
+    private func marks(of keptRows: Set<Int>) -> [KeptMarks.Mark] {
         guard let track else { return [] }
         let kept = KeptLines.shared
         return lines.indices.compactMap { index in
             let line = lines[index]
-            let isKept = kept.isKept(line.text, of: track)
+            let isKept = keptRows.contains(index)
             let isPulled = hold.pulled?.contains(index) == true
             // Kept already, it loses it.
             guard isPulled && hold.isSet ? !isKept || hold.pulled?.count != 1 : isKept else { return nil }
             // One for those kept together.
             let goesOn = isPulled && hold.isSet ? index != hold.pulled?.lowerBound
                 : !kept.isFirst(line.text, of: track) && index > 0
-                    && kept.isKept(lines[index - 1].text, of: track) && !kept.isLast(lines[index - 1].text, of: track)
+                    && keptRows.contains(index - 1) && !kept.isLast(lines[index - 1].text, of: track)
             if goesOn { return nil }
             let offset = line.isSynced ? min(max(distance(of: index), -2), 3) : 0
             let look = LyricLineLook(
@@ -664,7 +671,7 @@ struct LyricsScrollView: View {
         }
         #if os(macOS)
         if animated, glides, let glideDistance {
-            lastScroll = .now
+            offset.lastScroll = .now
             return glide.jump(by: glideDistance, Spring(response: 0.6, dampingRatio: 0.9)) { proxy.scrollTo(Spot(line: id), anchor: anchor) }
         }
         // It would hold the lines back from where they're going.
@@ -673,8 +680,8 @@ struct LyricsScrollView: View {
         if animated {
             // Under a finger they keep up with it, and with a quick one that takes all but jumping: slower, the
             // line that's there would still be below the screen when the next one is.
-            let isQuick = isScrubbing && lastScroll.duration(to: .now) < .seconds(0.15)
-            lastScroll = .now
+            let isQuick = isScrubbing && offset.lastScroll.duration(to: .now) < .seconds(0.15)
+            offset.lastScroll = .now
             withAnimation(animation ?? (isQuick ? .linear(duration: 0.05) : isScrubbing ? .smooth(duration: 0.2) : .spring(response: 0.6, dampingFraction: 0.9))) {
                 proxy.scrollTo(Spot(line: id), anchor: anchor)
             }
@@ -881,9 +888,17 @@ struct LyricRow: View, Equatable {
     let hold: LyricHold
     let visibleLines: VisibleLyricLines
     /// These may be from an earlier update than the last.
-    /// With how far down the lyrics it was tapped, if it was.
     let select: () -> Void
     let place: (CGRect) -> Void
+
+    /// On the iPhone that's up to `PulledLine`.
+    private var takesClicks: Bool {
+        #if os(macOS)
+        values.isInSight
+        #else
+        true
+        #endif
+    }
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.values == rhs.values && lhs.hold === rhs.hold && lhs.visibleLines === rhs.visibleLines
@@ -909,7 +924,7 @@ struct LyricRow: View, Equatable {
         .onScrollVisibilityChange(threshold: 0.5) { visibleLines.update(line.id, isVisible: $0) }
         // A row that a jump leaves behind goes away without a visibility change.
         .onDisappear { visibleLines.update(line.id, isVisible: false) }
-        .contentShape(.rect)
+        .contentShape(LineRoom(isThere: takesClicks))
         .onTapGesture { select() }
         // One element per line, read with its romanization and translation.
         #if os(macOS)
@@ -926,10 +941,18 @@ struct LyricRow: View, Equatable {
         .accessibilityAddTraits(values.canSelect ? .isButton : [])
         .accessibilityHint(values.canSelect ? "Plays from this line" : "")
         .accessibilityAction { select() }
-        .modifier(KeepsLine(line: line, track: values.track, hold: hold))
+        .modifier(KeepsLine(line: line, track: values.track, hold: hold, isThere: takesClicks))
         .modifier(PulledLine(index: values.index, hold: hold, isInSight: values.isInSight))
         .onGeometryChange(for: CGRect.self, of: { $0.frame(in: space) }, action: place)
     }
+}
+
+/// Where a line can be clicked: nowhere once it's out of sight. On the Mac `allowsHitTesting` would do the same,
+/// but a change of it has the window go through every line for where its title bar can be dragged.
+struct LineRoom: Shape {
+    let isThere: Bool
+
+    func path(in rect: CGRect) -> Path { isThere ? Path(rect) : Path() }
 }
 
 private struct LyricLineView: View {
