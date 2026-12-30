@@ -154,7 +154,46 @@ struct KeptLinesTests {
         #expect(found.map { String(line.text[$0]) } == ["明かり"])
     }
 
+    @Test func searchKeepsTheNewestThreeAndTheirOriginalRanges() throws {
+        let lines = KeptLines(file: file)
+        let matches = (0..<4).map { kept("夜の明かり Don’t cafe\u{301} CAFÉ", of: "\($0)") }
+        try lines.bringBack([kept("Don’t stop")] + matches)
+        let query = " cafe\tdon't\n明か "
+        for _ in 0..<2 {
+            let results = lines.search(query)
+            #expect(results.map(\.line) == Array(matches.prefix(3)))
+            let hit = try #require(results.first)
+            #expect(hit.ranges.map { String(hit.line.text[$0]) } == ["cafe\u{301}", "CAFÉ", "Don", "明か"])
+        }
+        try lines.remove(matches[0].id)
+        #expect(lines.search(query).map(\.line) == Array(matches.dropFirst()))
+        #expect(lines.search("d’you").isEmpty)
+        #expect(lines.search("d c").count == 3)
+    }
+
+    @Test func searchesAndDailySelectionsFollowChangesAndUndo() throws {
+        let lines = KeptLines(file: file)
+        let day = Date.now
+        let line = kept("A single line")
+        #expect(lines.search("single").isEmpty)
+        #expect(lines.todaysLine(on: day) == nil)
+        try lines.keep(line)
+        #expect(lines.search("single").first?.line == line)
+        #expect(lines.todaysLine(on: day) == line)
+        try lines.bringBack([])
+        #expect(lines.search("single").isEmpty)
+        #expect(lines.todaysLine(on: day) == nil)
+    }
+
     // MARK: Today's line
+
+    @Test func todaysLineCountsCharactersAndIgnoresEmptyRows() {
+        let limit = kept(String(repeating: "明", count: 64))
+        #expect(TodaysLine.of([limit]) == limit)
+        #expect(TodaysLine.of([kept(""), kept("\n"), kept("One\nTwo"), kept(limit.text + "a")]) == nil)
+        let padded = kept("\nOne\n")
+        #expect(TodaysLine.of([padded]) == padded)
+    }
 
     @Test func todaysLineStaysForTheDayAndIsAnotherTheNext() throws {
         let long = kept(String(repeating: "la ", count: 30)), several = kept("One", "Two")
@@ -169,6 +208,12 @@ struct KeptLinesTests {
         let evening = try #require(calendar.date(bySettingHour: 23, minute: 59, second: 0, of: day))
         #expect(TodaysLine.of(lines, on: evening) == shown[0])
         #expect(TodaysLine.of([long, several]) == nil)
+
+        let store = KeptLines(file: file)
+        try store.bringBack(lines)
+        #expect(store.todaysLine(on: day) == shown[0])
+        #expect(store.todaysLine(on: evening) == shown[0])
+        #expect(store.todaysLine(on: days[1]) == shown[1])
     }
 }
 

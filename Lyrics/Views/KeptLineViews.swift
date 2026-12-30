@@ -360,21 +360,6 @@ private struct KeptLinesHeading: View {
     }
 }
 
-/// The Library's own words: one of the lines kept, another each day.
-enum TodaysLine {
-    /// Long ones would take the screen from the list.
-    static func of(_ lines: [KeptLine], on day: Date = .now) -> KeptLine? {
-        let short = lines.filter { $0.text.count <= 64 && $0.parts.count == 1 }
-        guard !short.isEmpty else { return nil }
-        // `ordinality(of: .day, in: .era)` counts them by GMT, and would change the line in the afternoon.
-        let calendar = Calendar.current
-        let days = calendar.dateComponents(
-            [.day], from: calendar.startOfDay(for: .distantPast), to: calendar.startOfDay(for: day)
-        ).day ?? 0
-        return short[abs(days) % short.count]
-    }
-}
-
 /// A kept line on a card, the same wherever there are lines to choose from: the cover, the words, and
 /// whose they are, on the song's color, as the bar at the foot of the screen has the one that's playing. A
 /// tap opens it, and its time plays the song from there.

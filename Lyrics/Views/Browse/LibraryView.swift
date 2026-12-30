@@ -28,11 +28,6 @@ struct LibraryView: View {
     @State private var top: CGFloat = 0
     @Environment(\.verticalCreaseX) private var creaseX
 
-    /// See `TodaysLine`.
-    private var todaysLine: KeptLine? { TodaysLine.of(KeptLines.shared.lines) }
-
-    /// On an iPhone Duo, whose bar is down the side, the name is in the page, over the line.
-    private var namesItself: Bool { todaysLine != nil && hasSideBar }
     /// How wide the left page is on an open one: the line has it, and what was played lately the right one.
     @State private var leftPage: CGFloat?
     private var hasSideBar: Bool { sideBarX != nil }
@@ -59,7 +54,10 @@ struct LibraryView: View {
     }
 
     private var page: some View {
-        ScrollView {
+        let todaysLine = KeptLines.shared.todaysLine()
+        // On an iPhone Duo, whose bar is down the side, the name is in the page, over the line.
+        let namesItself = todaysLine != nil && hasSideBar
+        return ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 if let todaysLine {
                     if namesItself {

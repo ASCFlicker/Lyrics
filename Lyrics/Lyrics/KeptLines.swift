@@ -38,9 +38,20 @@ struct KeptLine: Codable, Hashable, Identifiable {
 
     /// Where the words of `query` are in it, in any order, each the start of a word; nil without one of them.
     func ranges(of query: String) -> [Range<String.Index>]? {
+        guard let words = Self.searchWords(query) else { return nil }
+        return ranges(of: words)
+    }
+
+    fileprivate static func searchWords(_ query: String) -> [String]? {
         // An apostrophe is typed one way and written another.
-        let words = query.split(whereSeparator: \.isWhitespace).map { $0.prefix { $0 != "'" && $0 != "’" } }.filter { !$0.isEmpty }
-        guard !words.isEmpty, words.map(\.count).reduce(0, +) > 1 else { return nil }
+        let words = query.split(whereSeparator: \.isWhitespace)
+            .map { String($0.prefix { $0 != "'" && $0 != "’" }) }
+            .filter { !$0.isEmpty }
+        guard words.count > 1 || (words.first?.count ?? 0) > 1 else { return nil }
+        return words
+    }
+
+    fileprivate func ranges(of words: [String]) -> [Range<String.Index>]? {
         var ranges: [Range<String.Index>] = []
         for word in words {
             var start = text.startIndex, found = false
@@ -73,6 +84,32 @@ struct KeptLine: Codable, Hashable, Identifiable {
     var startMs: Int { time.map { Int(($0 * 1000).rounded(.up)) + 1 } ?? 0 }
 }
 
+struct FoundLine: Identifiable {
+    let line: KeptLine
+    let ranges: [Range<String.Index>]
+    var id: KeptLine.ID { line.id }
+}
+
+/// The Library's own words: one of the lines kept, another each day.
+enum TodaysLine {
+    /// Long ones would take the screen from the list.
+    static func of(_ lines: [KeptLine], on day: Date = .now) -> KeptLine? {
+        let short = lines.indices.filter {
+            let text = lines[$0].text
+            guard !text.isEmpty, text.count <= 64 else { return false }
+            // Most have no line breaks. For the rest, ignore empty rows just as parts does.
+            return !text.utf8.contains(UInt8(ascii: "\n")) || text.split(separator: "\n").count == 1
+        }
+        guard !short.isEmpty else { return nil }
+        // `ordinality(of: .day, in: .era)` counts them by GMT, and would change the line in the afternoon.
+        let calendar = Calendar.current
+        let days = calendar.dateComponents(
+            [.day], from: calendar.startOfDay(for: .distantPast), to: calendar.startOfDay(for: day)
+        ).day ?? 0
+        return lines[short[abs(days) % short.count]]
+    }
+}
+
 /// The lines kept, newest first, on this device only.
 @MainActor
 @Observable
@@ -85,6 +122,8 @@ final class KeptLines {
     private var firstIDs: Set<String> = []
     private var lastIDs: Set<String> = []
     private var bySong: [String: [KeptLine]] = [:]
+    @ObservationIgnored private var lastSearch: (query: String, results: [FoundLine])?
+    @ObservationIgnored private var lastDay: (calendar: Calendar, start: Date, line: KeptLine?)?
     private let file: URL
     /// It's there, and couldn't be read. Nothing is written over it until it has been.
     private var isUnread = false
@@ -143,10 +182,38 @@ final class KeptLines {
     }
 
     private func index() {
+        lastSearch = nil
+        lastDay = nil
         ids = Set(lines.flatMap { line in line.parts.map { KeptLine.id($0, trackURI: line.trackURI) } })
         firstIDs = Set(lines.compactMap { line in line.parts.first.map { KeptLine.id($0, trackURI: line.trackURI) } })
         lastIDs = Set(lines.compactMap { line in line.parts.last.map { KeptLine.id($0, trackURI: line.trackURI) } })
         bySong = Dictionary(grouping: lines, by: \.trackURI).mapValues { $0.sorted { ($0.time ?? 0) < ($1.time ?? 0) } }
+    }
+
+    /// The three most recent matches shown above Spotify's results.
+    func search(_ query: String) -> [FoundLine] {
+        let lines = self.lines // Stay subscribed to changes even on a cache hit.
+        if let lastSearch, lastSearch.query == query { return lastSearch.results }
+        guard let words = KeptLine.searchWords(query) else { return [] }
+        var results: [FoundLine] = []
+        for line in lines {
+            if let ranges = line.ranges(of: words) {
+                results.append(FoundLine(line: line, ranges: ranges))
+                if results.count == 3 { break }
+            }
+        }
+        lastSearch = (query, results)
+        return results
+    }
+
+    func todaysLine(on day: Date = .now) -> KeptLine? {
+        let lines = self.lines
+        let calendar = Calendar.current
+        let start = calendar.startOfDay(for: day)
+        if let lastDay, lastDay.calendar == calendar, lastDay.start == start { return lastDay.line }
+        let line = TodaysLine.of(lines, on: day)
+        lastDay = (calendar, start, line)
+        return line
     }
 
     /// On its own, or as one of a few.

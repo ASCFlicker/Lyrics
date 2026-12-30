@@ -62,13 +62,15 @@ struct SearchView: View {
 
     @ViewBuilder
     private var content: some View {
-        if model.trimmedQuery.isEmpty {
+        let query = model.trimmedQuery
+        if query.isEmpty {
             SearchStart(history: model.history, artists: library.artists, albums: library.albums) { model.searchAgain($0) }
                 .task(id: model.history.queries.isEmpty) {
                     await library.load(.artists, sort: .recents)
                     await library.load(.albums, sort: .recents)
                 }
         } else {
+            let kept = KeptLines.shared.search(query)
             switch model.state {
             case .idle, .loading:
                 SearchPlaceholders(kept: kept)
@@ -84,7 +86,7 @@ struct SearchView: View {
                     if model.isSearching {
                         SearchPlaceholders(kept: [])
                     } else {
-                        ContentUnavailableView.search(text: model.resultsQuery ?? model.trimmedQuery)
+                        ContentUnavailableView.search(text: model.resultsQuery ?? query)
                             .fillsPage()
                             .browseSurface()
                     }
@@ -94,19 +96,6 @@ struct SearchView: View {
             }
         }
     }
-
-    /// The lines with what's been typed, which needn't wait for Spotify.
-    private var kept: [FoundLine] {
-        KeptLines.shared.lines.lazy
-            .compactMap { line in line.ranges(of: model.trimmedQuery).map { FoundLine(line: line, ranges: $0) } }
-            .prefix(3).map(\.self)
-    }
-}
-
-private struct FoundLine: Identifiable {
-    let line: KeptLine
-    let ranges: [Range<String.Index>]
-    var id: KeptLine.ID { line.id }
 }
 
 /// Over what Spotify found, the listener's own.
