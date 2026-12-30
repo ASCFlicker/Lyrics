@@ -47,6 +47,20 @@ struct LyricRowTests {
     }
 
     #if os(macOS)
+    /// A balanced line can give back a narrower width. Balancing it again at that width in
+    /// the host can shift the text even when the number of lines stays the same.
+    @Test func theHostBalancesAtTheWidthTheRowWasOffered() async throws {
+        var values = values
+        values.line = LyricLine(id: 3, time: 9, text: "你好世界今天下雨了 I love the stars")
+        values.offset = 0
+        let window = await HostedWindow(size: CGSize(width: 224, height: 200)) {
+            row(values).coordinateSpace(Self.space)
+        }
+        defer { window.close() }
+        let view = try #require(window.views(LayerLookView.self).first)
+        #expect(view.hosting?.frame.width == 224)
+    }
+
     /// Out of sight, a line sung a while ago is still there for VoiceOver to read and play from.
     @Test func aLineSungAWhileAgoCanStillBeRead() async {
         var sung = values, picked = 0

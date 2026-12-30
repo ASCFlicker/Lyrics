@@ -1026,7 +1026,10 @@ private struct LyricLineView: View {
                 isLarge: isLarge, isKept: isKept, color: color
             )
         ) {
-            words(opacity: 1).animation(.easeOut(duration: 0.3), value: isKept)
+            // Give the hosted copy the same width as the one SwiftUI used to balance the text.
+            words(opacity: 1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .animation(.easeOut(duration: 0.3), value: isKept)
         }
         // It glows on its own, and only while it's in sight, which the words' own view wouldn't hear of.
         .overlay(alignment: .bottomLeading) {
@@ -1042,7 +1045,6 @@ private struct LyricLineView: View {
             }
             .animation(.easeOut(duration: 0.35), value: translated)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
     #else
     var body: some View {
