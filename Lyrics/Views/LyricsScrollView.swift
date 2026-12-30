@@ -59,6 +59,7 @@ struct LyricsScrollView: View {
     @State private var position = ScrollPosition(idType: Int.self)
     /// The latest scroll offset, kept in a box so scrolling doesn't redraw the view every frame.
     @State private var offset = Offset()
+    @State private var glide = ScrollGlide()
     @State private var resizeGeneration = 0
     /// Bumped once a resize has settled, and once more a little later, to go back to the sung line.
     @State private var settledResizes = 0
@@ -105,6 +106,10 @@ struct LyricsScrollView: View {
 
     private final class Offset {
         var y: CGFloat = 0
+        /// How much of the lyrics shows.
+        var height: CGFloat = 0
+        /// What the lines had made room for when the lyrics last went to one.
+        var instrumentalBreak: InstrumentalBreak?
     }
 
     private final class Latest {
@@ -213,6 +218,7 @@ struct LyricsScrollView: View {
                 .padding(.horizontal, Self.lineInset(isLarge: isLarge))
                 .padding(.vertical, 160)
                 .background {
+                    ScrollGlideAnchor(glide: glide)
                     PullBand(hold: hold)
                     KeptMarks(
                         marks: marks, hold: hold, scale: LyricLineView.scale(isLarge: isLarge),
@@ -291,8 +297,11 @@ struct LyricsScrollView: View {
             // Apart, since what's being sung may have changed in that moment.
             .onChange(of: releases) { follow(proxy, .smooth(duration: 0.85)) }
             .onAppear { scroll(proxy, animated: false) }
-            .onChange(of: current) { follow(proxy) }
-            .onChange(of: shownBreak) { follow(proxy) }
+            .onChange(of: current) { follow(proxy, glides: offset.instrumentalBreak == shownBreak) }
+            .onChange(of: shownBreak) {
+                offset.instrumentalBreak = shownBreak
+                follow(proxy)
+            }
             .onChange(of: lines) {
                 held = nil
                 pointingOut?.cancel()
@@ -307,6 +316,7 @@ struct LyricsScrollView: View {
             .onChange(of: translating) { follow(proxy) }
             .onScrollPhaseChange { _, phase in
                 scrollPhase = phase
+                if phase == .interacting { glide.cancel() }
                 // A finger on the lyrics takes over from a resize still putting back the line
                 // being read, which would otherwise scroll them back once it settles.
                 if LyricsResize.endsPendingResize(phase) {
@@ -347,6 +357,7 @@ struct LyricsScrollView: View {
             .scrollPosition($position)
             .onScrollGeometryChange(for: Room.self) { Room(y: $0.contentOffset.y, height: $0.containerSize.height) } action: { old, new in
                 offset.y = new.y
+                offset.height = new.height
                 // On its way to a new size.
                 if old.height != new.height, isRewrapping { moves += 1 }
             }
@@ -595,10 +606,18 @@ struct LyricsScrollView: View {
     }
 
     /// Keeps the sung line in view, unless the user is reading elsewhere or VoiceOver is on.
-    private func follow(_ proxy: ScrollViewProxy, _ animation: Animation? = nil) {
+    /// `glides` while no line changes its height or makes room for another.
+    private func follow(_ proxy: ScrollViewProxy, glides: Bool = false, _ animation: Animation? = nil) {
         guard canFollow else { return }
         // A line on its way here with the player has to have a place to go to by then.
-        scroll(proxy, animated: playerFlight?.quote == nil, animation)
+        scroll(proxy, animated: playerFlight?.quote == nil, glides: glides, animation)
+    }
+
+    /// How far it is to the sung line, if that's near: from further off, the lines on the way would be missing.
+    private var glideDistance: CGFloat? {
+        guard glide.isReady, scrollPhase == .idle, !isScrubbing, !isRewrapping, let rest = rest(in: offset.height) else { return nil }
+        let distance = rest - offset.y
+        return abs(distance) > 1 && abs(distance) < offset.height / 2 ? distance : nil
     }
 
     private func scheduleBrowsingEnd(_ proxy: ScrollViewProxy) {
@@ -619,7 +638,7 @@ struct LyricsScrollView: View {
         scroll(proxy, animated: animated)
     }
 
-    private func scroll(_ proxy: ScrollViewProxy, animated: Bool, _ animation: Animation? = nil) {
+    private func scroll(_ proxy: ScrollViewProxy, animated: Bool, glides: Bool = false, _ animation: Animation? = nil) {
         let id: Int
         if shownBreak != nil {
             // The dots stand in for the next line until it starts.
@@ -629,7 +648,10 @@ struct LyricsScrollView: View {
             guard lines.indices.contains(index) else { return }
             id = lines[index].id
         }
-        if animated {
+        if animated, glides, let glideDistance {
+            lastScroll = .now
+            glide.jump(by: glideDistance, Spring(response: 0.6, dampingRatio: 0.9)) { proxy.scrollTo(Spot(line: id), anchor: anchor) }
+        } else if animated {
             // Under a finger they keep up with it, and with a quick one that takes all but jumping: slower, the
             // line that's there would still be below the screen when the next one is.
             let isQuick = isScrubbing && lastScroll.duration(to: .now) < .seconds(0.15)
