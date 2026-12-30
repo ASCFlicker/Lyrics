@@ -192,6 +192,7 @@ final class LayerLookView: NSView {
 
     func fill() {
         guard !isFilled else { return }
+        stopWatchingFrame()
         let hosting = NSHostingView(rootView: root)
         hosting.sizingOptions = []
         hosting.sceneBridgingOptions = []
@@ -220,6 +221,33 @@ final class LayerLookView: NSView {
         if !isFilled { needsLayout = true }
     }
 
+    /// SwiftUI can move the view around us without a scroll or a change to our own bounds, for
+    /// instance when a translation further up goes away. Recheck the new place before drawing.
+    private weak var watchedFrame: NSView?
+
+    private func stopWatchingFrame() {
+        guard let watchedFrame else { return }
+        NotificationCenter.default.removeObserver(self, name: NSView.frameDidChangeNotification, object: watchedFrame)
+        self.watchedFrame = nil
+    }
+
+    private func watchFrame() {
+        guard let superview, watchedFrame !== superview else { return }
+        stopWatchingFrame()
+        watchedFrame = superview
+        superview.postsFrameChangedNotifications = true
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(moved(_:)), name: NSView.frameDidChangeNotification, object: superview
+        )
+    }
+
+    @objc private func moved(_ note: Notification) { needsLayout = true }
+
+    override func setFrameOrigin(_ newOrigin: NSPoint) {
+        super.setFrameOrigin(newOrigin)
+        if !isFilled { needsLayout = true }
+    }
+
     // The view around it hears of clicks, and tells VoiceOver what's here.
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     override func isAccessibilityElement() -> Bool { false }
@@ -228,7 +256,14 @@ final class LayerLookView: NSView {
     override func layout() {
         super.layout()
         // Only now does it have its place.
-        if !isFilled { isNear(0.1) ? fill() : LayerFiller.shared.add(self) }
+        if !isFilled {
+            if isNear(0.1) {
+                fill()
+            } else {
+                watchFrame()
+                LayerFiller.shared.add(self)
+            }
+        }
         let old = size, new = bounds.size
         guard old != new else { return }
         size = new

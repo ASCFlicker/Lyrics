@@ -145,6 +145,25 @@ struct LayerLookTests {
         #expect(views[30].hosting?.frame == views[30].bounds)
     }
 
+    /// Removing a translation higher up can put the next line on screen without scrolling or
+    /// resizing it. SwiftUI moves the wrapper around the represented view in that case.
+    @Test func aReflowFillsNewlyVisibleLinesInTheSamePass() throws {
+        let (window, list, views) = makeList(rows: 20)
+        defer { window.close() }
+        let view = views[10], content = try #require(list.documentView)
+        let wrapper = Flipped(frame: view.frame)
+        content.addSubview(wrapper)
+        wrapper.addSubview(view)
+        view.setFrameOrigin(.zero)
+        window.contentView?.layoutSubtreeIfNeeded()
+        try #require(!view.isFilled)
+
+        wrapper.setFrameOrigin(CGPoint(x: 0, y: 100))
+        window.contentView?.layoutSubtreeIfNeeded()
+        #expect(view.distance() == 0)
+        #expect(view.hosting?.frame == view.bounds)
+    }
+
     /// The list is there at once, but is seen going past the lines on the way.
     @Test func linesThatAGlidePassesAreFilled() throws {
         let (window, list, views) = makeList(rows: 60)
