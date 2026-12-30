@@ -25,17 +25,23 @@ if sys.argv[1]:
     if fps not in (15, 30):
         raise ValueError("Use 15 or 30 fps")
     prefix = "static let frameInterval: TimeInterval = 1.0 / "
-    insert("Lyrics/Views/Backdrop.swift", prefix + "15", prefix + str(fps))
+    insert("Lyrics/Views/Backdrop.swift", prefix + "30", prefix + str(fps))
 
 insert("Lyrics/Views/NowPlayingView.swift", "if let wash = artwork.wash {", """
     if let wash = artwork.wash ?? (CommandLine.arguments.contains("-DemoWash")
         ? CoverWash(CoverInk(red: 0.09, green: 0.18, blue: 0.21)) : nil) {
 """)
-insert("Lyrics/Spotify/SpotifyPlayerService.swift", "let progress = self.interpolatedProgressMs", """
+insert("Lyrics/App/MainWindow.swift", "static var isInSight: Bool { isInSight(among: NSApp.windows) }",
+       'static var isInSight: Bool { CommandLine.arguments.contains("-ExerciseRenderer") || isInSight(among: NSApp.windows) }')
+insert("Lyrics/App/DemoSong.swift", "static let introMs = 6_000",
+       'static let introMs = CommandLine.arguments.contains("-LongIntro") ? 60_000 : 6_000')
+insert("Lyrics/Spotify/SpotifyPlayerService.swift", "let progress = self.interpolatedProgressMs", r"""
     let progress = self.interpolatedProgressMs
     if progress >= 6000 {
-        let marker = MainWindow.isInSight ? "demo-visible" : "demo-hidden"
-        FileHandle.standardError.write(Data((marker + "\\n").utf8))
+        // Always record actual occlusion, even when exercising the rendering code offscreen.
+        let marker = MainWindow.isInSight(among: NSApp.windows) ? "demo-visible" : "demo-hidden"
+        let line = PlaybackCoordinator.shared.current.lowerBound
+        FileHandle.standardError.write(Data("\(marker) \(progress) \(line)\n".utf8))
     }
 """)
 PY
