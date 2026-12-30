@@ -199,7 +199,7 @@ struct LyricsScrollView: View {
                                 space: Self.space,
                                 hold: hold,
                                 visibleLines: visibleLines,
-                                select: { select(line) },
+                                select: { select(line, at: $0) },
                                 place: { place(index, line.id, at: $0) }
                             )
                             .equatable()
@@ -547,6 +547,7 @@ struct LyricsScrollView: View {
     }
 
     private func beginPull(at place: CGPoint) {
+        let place = CGPoint(x: place.x, y: place.y + glide.remaining)
         guard track != nil, let index = hold.line(at: place.y), lines.indices.contains(index), lines[index] != .instrumental,
               // Not from the credits, or the room under them.
               hold.frames[index]?.insetBy(dx: 0, dy: -16).contains(CGPoint(x: hold.frames[index]?.midX ?? 0, y: place.y)) == true,
@@ -569,9 +570,12 @@ struct LyricsScrollView: View {
     }
 
     /// Plays from `line`, when it's synced and playback can be controlled. Called by rows, so only by way of `latest`.
-    private func select(_ line: LyricLine) {
+    private func select(_ line: LyricLine, at y: CGFloat?) {
         // With the controls away, a tap is for them, wherever it is.
         if latest.hasControlsAway { return latest.bringControls() }
+        var line = line
+        // The line that was seen there, while they're still on their way.
+        if let y, abs(glide.remaining) > 1, let index = hold.line(at: y + glide.remaining), lines.indices.contains(index) { line = lines[index] }
         guard line.isSynced else { return }
         latest.onSelect?(line)
     }
@@ -862,7 +866,8 @@ struct LyricRow: View, Equatable {
     let hold: LyricHold
     let visibleLines: VisibleLyricLines
     /// These may be from an earlier update than the last.
-    let select: () -> Void
+    /// With how far down the lyrics it was tapped, if it was.
+    let select: (CGFloat?) -> Void
     let place: (CGRect) -> Void
 
     static func == (lhs: Self, rhs: Self) -> Bool {
@@ -890,13 +895,13 @@ struct LyricRow: View, Equatable {
         // A row that a jump leaves behind goes away without a visibility change.
         .onDisappear { visibleLines.update(line.id, isVisible: false) }
         .contentShape(.rect)
-        .onTapGesture(perform: select)
+        .onTapGesture(coordinateSpace: space) { select($0.y) }
         // One element per line, read with its romanization and translation.
         .accessibilityElement(children: .combine)
         .accessibilityValue(values.isKept ? "Kept" : "")
         .accessibilityAddTraits(values.canSelect ? .isButton : [])
         .accessibilityHint(values.canSelect ? "Plays from this line" : "")
-        .accessibilityAction { select() }
+        .accessibilityAction { select(nil) }
         .modifier(KeepsLine(line: line, track: values.track, hold: hold))
         .modifier(PulledLine(index: values.index, hold: hold, isInSight: values.isInSight))
         .onGeometryChange(for: CGRect.self, of: { $0.frame(in: space) }, action: place)
@@ -943,8 +948,12 @@ private struct LyricLineView: View {
         let color = isKept && contrast != .increased ? (artwork?.ink ?? .paper).color : .white
         let fontSize = isLarge ? largeSize : size
         VStack(alignment: .leading, spacing: 4) {
+            // Not in the color, which would have the text drawn again for every frame of a change. And never quite
+            // none: below 0.001, which their readings and translations are to stay above too, VoiceOver has nothing to say.
+            let opacity = isPulled ? 1 : max(look.opacity, 0.002)
             EvenLyricText(text: text, size: fontSize)
                 .equatable()
+                .opacity(opacity)
                 .modifier(OptionalLineFlightEnd(
                     tracksFlight: tracksFlight,
                     line: flight == nil ? nil : .init(
@@ -957,12 +966,12 @@ private struct LyricLineView: View {
             if let romanized {
                 Text(romanized)
                     .font(isLarge ? .title2.weight(.semibold) : .title3.weight(.semibold))
-                    .opacity(look.romanizedOpacity)
+                    .opacity(opacity * look.romanizedOpacity)
             }
             if let translated {
                 Text(translated)
                     .font(isLarge ? .title2 : .title3)
-                    .opacity(look.translatedOpacity)
+                    .opacity(opacity * look.translatedOpacity)
                     .transition(.opacity.combined(with: .blurReplace))
             } else if isTranslating {
                 TranslationShimmer(font: isLarge ? .title2 : .title3, seed: seed)
@@ -972,8 +981,6 @@ private struct LyricLineView: View {
         }
         .animation(.easeOut(duration: 0.35), value: translated)
         .foregroundStyle(color)
-        // Of the whole line, not in its color, which would have its text drawn again for every frame of the change.
-        .opacity(isPulled ? 1 : look.opacity)
         // Bright at once under a finger on the progress bar, or the lines that a quick one passes never would be.
         .animation(isScrubbing && offset == 0 ? .linear(duration: 0.02) : Self.animation(isScrubbing: isScrubbing), value: offset)
         .animation(.easeOut(duration: 0.3), value: isKept)

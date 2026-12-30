@@ -12,7 +12,7 @@ struct LyricRowTests {
     private let values = LyricRow.Values(index: 3, line: LyricLine(id: 3, time: 9, text: "Porch light"), offset: 1)
 
     private func row(_ values: LyricRow.Values, hold: LyricHold? = nil) -> LyricRow {
-        LyricRow(values: values, space: Self.space, hold: hold ?? self.hold, visibleLines: visibleLines, select: {}, place: { _ in })
+        LyricRow(values: values, space: Self.space, hold: hold ?? self.hold, visibleLines: visibleLines, select: { _ in }, place: { _ in })
     }
 
     @Test func newClosuresAloneLeaveARowAsItIs() {
@@ -45,4 +45,23 @@ struct LyricRowTests {
         }
         #expect(row(values, hold: LyricHold()) != row(values))
     }
+
+    #if os(macOS)
+    /// Out of sight, a line sung a while ago is still there for VoiceOver to read and play from.
+    @Test func aLineSungAWhileAgoCanStillBeRead() async {
+        var sung = values, picked = 0
+        sung.offset = -2
+        sung.isInSight = false
+        sung.canSelect = true
+        sung.romanized = "Reading"
+        let window = await HostedWindow(size: CGSize(width: 400, height: 200), readsAccessibility: true) {
+            LyricRow(values: sung, space: Self.space, hold: hold, visibleLines: visibleLines, select: { if $0 == nil { picked += 1 } }, place: { _ in })
+                .coordinateSpace(Self.space)
+        }
+        defer { window.close() }
+        #expect(window.elements.map(\.label) == ["Porch light, Reading"])
+        #expect(await window.press("Porch light, Reading"))
+        #expect(picked == 1)
+    }
+    #endif
 }

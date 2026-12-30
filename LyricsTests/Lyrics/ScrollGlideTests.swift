@@ -1,0 +1,111 @@
+import SwiftUI
+import Testing
+@testable import Lyrics
+
+@MainActor
+@Suite("Scroll glide")
+struct ScrollGlideTests {
+    @Test func springFollowsTheScrollItStandsInFor() throws {
+        let spring = Spring(response: 0.6, dampingRatio: 0.9)
+        let animation = try #require(ScrollGlide.animation(from: -180, spring: spring) as? CASpringAnimation)
+        #expect(animation.isAdditive)
+        #expect(animation.keyPath == "bounds.origin.y")
+        #expect(animation.fromValue as? CGFloat == -180)
+        #expect(animation.toValue as? Int == 0)
+        #expect(animation.stiffness == spring.stiffness && animation.damping == spring.damping && animation.mass == spring.mass)
+        // It ends with less than a pixel to go, and not long after the eye has it there.
+        let left = 180 - spring.value(target: 180.0, time: animation.duration)
+        #expect(abs(left) < 0.34)
+        #expect(animation.duration < 1)
+    }
+
+    #if os(macOS)
+    private func scroller() -> (NSWindow, NSScrollView) {
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 200, height: 300), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let scroller = NSScrollView(frame: CGRect(x: 0, y: 0, width: 200, height: 300))
+        scroller.documentView = NSView(frame: CGRect(x: 0, y: 0, width: 200, height: 3000))
+        window.contentView?.wantsLayer = true
+        window.contentView?.addSubview(scroller)
+        // Which gives the clip view's layer its place among the others.
+        window.displayIfNeeded()
+        CATransaction.flush()
+        return (window, scroller)
+    }
+
+    private func glides(_ scroller: NSScrollView) -> Int { scroller.contentView.layer?.animationKeys()?.count ?? 0 }
+
+    @Test func onlyTheJumpGlides() throws {
+        let (window, scroller) = scroller()
+        defer { window.close() }
+        let glide = ScrollGlide(), spring = Spring(response: 0.6, dampingRatio: 0.9)
+        glide.attach(to: scroller)
+        try #require(glide.isReady)
+        let clip = scroller.contentView
+
+        clip.setBoundsOrigin(CGPoint(x: 0, y: 40))
+        #expect(glides(scroller) == 0)
+
+        glide.jump(by: 120, spring) {
+            // The last step of a scroll that the jump cuts short.
+            clip.setBoundsOrigin(CGPoint(x: 0, y: 42))
+            #expect(glides(scroller) == 0)
+            clip.setBoundsOrigin(CGPoint(x: 0, y: 160))
+        }
+        #expect(clip.bounds.origin.y == 160)
+        #expect(glides(scroller) == 1)
+
+        // Whatever comes next is no jump.
+        clip.setBoundsOrigin(CGPoint(x: 0, y: 300))
+        #expect(glides(scroller) == 1)
+    }
+
+    /// Where the list ends, it has less far to go than the line would.
+    @Test func aJumpThatTheListCutsShortStillGlides() throws {
+        let (window, scroller) = scroller()
+        defer { window.close() }
+        let glide = ScrollGlide(), spring = Spring(response: 0.6, dampingRatio: 0.9), clip = scroller.contentView
+        glide.attach(to: scroller)
+        clip.setBoundsOrigin(CGPoint(x: 0, y: 2690))
+        glide.jump(by: 120, spring) { clip.setBoundsOrigin(CGPoint(x: 0, y: 2700)) }
+        #expect(glides(scroller) == 1)
+        // There already, it doesn't wait for another.
+        glide.jump(by: 120, spring) {}
+        clip.setBoundsOrigin(CGPoint(x: 0, y: 2600))
+        #expect(glides(scroller) == 1)
+    }
+
+    @Test func aFingerCallsTheJumpOff() {
+        let (window, scroller) = scroller()
+        defer { window.close() }
+        let glide = ScrollGlide()
+        glide.attach(to: scroller)
+        glide.jump(by: 120, Spring(response: 0.6, dampingRatio: 0.9)) {}
+        glide.cancel()
+        scroller.contentView.setBoundsOrigin(CGPoint(x: 0, y: 120))
+        #expect(glides(scroller) == 0)
+    }
+
+    @Test func aLateScrollIsNoJump() async throws {
+        let (window, scroller) = scroller()
+        defer { window.close() }
+        let glide = ScrollGlide()
+        glide.attach(to: scroller)
+        glide.jump(by: 120, Spring(response: 0.6, dampingRatio: 0.9)) {}
+        try await Task.sleep(for: .milliseconds(400))
+        scroller.contentView.setBoundsOrigin(CGPoint(x: 0, y: 120))
+        #expect(glides(scroller) == 0)
+    }
+
+    @Test func withoutAScrollViewItIsNotReady() {
+        let glide = ScrollGlide()
+        #expect(!glide.isReady)
+        let (window, scroller) = scroller()
+        defer { window.close() }
+        glide.attach(to: scroller)
+        #expect(glide.isReady)
+        glide.attach(to: nil)
+        #expect(!glide.isReady)
+    }
+    #endif
+}

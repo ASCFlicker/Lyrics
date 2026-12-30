@@ -340,6 +340,7 @@ struct SongSelectionTests {
             #expect(wave.repeatCount == .infinity)
             #expect(wave.isRemovedOnCompletion == false)
             #expect(wave.duration == spec.period)
+            #expect(wave.preferredFrameRateRange.maximum == 30)
             #expect(wave.beginTime == 100)
             #expect(abs(wave.timeOffset - PlayingBarsModel.phaseOffset(at: 10, period: spec.period)) < 1e-9)
             #expect(bar.animation(forKey: PlayingBarsLayerController.transitionKey) == nil)

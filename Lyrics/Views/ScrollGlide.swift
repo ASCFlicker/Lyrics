@@ -14,24 +14,40 @@ final class ScrollGlide {
     private weak var scroller: Scroller?
     private var observation: Any?
     private var y: CGFloat = 0
-    /// Where the list is about to jump by, and how it's to look.
-    private var pending: (distance: CGFloat, spring: Spring)?
+    /// How far the list is about to jump, how that's to look, and until when a change can be it.
+    private var pending: (distance: CGFloat, spring: Spring, deadline: ContinuousClock.Instant)?
     private var jumps = 0
 
     /// Without its layer, the list has to scroll in the usual way.
     var isReady: Bool { layer?.superlayer != nil }
 
-    /// Has the next change of the scroll offset, which is to be about `distance`, look like `spring`.
+    /// Has the next change of the scroll offset, which is to be about `distance` or as much of that as the
+    /// list has left, look like `spring`.
     func jump(by distance: CGFloat, _ spring: Spring, _ scroll: () -> Void) {
-        pending = (distance, spring)
+        let range = range
+        let distance = min(max(y + distance, range.lowerBound), range.upperBound) - y
+        // Unless the list is there already.
+        pending = abs(distance) > 0.5 ? (distance, spring, .now + .milliseconds(250)) : nil
         jumps += 1
-        let jump = jumps
         scroll()
-        // The list is there already, or something else has it: no later change is this one.
-        Task {
-            try? await Task.sleep(for: .milliseconds(100))
-            if jumps == jump { pending = nil }
-        }
+    }
+
+    /// How far what's seen of the list is from where it is, for a touch to find the line that's under it.
+    var remaining: CGFloat {
+        guard let layer, let shown = layer.presentation() else { return 0 }
+        return shown.bounds.origin.y - layer.bounds.origin.y
+    }
+
+    /// The scroll offsets there are.
+    private var range: ClosedRange<CGFloat> {
+        #if os(macOS)
+        guard let scroller, let content = scroller.documentView else { return 0...0 }
+        let insets = scroller.contentInsets, size = content.frame.height, height = scroller.contentView.bounds.height
+        #else
+        guard let scroller else { return 0...0 }
+        let insets = scroller.adjustedContentInset, size = scroller.contentSize.height, height = scroller.bounds.height
+        #endif
+        return -insets.top...max(-insets.top, size + insets.bottom - height)
     }
 
     /// A finger has the list, and whatever it does is no jump.
@@ -75,7 +91,8 @@ final class ScrollGlide {
         // Not the last of an animation that the jump puts an end to.
         guard let pending, let layer, change / pending.distance > 0.5 else { return }
         self.pending = nil
-        layer.add(Self.animation(from: -change, spring: pending.spring), forKey: nil)
+        guard .now < pending.deadline else { return }
+        layer.add(Self.animation(from: -change, spring: pending.spring), forKey: "glide \(jumps)")
     }
 
     /// On top of the offset the list has, and of any glide that isn't over yet, whose speed it keeps that way.

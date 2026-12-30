@@ -446,6 +446,8 @@ final class PlayingBarsLayerController {
                 wave.repeatCount = .infinity
                 wave.isRemovedOnCompletion = false
                 wave.calculationMode = .linear
+                // Slow enough for no more, or a display that can would be kept at its fastest.
+                wave.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 30, preferred: 30)
                 wave.timeOffset = offset
                 wave.beginTime = animated ? mediaTime + duration : mediaTime
                 bar.add(wave, forKey: Self.waveKey)
