@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 
 struct LyricsScrollView: View {
@@ -1177,8 +1178,8 @@ struct LyricLineLook: Equatable {
 /// it plays, breathing gently, and shrink away just before the next line starts.
 private struct InstrumentalDots: View {
     let instrumentalBreak: InstrumentalBreak
-    /// Watched here alone, so the lyrics around the dots don't redraw as it ticks.
-    @ObservedObject var clock: PlaybackClock
+    /// Followed by the layers. With each tick SwiftUI would go over the views of the whole window.
+    let clock: PlaybackClock
     /// Paused, the dots hold still along with the song.
     let isPlaying: Bool
     let isLarge: Bool
@@ -1186,9 +1187,12 @@ private struct InstrumentalDots: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Follows the text size, like the lines around the dots.
     @ScaledMetric(relativeTo: .title) private var dotSize: CGFloat = 12
+    @State private var isEnding: Bool
 
-    /// The dots leave this long before the next line, so it doesn't arrive under them.
-    private static let exitLead: TimeInterval = 0.5
+    init(instrumentalBreak: InstrumentalBreak, clock: PlaybackClock, isPlaying: Bool, isLarge: Bool) {
+        (self.instrumentalBreak, self.clock, self.isPlaying, self.isLarge) = (instrumentalBreak, clock, isPlaying, isLarge)
+        _isEnding = State(initialValue: DotFills(instrumentalBreak).isEnding(at: clock.progressMs))
+    }
 
     var body: some View {
         // As tall as a line, so the dots sit where the next line will be.
@@ -1206,8 +1210,8 @@ private struct InstrumentalDots: View {
     private var dots: some View {
         let size = dotSize * (isLarge ? 1.35 : 1)
         return InstrumentalDotsView(
-            fills: (0..<3).map(fill),
-            progressMs: clock.progressMs,
+            clock: clock,
+            fills: DotFills(instrumentalBreak),
             breath: !isPlaying || reduceMotion ? .none : isEnding ? .held : .running
         )
         .frame(width: size * 4.5, height: size)
@@ -1215,36 +1219,46 @@ private struct InstrumentalDots: View {
         // With Reduce Motion they only fade.
         .scaleEffect(isEnding && !reduceMotion ? 0.2 : 1, anchor: .leading)
         .opacity(isEnding ? 0 : 1)
-        .animation(.easeIn(duration: Self.exitLead), value: isEnding)
+        .animation(.easeIn(duration: DotFills.exitLead), value: isEnding)
+        .onReceive(clock.objectWillChange) { readEnding() }
+        .onChange(of: instrumentalBreak) { readEnding() }
     }
 
-    private var seconds: TimeInterval {
-        Double(clock.progressMs) / 1000
+    private func readEnding() {
+        let isEnding = DotFills(instrumentalBreak).isEnding(at: clock.progressMs)
+        if isEnding != self.isEnding { self.isEnding = isEnding }
     }
+}
 
-    private var isEnding: Bool {
-        seconds >= instrumentalBreak.end - Self.exitLead
-    }
+/// How a break is split between its three dots, and when they leave.
+struct DotFills: Equatable {
+    /// The dots leave this long before the next line, so it doesn't arrive under them.
+    static let exitLead: TimeInterval = 0.5
 
-    /// How lit dot `index` is, from 0 to 1. The break is split between the three, so the last
-    /// one is fully lit as the dots leave.
-    private func fill(of index: Int) -> Double {
-        let length = max(0.001, instrumentalBreak.end - Self.exitLead - instrumentalBreak.start)
-        let progress = (seconds - instrumentalBreak.start) / length
-        return min(max(progress * 3 - Double(index), 0), 1)
+    private let start: TimeInterval
+    private let end: TimeInterval
+
+    init(_ instrumentalBreak: InstrumentalBreak) { (start, end) = (instrumentalBreak.start, instrumentalBreak.end - Self.exitLead) }
+
+    func isEnding(at ms: Int) -> Bool { Double(ms) / 1000 >= end }
+
+    /// How lit each dot is, from 0 to 1. The last one is fully lit as the dots leave.
+    func fills(at ms: Int) -> [Double] {
+        let progress = (Double(ms) / 1000 - start) / max(0.001, end - start)
+        return (0..<3).map { min(max(progress * 3 - Double($0), 0), 1) }
     }
 }
 
 /// The dots as layers, so Core Animation moves them: SwiftUI would draw them again for every frame.
 private struct InstrumentalDotsView {
-    let fills: [Double]
-    let progressMs: Int
+    let clock: PlaybackClock
+    let fills: DotFills
     let breath: InstrumentalDotsLayer.Breath
 
-    private func update(_ layer: CALayer?, _ environment: EnvironmentValues) {
+    @MainActor private func update(_ layer: CALayer?, _ environment: EnvironmentValues) {
         guard let layer = layer as? InstrumentalDotsLayer else { return }
         layer.isMirrored = environment.layoutDirection == .rightToLeft
-        layer.update(fills: fills, progressMs: progressMs, breath: breath)
+        layer.follow(clock, fills: fills, breath: breath)
     }
 }
 
@@ -1286,6 +1300,24 @@ final class InstrumentalDotsLayer: CALayer {
     /// They light up from the right.
     var isMirrored = false {
         didSet { if isMirrored != oldValue { setNeedsLayout() } }
+    }
+
+    @MainActor private var clock: PlaybackClock?
+    private var subscription: AnyCancellable?
+    @MainActor private var fills: DotFills?
+
+    @MainActor func follow(_ clock: PlaybackClock, fills: DotFills, breath: Breath) {
+        self.fills = fills
+        if clock !== self.clock {
+            self.clock = clock
+            subscription = clock.objectWillChange.sink { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self, let clock = self.clock, let fills = self.fills else { return }
+                    self.update(fills: fills.fills(at: clock.progressMs), progressMs: clock.progressMs, breath: self.breath)
+                }
+            }
+        }
+        update(fills: fills.fills(at: clock.progressMs), progressMs: clock.progressMs, breath: breath)
     }
 
     func update(fills: [Double], progressMs: Int, breath: Breath) {

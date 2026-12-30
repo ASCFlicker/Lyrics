@@ -71,6 +71,24 @@ struct InstrumentalDotsTests {
         #expect(dots[1].opacity == 1 && dots[1].animationKeys() == nil)
     }
 
+    @Test func theyFollowTheClockWithoutAnotherUpdate() {
+        let clock = PlaybackClock(), length = InstrumentalBreak(nextIndex: 0, start: 10, end: 16.5)
+        clock.update(10_000)
+        layer.follow(clock, fills: DotFills(length), breath: .running)
+        #expect(dots.map(\.opacity) == [0.3, 0.3, 0.3])
+        clock.update(13_000)
+        #expect(abs(dots[0].opacity - 1) < 1e-6 && abs(dots[1].opacity - 0.65) < 1e-6 && dots[2].opacity == 0.3)
+        #expect(dots[0].animationKeys()?.count == 1)
+        #expect(breath != nil)
+        // Out of sight they wait, and are where they should be as they come back.
+        clock.setInSight(false)
+        clock.update(16_000)
+        #expect(dots[2].opacity == 0.3)
+        clock.setInSight(true)
+        #expect(dots.allSatisfy { $0.opacity == 1 })
+        #expect(!DotFills(length).isEnding(at: 15_999) && DotFills(length).isEnding(at: 16_000))
+    }
+
     @Test func dotsKeepTheirSpacing() {
         update()
         layer.frame = CGRect(x: 0, y: 0, width: 54, height: 12)
