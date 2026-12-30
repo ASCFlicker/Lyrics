@@ -2,11 +2,47 @@
 
 The control is `c5d8621`. The changes are on `perf/runtime`. Measurements used synthetic data on an Apple M2 Pro with Xcode 27.3. No requests went to music services. These workloads have different units and frequencies, so their speedups cannot be added or multiplied.
 
-The combined macOS test run passed across 105 suites. Swift Testing reported 1,183 tests and marked the opt-in cover transition benchmark skipped. The benchmark was measured separately. Xcode could not acquire a system sleep assertion, so the macOS bundle was built with `build-for-testing` and run directly with Swift Testing. The arm64 iOS Simulator test build also succeeded. No iOS runtime measurements were taken.
+The combined macOS test run passed across 108 suites. Swift Testing reported 1,202 tests and marked the opt-in cover transition benchmark skipped. The benchmark was measured separately. Xcode could not acquire a system sleep assertion, so the macOS bundle was built with `build-for-testing` and run directly with Swift Testing. The arm64 iOS Simulator test build also succeeded. No iOS runtime measurements were taken.
 
-## Mac playback
+## Integrated Mac playback through `9390d97`
 
-Median process CPU fell from **19.56% to 18.56% of one core** during ordinary offline playback, a relative drop of 5.1%. The ranges overlap. Three runs per build are too few to establish a reliable whole-app improvement. Final resident memory was similar.
+The control and optimized apps ran the same offline song while macOS reported the main window **occluded**. Both continued advancing through the lyrics. The display was awake, but neither the demo nor an independent test window reported visible. A run intended to measure visible playback was rejected. These results apply only to this demo workload. The normal player can suspend polling out of sight, and actual visible rendering may cost more.
+
+| Backdrop and build | CPU samples, % of one core | Median | Median CPU seconds per 21 s | Median final RSS |
+|---|---|---:|---:|---:|
+| Static wash, control | 15.32, 15.23, 15.85 | 15.32% | 3.22 | 101.2 MiB |
+| Static wash, optimized | 11.23, 10.90, 10.99 | 10.99% | 2.31 | 100.9 MiB |
+| Animated fallback, control | 19.22, 19.61, 19.32 | 19.32% | 4.06 | 102.2 MiB |
+| Animated fallback, optimized | 16.75, 17.27, 17.08 | 17.08% | 3.59 | 101.7 MiB |
+
+Median process CPU fell **28.3%** with a static wash and **11.6%** with the animated fallback. A synthetic solid cover color exercises the same `WashView` as a loaded cover. It excludes artwork fetching and decoding. The animated mesh is used while artwork is unavailable. Its requested cadence went from 30 to 15 frames per second. The static comparison excludes that change. These paired results measure all the integrated changes together. They cannot assign savings to an individual change or establish a 10× improvement in the whole app.
+
+Each build ran three times in the order AB, BA, AB. The harness samples process CPU time over six lyric intervals after an eight-second warmup. It checks the window's visibility once per second from six seconds into the song and requires at least 20 matching observations with none in the other state. It excludes WindowServer, GPU time, live translation and network calls. The first pass below predates visibility checks and should be compared only within that round.
+
+A separate ABBA run changed only the requested mesh cadence on the optimized build. At 30 fps the two CPU samples were 17.66% and 18.32% of one core. At 15 fps they were 16.61% and 16.70%. The median fell from 17.99% to 16.66% of one core, about 7.4%. This is a small sample and does not establish how smooth the motion looks on a display. The login screen uses the same backdrop. The offscreen color comparison is described below.
+
+### Repeat playback on macOS
+
+Run in Bash at the repository root. Both temporary builds include the same demo-only signed-out storage, visibility markers and static backdrop option. Choose `hidden` to repeat the occluded measurement or `visible` to measure on-screen playback. Keep the desktop state stable. The script rejects mixed visibility.
+
+```bash
+set -eo pipefail
+dir=$(mktemp -d)
+bash Benchmarks/build-playback.sh c5d8621 "$dir/before"
+bash Benchmarks/build-playback.sh HEAD "$dir/after"
+apps=("$dir"/{before,after}/build/Build/Products/Release/Lyrics.app)
+python3 Benchmarks/playback.py --visibility hidden --wash "${apps[@]}"
+python3 Benchmarks/playback.py --visibility hidden "${apps[@]}"
+
+# Compare only the mesh cadence.
+bash Benchmarks/build-playback.sh HEAD "$dir/thirty" 30
+python3 Benchmarks/playback.py --runs 2 --visibility hidden \
+    "$dir"/{thirty,after}/build/Build/Products/Release/Lyrics.app
+```
+
+## First pass on macOS through `75026ad`
+
+Median process CPU fell from **19.56% to 18.56% of one core** during offline demo playback with unchecked visibility, a relative drop of 5.1%. The ranges overlap. Three runs per build are too few to establish a reliable whole-app improvement. Final resident memory was similar.
 
 | Optimized Mac build | CPU samples, % of one core | Median CPU seconds per 21 s | Median final RSS |
 |---|---|---:|---:|
@@ -17,28 +53,7 @@ Each sample launched a fresh process with `-DemoSong`, skipped the first eight s
 
 The demo uses 33 built-in lines, a local clock and a moving mesh backdrop. It bypasses network requests, LRC parsing, next-song prefetch and live translation. The process measurement includes the UI but excludes WindowServer and GPU time. It cannot establish battery life, frame rate or performance on a phone.
 
-### Repeat playback on macOS
-
-Run this in Bash from the repository root with a logged-in desktop. Leave the demo windows visible and untouched. The control gets the same demo-only change in SpotifyAuthService as this branch.
-
-```bash
-set -eo pipefail
-dir=$(mktemp -d)
-mkdir "$dir/control"
-git archive c5d8621 | tar -x -C "$dir/control"
-cp Lyrics/Auth/SpotifyAuthService.swift "$dir/control/Lyrics/Auth/"
-build_demo() {
-    xcodebuild build -project "$1/Lyrics.xcodeproj" -scheme Lyrics -configuration Release \
-        -destination 'platform=macOS,arch=arm64' -jobs 3 ONLY_ACTIVE_ARCH=YES \
-        CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= SWIFT_ACTIVE_COMPILATION_CONDITIONS=DEBUG \
-        PRODUCT_BUNDLE_IDENTIFIER=local.lyrics.runtimebench -derivedDataPath "$2"
-}
-build_demo "$dir/control" "$dir/before"
-build_demo . "$dir/after"
-python3 Benchmarks/playback.py "$dir"/{before,after}/Build/Products/Release/Lyrics.app
-```
-
-## Isolated measurements
+## Isolated measurements through `75026ad`
 
 These comparisons ran sequentially after the concurrent builds finished. Times are medians. The script uses optimized Swift builds and the same fixtures on both revisions.
 
@@ -88,9 +103,9 @@ Run the paired model benchmarks with `bash Benchmarks/<name>/run.sh c5d8621` and
 
 `bash Benchmarks/mesh/run.sh` renders the production mesh offscreen over its whole drift and reports how much it changes from one frame to the next at several rates. Going from 30 to 15 frames a second takes the 99th percentile color step from 0.27 to 0.37 ΔE76 on the login palette and from 0.22 to 0.23 on the player's. It doesn't measure CPU or replace looking at the drift on a display.
 
-## Views redrawn by polls
+## Change notifications from player polls
 
-`Benchmarks/poll-ui/run.sh [revision]` polls the real player 100 times against in-process stub answers and counts `objectWillChange`, each of which redraws every view observing the player. It needs no Xcode build, network, keychain or sign-in.
+`Benchmarks/poll-ui/run.sh [revision]` polls the real player 100 times against in-process stub answers and counts `objectWillChange` notifications to views observing the player. It needs no Xcode build, network, keychain or sign-in.
 
 | 100 polls that change nothing | Before (`75026ad`) | After |
 |---|---:|---:|
@@ -98,4 +113,35 @@ Run the paired model benchmarks with `bash Benchmarks/<name>/run.sh c5d8621` and
 | Song paused | 700 | 0 |
 | Podcast episode | 700 | 0 |
 
-SwiftUI may merge several announcements into one redraw, so these are not redraw counts, and no CPU time was measured. A poll that finds the position over 500 ms off still announces it.
+SwiftUI can merge several announcements into one redraw. This test counts notifications only. A poll that finds the playing song over 500 ms off still announces it, and Up Next receives a separate signal even when the poll finds no changes.
+
+## Second pass on individual workloads
+
+These experiments compare against `75026ad`. The selection measurements use process CPU after decoding synthetic search results. They exclude network latency. Reading measurements use warm language frameworks and compare the output bytes. The lyric layout experiment uses headless SwiftUI views and excludes on-screen drawing.
+
+| Workload | Before | After |
+|---|---:|---:|
+| Choose from 12 synced copies, known non-Latin script, first match | 1.224 ms | 0.147 ms |
+| Choose from 3 synced copies, known non-Latin script, first match | 0.480 ms | 0.145 ms |
+| Choose from 3 synced copies, majority decided by last copy | 0.620 ms | 0.692 ms |
+| Choose from 1 synced copy, known non-Latin script | 0.123 ms | 0.136 ms |
+| Prepare 64 Japanese lines with a repeated chorus | 20.665 ms | 13.256 ms |
+| Prepare 64 Chinese lines with a repeated chorus | 5.849 ms | 4.097 ms |
+| Prepare 60 unique Korean lines | 0.351 ms | 0.374 ms |
+| Prepare 600 Japanese lines, 20 unique, stress case | 185.406 ms | 6.733 ms |
+| Highlight the next line, 33 rows, main-thread CPU per step | 480.7 µs | 399.4 µs |
+| Same layout test in reverse build order | 439.3 µs | 372.3 µs |
+
+The 12-copy case was **8.3× faster**. Selection can stop when later copies cannot change the winner. A single record leaves nothing to skip. Reusing a reading within a song helps when the same language and exact text recur. It adds hashing work for unique lines. The layout test ran 30 transitions in each of seven rounds. During those transitions, repeated word splitting fell from 169 calls to zero. The integrated version also limits each row to eight cached widths during window resizing.
+
+Run `bash Benchmarks/provider-choice/run.sh 75026ad` and then without the revision. Run `bash Benchmarks/reading-repeat/run.sh` for the interleaved reading comparison. The macOS EvenLinesCacheTests compare layout sizes and exercise invalidation.
+
+### Experiments kept on separate local branches
+
+| Commit | Evidence | Reason for keeping separate |
+|---|---|---|
+| `c3b79f7` | Two overlapping profile requests became one. Mock elapsed time went from 104.2 to 103.8 ms. | Extra cancellation and sign-in coordination for little timing benefit. |
+| `cb27519` | Main-thread CPU per playback tick fell from 173.1 to 123.5 µs in a hidden window. | Saves about 0.25 ms per second at five ticks per second. Live scrubbing and VoiceOver remain unverified. |
+| `16decff` | Reopening the same 132 px cover reduced color work from 171 to 3.54 µs. Cold measurement rose from 208.5 to 235.8 µs. | The cache requires the exact same image instance and cannot detect every in-place pixel change. |
+
+Those isolated prototypes have individual harnesses on their branches. They were excluded from the integrated builds and tests.
