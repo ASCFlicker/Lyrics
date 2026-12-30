@@ -35,8 +35,10 @@ final class LyricsPiPController: NSObject, ObservableObject {
     private var tickTask: Task<Void, Never>?
     /// The song the window's progress bar was last set up for.
     private var timelineTrackID: String?
-    /// How many source views are on screen; the window can start from any of them.
-    private var visibleSources = 0
+    private var sources = LyricsPiPSources()
+    /// Bridges a button tap to AVKit's will-start or failure callback. Automatic starts
+    /// go straight to will-start, where isActive takes over through the end of restore.
+    private var isStarting = false
     private var keepAlive: AVAudioPlayer?
     private var interruptionObserver: (any NSObjectProtocol)?
     private var cancellables = Set<AnyCancellable>()
@@ -115,7 +117,9 @@ final class LyricsPiPController: NSObject, ObservableObject {
         guard let pictureInPicture else { return }
         if pictureInPicture.isPictureInPictureActive {
             pictureInPicture.stopPictureInPicture()
-        } else {
+        } else if !isStarting, !isActive {
+            isStarting = true
+            startTicking()
             forcesDraw = true
             tick()
             pictureInPicture.startPictureInPicture()
@@ -143,15 +147,20 @@ final class LyricsPiPController: NSObject, ObservableObject {
 
     /// A source view came on screen: get the window ready to start, from the button or when the
     /// app leaves the screen.
-    fileprivate func sourceAppeared() {
-        visibleSources += 1
+    fileprivate func sourceAppeared(_ id: UUID, visible: Bool) {
+        sources.appeared(id, visible: visible)
         setUpIfNeeded()
-        activateAudioSession()
-        startTicking()
+        if pictureInPicture != nil { activateAudioSession() }
+        updateTicking()
     }
 
-    fileprivate func sourceDisappeared() {
-        visibleSources = max(0, visibleSources - 1)
+    fileprivate func setSourceVisible(_ visible: Bool, for id: UUID) {
+        sources.setVisible(visible, for: id)
+        updateTicking()
+    }
+
+    fileprivate func sourceDisappeared(_ id: UUID) {
+        sources.disappeared(id)
         stopIfIdle()
     }
 
@@ -173,11 +182,19 @@ final class LyricsPiPController: NSObject, ObservableObject {
         pictureInPicture = controller
     }
 
-    /// Stops drawing once neither the window nor a source view is showing.
-    private func stopIfIdle() {
-        guard visibleSources == 0, !isActive else { return }
+    private func updateTicking() {
+        if sources.needsFrames(isStarting: isStarting, isActive: isActive) {
+            startTicking()
+            return
+        }
         tickTask?.cancel()
         tickTask = nil
+    }
+
+    /// Only unmounting a source or closing the window can release the audio session.
+    private func stopIfIdle() {
+        updateTicking()
+        guard tickTask == nil, sources.isEmpty, pictureInPicture != nil else { return }
         stopKeepAlive()
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
@@ -431,6 +448,7 @@ final class LyricsPiPController: NSObject, ObservableObject {
     }()
 
     private func windowStarted() {
+        isStarting = false
         isActive = true
         pauseHold.windowOpened()
         // Keep the lyrics in step with Spotify while the app is off screen.
@@ -452,6 +470,7 @@ final class LyricsPiPController: NSObject, ObservableObject {
     }
 
     private func windowStopped() {
+        isStarting = false
         isActive = false
         pauseHold.windowClosing()
         SpotifyPlayerService.shared.keepsPollingInBackground = false
@@ -533,6 +552,7 @@ extension LyricsPiPController: AVPictureInPictureSampleBufferPlaybackDelegate {
 
     nonisolated func pictureInPictureController(_ controller: AVPictureInPictureController, didTransitionToRenderSize newRenderSize: CMVideoDimensions) {
         MainActor.assumeIsolated {
+            guard tickTask != nil else { return }
             forcesDraw = true
             tick()
         }
@@ -635,15 +655,29 @@ struct LyricsPiPButton: View {
 /// The view Picture in Picture floats the lyrics from, which has to be on screen to start it.
 /// The glass button carries it; with the button in a toolbar, it goes elsewhere on the screen.
 struct LyricsPiPLayerHost: View {
-    @ObservedObject private var controller = LyricsPiPController.shared
+    @Environment(AppNavigation.self) private var navigation: AppNavigation?
+    @State private var id = UUID()
+    private let controller = LyricsPiPController.shared
+
+    private var hostsLayer: Bool {
+        #if DEBUG
+        // Explicit frame dumps also run on simulators without PiP.
+        if UserDefaults.standard.string(forKey: "PiPFrameDump") != nil { return true }
+        #endif
+        return AVPictureInPictureController.isPictureInPictureSupported()
+    }
 
     var body: some View {
-        LyricsPiPSourceView()
-            .frame(width: 2, height: 2)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-            .onAppear { controller.sourceAppeared() }
-            .onDisappear { controller.sourceDisappeared() }
+        if hostsLayer {
+            let visible = navigation?.isNowPlayingShowing ?? true
+            LyricsPiPSourceView()
+                .frame(width: 2, height: 2)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+                .onAppear { controller.sourceAppeared(id, visible: visible) }
+                .onChange(of: visible) { controller.setSourceVisible(visible, for: id) }
+                .onDisappear { controller.sourceDisappeared(id) }
+        }
     }
 }
 #endif
