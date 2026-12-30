@@ -95,7 +95,7 @@ private final class LayerPlace {
 }
 
 /// The content of a `LayerLook`, which is the same however far it has stepped back.
-private struct LayeredContent<Content: View, ID: Equatable>: NSViewRepresentable, Equatable {
+private struct LayeredContent<Content: View, ID: Equatable>: View, Equatable {
     let place: LayerPlace
     /// The look it comes with.
     let first: (look: StepBack, isMirrored: Bool)
@@ -103,6 +103,18 @@ private struct LayeredContent<Content: View, ID: Equatable>: NSViewRepresentable
     let content: Content
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id && lhs.place === rhs.place }
+
+    var body: some View {
+        // It has its size from here, so a line that's far off needs nothing more yet.
+        content.hidden().overlay { LayerHost(place: place, first: first, id: id, content: content) }
+    }
+}
+
+private struct LayerHost<Content: View, ID: Equatable>: NSViewRepresentable {
+    let place: LayerPlace
+    let first: (look: StepBack, isMirrored: Bool)
+    let id: ID
+    let content: Content
 
     @MainActor
     final class Coordinator {
@@ -113,27 +125,21 @@ private struct LayeredContent<Content: View, ID: Equatable>: NSViewRepresentable
 
     func makeNSView(context: Context) -> LayerLookView {
         context.coordinator.shown = (id, TextEnvironment(context.environment))
-        let view = LayerLookView(hosting: NSHostingController(rootView: root(context.environment)))
+        let view = LayerLookView(root(context.environment))
         view.show(first.look, isMirrored: first.isMirrored, motion: nil)
         place.view = view
         return view
     }
 
     func updateNSView(_ view: LayerLookView, context: Context) {
-        rebuild(view, context)
-    }
-
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: LayerLookView, context: Context) -> CGSize? {
-        // It may be asked for before the update that brings it.
-        rebuild(nsView, context)
-        return nsView.hosting.sizeThatFits(in: CGSize(width: proposal.width ?? .greatestFiniteMagnitude, height: .greatestFiniteMagnitude))
-    }
-
-    private func rebuild(_ view: LayerLookView, _ context: Context) {
         let new = (id: id, environment: TextEnvironment(context.environment))
         guard let old = context.coordinator.shown, old != new else { return }
         context.coordinator.shown = new
-        view.hosting.rootView = root(context.environment)
+        view.root = root(context.environment)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: LayerLookView, context: Context) -> CGSize? {
+        proposal.replacingUnspecifiedDimensions()
     }
 
     private func root(_ environment: EnvironmentValues) -> AnyView {
@@ -159,36 +165,43 @@ struct TextEnvironment: Equatable {
 }
 
 final class LayerLookView: NSView {
-    let hosting: NSHostingController<AnyView>
+    /// What it shows, once it's filled.
+    var root: AnyView {
+        didSet { hosting?.rootView = root }
+    }
+    private(set) var hosting: NSHostingView<AnyView>?
+    private var size = CGSize.zero
     private var look: StepBack?
     private var isMirrored = false
     private var scaling: Course?
     private var fading: Course?
 
-    init(hosting: NSHostingController<AnyView>) {
-        self.hosting = hosting
+    init(_ root: AnyView) {
+        self.root = root
         super.init(frame: .zero)
-        hosting.sizingOptions = []
-        hosting.sceneBridgingOptions = []
-        (hosting.view as? NSHostingView<AnyView>)?.safeAreaRegions = []
         wantsLayer = true
-        // `layout` has it in its place. The constraints it would get for that instead have SwiftUI take the line's
-        // size for another, and lay out the whole list again.
-        hosting.view.translatesAutoresizingMaskIntoConstraints = false
     }
 
     required init?(coder: NSCoder) { nil }
 
     override var isFlipped: Bool { true }
 
-    /// The content is in the window. That takes much of the time a song's lines need to come up, so the ones far
-    /// from what's on screen get theirs a moment later. See `LayerFiller`.
-    var isFilled: Bool { hosting.view.superview != nil }
+    /// It has its content. Making that takes much of the time a song's lines need to come up, so the ones that
+    /// can't be seen yet get theirs a moment later. See `LayerFiller`.
+    var isFilled: Bool { hosting != nil }
 
     func fill() {
         guard !isFilled else { return }
-        addSubview(hosting.view)
-        needsLayout = true
+        let hosting = NSHostingView(rootView: root)
+        hosting.sizingOptions = []
+        hosting.sceneBridgingOptions = []
+        hosting.safeAreaRegions = []
+        // `layout` has it in its place. The constraints it would get for that instead have SwiftUI take the line's
+        // size for another, and lay out the whole list again.
+        hosting.translatesAutoresizingMaskIntoConstraints = false
+        hosting.frame = bounds
+        self.hosting = hosting
+        addSubview(hosting)
     }
 
     /// How far it is from what's seen of the list, or was before the list went on by `way`, in screenfuls.
@@ -199,8 +212,8 @@ final class LayerLookView: NSView {
         return max(seen.minY - frame.maxY, frame.minY - seen.maxY, 0) / max(clip.bounds.height, 1)
     }
 
-    /// Whether it may be seen before `LayerFiller` gets to it.
-    func isNear(along way: CGFloat = 0) -> Bool { distance(along: way).map { $0 < 1 } ?? true }
+    /// Whether it's seen, or is within so many screenfuls of that.
+    func isNear(_ screens: CGFloat, along way: CGFloat = 0) -> Bool { distance(along: way).map { $0 <= screens } ?? true }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
@@ -215,10 +228,11 @@ final class LayerLookView: NSView {
     override func layout() {
         super.layout()
         // Only now does it have its place.
-        if !isFilled { isNear() ? fill() : LayerFiller.shared.add(self) }
-        let old = hosting.view.frame.size, new = bounds.size
+        if !isFilled { isNear(0.1) ? fill() : LayerFiller.shared.add(self) }
+        let old = size, new = bounds.size
         guard old != new else { return }
-        hosting.view.frame = bounds
+        size = new
+        hosting?.frame = bounds
         guard let layer else { return }
         withoutActions { layer.sublayerTransform = transform }
         // On its way still, it goes on along the edge that's there now.
@@ -313,7 +327,8 @@ final class LayerFiller {
     /// The ones near what's seen of the list, or near `way`, which it glides along to get there.
     func fillNear(_ list: NSScrollView?, along way: CGFloat = 0) {
         guard !isEmpty, let list else { return }
-        fill { $0.enclosingScrollView === list && $0.isNear(along: way) }
+        // Further than it goes at a time, as a quick scroll may be drawn ahead of this.
+        fill { $0.enclosingScrollView === list && $0.isNear(0.5, along: way) }
     }
 
     /// The nearest ones, in much less than a frame's time.

@@ -11,7 +11,7 @@ struct LayerLookTests {
     private static let next = StepBack(opacity: 0.4, scale: 0.8, anchor: 1)
 
     private func makeView(in window: NSWindow? = nil) throws -> (LayerLookView, CALayer) {
-        let view = LayerLookView(hosting: NSHostingController(rootView: AnyView(Text("Porch light"))))
+        let view = LayerLookView(AnyView(Text("Porch light")))
         view.frame = CGRect(x: 0, y: 0, width: 200, height: 100)
         window?.contentView?.addSubview(view)
         view.layoutSubtreeIfNeeded()
@@ -53,7 +53,7 @@ struct LayerLookTests {
         view.frame.size = CGSize(width: 300, height: 60)
         view.layoutSubtreeIfNeeded()
         expect(seen(CGPoint(x: 0, y: 60), in: view, layer), CGPoint(x: 0, y: 60))
-        #expect(view.hosting.view.frame.size == CGSize(width: 300, height: 60))
+        #expect(view.hosting?.frame.size == CGSize(width: 300, height: 60))
     }
 
     @Test func aChangeIsAnimatedOnlyWithAMotion() throws {
@@ -120,7 +120,7 @@ struct LayerLookTests {
         window.contentView?.wantsLayer = true
         window.contentView?.addSubview(list)
         let views = (0..<rows).map { row in
-            let view = LayerLookView(hosting: NSHostingController(rootView: AnyView(Text("Porch light \(row)"))))
+            let view = LayerLookView(AnyView(Text("Porch light \(row)")))
             view.frame = CGRect(x: 0, y: row * 100, width: 200, height: 100)
             content.addSubview(view)
             return view
@@ -137,12 +137,12 @@ struct LayerLookTests {
     @Test func linesFarOffAreFilledBeforeTheListGetsThere() {
         let (window, list, views) = makeList(rows: 60)
         defer { window.close() }
-        #expect(filled(views) == Array(0..<6))
+        #expect(filled(views) == Array(0..<4))
         // In the same pass, so that none is seen empty.
         list.contentView.setBoundsOrigin(CGPoint(x: 0, y: 3000))
-        #expect(filled(views) == Array(0..<6) + Array(27..<36))
+        #expect(filled(views) == Array(0..<4) + Array(28..<35))
         window.contentView?.layoutSubtreeIfNeeded()
-        #expect(views[30].hosting.view.frame == views[30].bounds)
+        #expect(views[30].hosting?.frame == views[30].bounds)
     }
 
     /// The list is there at once, but is seen going past the lines on the way.
@@ -153,7 +153,7 @@ struct LayerLookTests {
         glide.attach(to: list)
         try #require(glide.isReady)
         glide.jump(by: 3000, Spring(response: 0.6, dampingRatio: 0.9)) { list.contentView.setBoundsOrigin(CGPoint(x: 0, y: 3000)) }
-        #expect(filled(views) == Array(0..<36))
+        #expect(filled(views) == Array(0..<35))
     }
 
     @Test func allTheLinesAreFilledInTheEnd() async throws {
@@ -162,7 +162,7 @@ struct LayerLookTests {
         for _ in 0..<200 where filled(views).count < 30 { try await Task.sleep(for: .milliseconds(20)) }
         #expect(filled(views).count == 30)
         window.contentView?.layoutSubtreeIfNeeded()
-        #expect(views.allSatisfy { $0.hosting.view.frame == $0.bounds })
+        #expect(views.allSatisfy { $0.hosting?.frame == $0.bounds })
     }
 
     // MARK: In SwiftUI
