@@ -73,6 +73,66 @@ struct EvenLinesCacheTests {
         }
     }
 
+    /// As `EvenLines` had it, with the hidden words given all of its room.
+    private struct Roomy: Layout {
+        let lines = EvenLines()
+        func makeCache(subviews: Subviews) -> EvenLines.Cache { lines.makeCache(subviews: subviews) }
+        func updateCache(_ cache: inout EvenLines.Cache, subviews: Subviews) { lines.updateCache(&cache, subviews: subviews) }
+        func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout EvenLines.Cache) -> CGSize {
+            lines.sizeThatFits(proposal: proposal, subviews: subviews, cache: &cache)
+        }
+        func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout EvenLines.Cache) {
+            for text in subviews { text.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size)) }
+        }
+    }
+
+    /// The hidden words take no room, and leave the line where it was.
+    @Test(arguments: [LayoutDirection.leftToRight, .rightToLeft])
+    func hiddenWordsDoNotReachOut(direction: LayoutDirection) throws {
+        let lines = Self.sampleLines + ["שלום עולם, הלילה הזה ארוך מאוד ואין לו סוף", "", "Supercalifragilisticexpialidocious nights"]
+        func list(_ layout: some Layout, width: CGFloat) -> (CGFloat, Data) {
+            let list = NSHostingView(rootView: ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(lines, id: \.self) { line in
+                        layout {
+                            Text(line.typeset)
+                            Text(line.typeset.wordRows).hidden()
+                        }
+                        .font(PlayerStyle.sung(size: 32))
+                    }
+                }
+                .foregroundStyle(.black)
+            }.environment(\.layoutDirection, direction))
+            list.frame = CGRect(x: 0, y: 0, width: width, height: 1400)
+            let window = NSWindow(contentRect: list.frame, styleMask: .borderless, backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = list
+            list.layoutSubtreeIfNeeded()
+            func scroller(_ view: NSView) -> NSScrollView? { view as? NSScrollView ?? view.subviews.lazy.compactMap(scroller).first }
+            let picture = list.bitmapImageRepForCachingDisplay(in: list.bounds)
+            if let picture { list.cacheDisplay(in: list.bounds, to: picture) }
+            return (scroller(list)?.documentView?.frame.height ?? 0, Data(bytes: picture?.bitmapData ?? .allocate(capacity: 0), count: (picture?.bytesPerRow ?? 0) * (picture?.pixelsHigh ?? 0)))
+        }
+        for width: CGFloat in [220, 340, 480] {
+            let (height, picture) = list(EvenLines(), width: width), (roomyHeight, roomy) = list(Roomy(), width: width)
+            #expect(height == roomyHeight && height > 100)
+            #expect(picture == roomy && picture.contains { $0 != 0 })
+        }
+    }
+
+    /// Two views with the same line measure it once, however long the app runs.
+    @Test func sizesAreSharedButBounded() {
+        let known = EvenLines.Known()
+        func key(_ text: String) -> EvenLines.CacheKey {
+            .init(text: text, size: 32, dynamicTypeSize: .large, legibilityWeight: nil, displayScale: 2, locale: .current, layoutDirection: .leftToRight)
+        }
+        known.note(CGSize(width: 90, height: 40), of: key("a"), in: 100)
+        #expect(known.size(of: key("a"), in: 100) == CGSize(width: 90, height: 40))
+        #expect(known.size(of: key("a"), in: 101) == nil && known.size(of: key("b"), in: 100) == nil)
+        for width in 0..<3000 { known.note(.zero, of: key("c"), in: CGFloat(width)) }
+        #expect(known.count <= EvenLines.Known.limit)
+    }
+
     @Test func keyedEvenLinesInvalidatesWhenTextOrSizeChanges() {
         let short = "Turn it up"
         let long = "If the stars forget our names, we'll write them in the sky with chalk and gasoline".typeset
