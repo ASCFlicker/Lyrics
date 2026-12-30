@@ -270,6 +270,9 @@ private struct SearchResultsList: View {
 struct SearchCategoryView: View {
     let loader: SearchCategoryLoader
     @Environment(\.miniPlayerHeight) private var miniPlayerHeight
+    @ObservedObject private var auth = SpotifyAuthService.shared
+    // One search page fits in a single check. Start it without waiting for more rows.
+    @State private var likeChecks = LikeCheckBatcher(delay: .zero)
 
     var body: some View {
         Group {
@@ -292,18 +295,22 @@ struct SearchCategoryView: View {
         }
         .navigationTitle(loader.type.title)
         .task { await loader.loadIfNeeded() }
-        .task(id: SongQuickActions.urisToCheck(in: loader.items)) {
-            await SongQuickActions.checkLikes(SongQuickActions.urisToCheck(in: loader.items))
-        }
     }
 
     private var list: some View {
-        List {
-            ForEach(Array(loader.items.enumerated()), id: \.element.id) { index, item in
-                SearchResultRow(item: item) { SearchHistory.shared.add(loader.query) }
+        let signIn = auth.currentSignIn
+        return List {
+            ForEach(LibraryRows(items: loader.items, id: \.id)) { entry in
+                SearchResultRow(item: entry.item) { SearchHistory.shared.add(loader.query) }
                     .browseRow()
                     // Keep the page request running when the row scrolls out of view.
-                    .onAppear { Task { await loader.loadMore(after: index) } }
+                    .onAppear { Task { await loader.loadMore(after: entry.index) } }
+                    .task(id: signIn) {
+                        guard signIn == auth.currentSignIn else { return }
+                        SpotifyAPI.$expectedSignIn.withValue(signIn) {
+                            Self.checkLikes(at: entry.index, in: loader.items, using: likeChecks)
+                        }
+                    }
             }
             LibraryPagingRow(isLoading: loader.isLoadingMore, hasFailed: loader.stoppedShort == .failed, hasPaused: loader.stoppedShort == .nothingNew) {
                 Task { await loader.loadMore() }
@@ -312,6 +319,14 @@ struct SearchCategoryView: View {
         .contentMargins(.bottom, PlayerStyle.inset + miniPlayerHeight, for: .scrollContent)
         .fadesAboveMiniPlayer()
         .browseList()
+    }
+
+    static func checkLikes(at index: Int, in items: [SearchItem], using batcher: LikeCheckBatcher) {
+        guard items.indices.contains(index), case .track(let track) = items[index] else { return }
+        batcher.rowAppeared(track, nearby: LikeCheckBatcher.songs(around: index, count: items.count) {
+            guard case .track(let song) = items[$0] else { return nil }
+            return song
+        })
     }
 }
 
