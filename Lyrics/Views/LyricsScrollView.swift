@@ -1007,7 +1007,8 @@ private struct LyricLineView: View {
         /// The same as on the iPhone, where SwiftUI does it.
         static func motion(from old: Moment, to new: Moment) -> StepMotion? {
             if old.offset != new.offset {
-                return !new.isScrubbing ? .spring(Spring(response: 0.5, dampingRatio: 0.85)) : .curve(.easeOut, new.offset == 0 ? 0.02 : 0.1)
+                if new.isScrubbing { return new.offset == 0 ? .scrubToLine : .curve(.easeOut, 0.1) }
+                return .spring(Spring(response: 0.5, dampingRatio: 0.85))
             }
             if old.isScrubbing != new.isScrubbing { return .curve(.easeOut, 0.2) }
             if old.isBrowsing != new.isBrowsing { return new.isBrowsing ? .curve(.easeOut, 0.25) : .curve(.easeInEaseOut, 0.4) }

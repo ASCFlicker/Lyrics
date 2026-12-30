@@ -13,6 +13,8 @@ struct StepBack: Equatable {
 enum StepMotion: Equatable {
     case spring(Spring)
     case curve(CAMediaTimingFunctionName, TimeInterval)
+    /// A scrub lights the new line almost at once, while its size changes at the usual pace.
+    case scrubToLine
 
     /// `velocity` is in ways per second, from where it is to where it's going.
     func animation(_ keyPath: String, velocity: Double) -> CABasicAnimation {
@@ -31,6 +33,9 @@ enum StepMotion: Equatable {
             animation.timingFunction = CAMediaTimingFunction(name: name)
             animation.duration = duration
             return animation
+        case .scrubToLine:
+            let curve: Self = keyPath == "opacity" ? .curve(.linear, 0.02) : .curve(.easeOut, 0.1)
+            return curve.animation(keyPath, velocity: velocity)
         }
     }
 }

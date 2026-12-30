@@ -68,6 +68,16 @@ struct LayerLookTests {
         #expect(layer.animationKeys() == nil)
     }
 
+    @Test func scrubbingLightsTheLineBeforeItFinishesGrowing() throws {
+        let (view, layer) = try makeView()
+        view.show(Self.next, isMirrored: false, motion: nil)
+        view.show(Self.sung, isMirrored: false, motion: .scrubToLine)
+        let fade = try #require(layer.animation(forKey: "fade"))
+        let scale = try #require(layer.animation(forKey: "scale"))
+        #expect(fade.duration == 0.02)
+        #expect(scale.duration == 0.1)
+    }
+
     /// Sent back halfway, it slows down and turns, instead of standing still at once.
     @Test func itKeepsItsSpeedWhenSentElsewhere() throws {
         let there = Course(from: 0, to: 1, after: nil, motion: Self.spring, now: 0)
