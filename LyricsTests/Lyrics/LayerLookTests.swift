@@ -71,7 +71,7 @@ struct LayerLookTests {
     /// Sent back halfway, it slows down and turns, instead of standing still at once.
     @Test func itKeepsItsSpeedWhenSentElsewhere() throws {
         let there = Course(from: 0, to: 1, after: nil, motion: Self.spring, now: 0)
-        #expect(there.animation("opacity")?.value(forKey: "initialVelocity") as? Double == 0)
+        #expect(there.animation("opacity").value(forKey: "initialVelocity") as? Double == 0)
         let spring = Spring(response: 0.5, dampingRatio: 0.85)
         let speed = spring.velocity(target: 1.0, time: 0.1)
         #expect(speed > 1)
@@ -79,9 +79,33 @@ struct LayerLookTests {
         let back = Course(from: halfway, to: 0, after: there, motion: Self.spring, now: 0.1)
         #expect(abs(back.velocity - speed) < 0.0001)
         // Away from where it's going now.
-        let velocity = try #require(back.animation("opacity")?.value(forKey: "initialVelocity") as? Double)
+        let velocity = try #require(back.animation("opacity").value(forKey: "initialVelocity") as? Double)
         #expect(abs(velocity + speed / halfway) < 0.0001)
-        #expect(Course(from: 1, to: 1, after: back, motion: Self.spring, now: 9).animation("opacity") == nil)
+        #expect(Course(from: 1, to: 1, after: back, motion: Self.spring, now: 9).animation("opacity").value(forKey: "initialVelocity") as? Double == 0)
+    }
+
+    /// From the lines to come to the sung ones at once, as in a seek: as small, but toward its other edge.
+    @Test func itMovesFromOneEdgeToTheOther() throws {
+        let (view, layer) = try makeView()
+        view.show(Self.next, isMirrored: false, motion: nil)
+        let from = layer.sublayerTransform
+        view.show(StepBack(opacity: 0.4, scale: 0.8, anchor: 0), isMirrored: false, motion: Self.spring)
+        let scale = try #require(layer.animation(forKey: "scale") as? CABasicAnimation)
+        #expect(CATransform3DEqualToTransform(try #require(scale.fromValue as? CATransform3D), from))
+        expect(seen(.zero, in: view, layer), .zero)
+    }
+
+    /// A line that wraps on its way goes on along the edge it has now.
+    @Test func itsWayFollowsItsSize() throws {
+        let (view, layer) = try makeView()
+        view.show(Self.next, isMirrored: false, motion: nil)
+        view.show(Self.sung, isMirrored: false, motion: Self.spring)
+        view.frame.size.height = 200
+        view.layoutSubtreeIfNeeded()
+        let scale = try #require(layer.animation(forKey: "scale") as? CABasicAnimation)
+        layer.sublayerTransform = try #require(scale.fromValue as? CATransform3D)
+        expect(seen(CGPoint(x: 0, y: 200), in: view, layer), CGPoint(x: 0, y: 200))
+        #expect(scale.beginTime > 0)
     }
 }
 #endif

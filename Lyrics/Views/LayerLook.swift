@@ -12,7 +12,7 @@ struct StepBack: Equatable {
 /// How it gets there.
 enum StepMotion: Equatable {
     case spring(Spring)
-    case easeOut(TimeInterval)
+    case curve(CAMediaTimingFunctionName, TimeInterval)
 
     /// `velocity` is in ways per second, from where it is to where it's going.
     func animation(_ keyPath: String, velocity: Double) -> CABasicAnimation {
@@ -26,9 +26,9 @@ enum StepMotion: Equatable {
             // Until there's less than a thousandth left of it.
             animation.duration = 14 * spring.mass / spring.damping
             return animation
-        case .easeOut(let duration):
+        case .curve(let name, let duration):
             let animation = CABasicAnimation(keyPath: keyPath)
-            animation.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            animation.timingFunction = CAMediaTimingFunction(name: name)
             animation.duration = duration
             return animation
         }
@@ -56,9 +56,9 @@ struct Course {
         return spring.velocity(target: to - from, initialVelocity: velocity, time: max(0, now - start))
     }
 
-    func animation(_ keyPath: String) -> CABasicAnimation? {
+    func animation(_ keyPath: String) -> CABasicAnimation {
         let way = to - from
-        return abs(way) < 0.0005 ? nil : motion.animation(keyPath, velocity: velocity / way)
+        return motion.animation(keyPath, velocity: abs(way) < 0.0005 ? 0 : velocity / way)
     }
 }
 
@@ -66,9 +66,9 @@ struct Course {
 /// `content` is built again only as `id` changes, or the environment that text goes by.
 struct LayerLook<Content: View, ID: Equatable, Moment: Equatable>: NSViewRepresentable {
     let look: StepBack
-    let motion: StepMotion
-    /// Another look that comes with another moment is moved to, as is one that comes with an animation.
     let moment: Moment
+    /// How another look that comes with another moment is moved to. Any other is there at once.
+    let motion: (_ old: Moment, _ new: Moment) -> StepMotion?
     let id: ID
     @ViewBuilder let content: Content
 
@@ -86,18 +86,26 @@ struct LayerLook<Content: View, ID: Equatable, Moment: Equatable>: NSViewReprese
     }
 
     func updateNSView(_ view: LayerLookView, context: Context) {
-        let new = (id: id, environment: TextEnvironment(context.environment))
-        if let old = context.coordinator.shown, old != new {
-            context.coordinator.shown = new
-            view.hosting.rootView = root(context.environment)
-        }
-        let moves = context.coordinator.moment != moment || context.transaction.animation != nil
+        rebuild(view, context)
+        let old = context.coordinator.moment
         context.coordinator.moment = moment
-        view.show(look, isMirrored: new.environment.direction == .rightToLeft, motion: moves ? motion : nil)
+        view.show(
+            look, isMirrored: context.environment.layoutDirection == .rightToLeft,
+            motion: old.flatMap { $0 == moment ? nil : motion($0, moment) }
+        )
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: LayerLookView, context: Context) -> CGSize? {
-        nsView.hosting.sizeThatFits(in: CGSize(width: proposal.width ?? .greatestFiniteMagnitude, height: .greatestFiniteMagnitude))
+        // It may be asked for before the update that brings it.
+        rebuild(nsView, context)
+        return nsView.hosting.sizeThatFits(in: CGSize(width: proposal.width ?? .greatestFiniteMagnitude, height: .greatestFiniteMagnitude))
+    }
+
+    private func rebuild(_ view: LayerLookView, _ context: Context) {
+        let new = (id: id, environment: TextEnvironment(context.environment))
+        guard let old = context.coordinator.shown, old != new else { return }
+        context.coordinator.shown = new
+        view.hosting.rootView = root(context.environment)
     }
 
     private func root(_ environment: EnvironmentValues) -> AnyView {
@@ -133,6 +141,7 @@ final class LayerLookView: NSView {
         self.hosting = hosting
         super.init(frame: .zero)
         hosting.sizingOptions = []
+        hosting.sceneBridgingOptions = []
         (hosting.view as? NSHostingView<AnyView>)?.safeAreaRegions = []
         wantsLayer = true
         addSubview(hosting.view)
@@ -149,9 +158,20 @@ final class LayerLookView: NSView {
 
     override func layout() {
         super.layout()
-        guard hosting.view.frame != bounds else { return }
+        let old = hosting.view.frame.size, new = bounds.size
+        guard old != new else { return }
         hosting.view.frame = bounds
-        withoutActions { layer?.sublayerTransform = transform }
+        guard let layer else { return }
+        withoutActions { layer.sublayerTransform = transform }
+        // On its way still, it goes on along the edge that's there now.
+        if old.width > 0, old.height > 0, let scaling, var from = (layer.animation(forKey: "scale") as? CABasicAnimation)?.fromValue as? CATransform3D {
+            from.m41 *= new.width / old.width
+            from.m42 *= new.height / old.height
+            let scale = scaling.animation("sublayerTransform")
+            scale.fromValue = from
+            scale.beginTime = layer.convertTime(scaling.start, from: nil)
+            layer.add(scale, forKey: "scale")
+        }
     }
 
     /// Goes to `look` from wherever it's seen now, or is there at once without a `motion`.
@@ -175,14 +195,12 @@ final class LayerLookView: NSView {
         let scaling = Course(from: from.transform.m11, to: look.scale, after: scaling, motion: motion, now: now)
         let fading = Course(from: Double(from.opacity), to: look.opacity, after: fading, motion: motion, now: now)
         (self.scaling, self.fading) = (scaling, fading)
-        if let animation = scaling.animation("sublayerTransform") {
-            animation.fromValue = from.transform
-            layer.add(animation, forKey: "scale")
-        }
-        if let animation = fading.animation("opacity") {
-            animation.fromValue = from.opacity
-            layer.add(animation, forKey: "fade")
-        }
+        let scale = scaling.animation("sublayerTransform"), fade = fading.animation("opacity")
+        scale.fromValue = from.transform
+        fade.fromValue = from.opacity
+        // From an edge to the other too, at the same size. One that has nowhere to go still ends the one before it.
+        layer.add(scale, forKey: "scale")
+        layer.add(fade, forKey: "fade")
     }
 
     /// Scaled toward the leading edge, whatever AppKit has the layer's own anchor at.

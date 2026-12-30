@@ -63,5 +63,16 @@ struct LyricRowTests {
         #expect(await window.press("Porch light, Reading"))
         #expect(picked == 1)
     }
+
+    @Test func aTranslationOnItsWayIsReadAsSuch() async {
+        var values = values
+        values.isTranslating = true
+        let window = await HostedWindow(size: CGSize(width: 400, height: 200), readsAccessibility: true) {
+            LyricRow(values: values, space: Self.space, hold: hold, visibleLines: visibleLines, select: { _ in }, place: { _ in })
+                .coordinateSpace(Self.space)
+        }
+        defer { window.close() }
+        #expect(window.elements.map(\.label) == ["Porch light, Translating"])
+    }
     #endif
 }

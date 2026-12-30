@@ -13,10 +13,24 @@ final class ScrollGlide {
 
     private weak var scroller: Scroller?
     private var observation: Any?
+    #if os(macOS)
+    private var clicks: Any? {
+        didSet { if let oldValue { NSEvent.removeMonitor(oldValue) } }
+    }
+    #endif
     private var y: CGFloat = 0
     /// How far the list is about to jump, how that's to look, and until when a change can be it.
     private var pending: (distance: CGFloat, spring: Spring, deadline: ContinuousClock.Instant)?
     private var jumps = 0
+    /// Of the glides that may still be on their way, and how they go.
+    private var keys: [String] = []
+    private var spring: Spring?
+
+    #if os(macOS)
+    var clip: NSClipView? { scroller?.contentView }
+
+    isolated deinit { clicks = nil }
+    #endif
 
     /// Without its layer, the list has to scroll in the usual way.
     var isReady: Bool { layer?.superlayer != nil }
@@ -50,14 +64,64 @@ final class ScrollGlide {
         return -insets.top...max(-insets.top, size + insets.bottom - height)
     }
 
-    /// A finger has the list, and whatever it does is no jump.
-    func cancel() { pending = nil }
+    /// A finger has the list: it stays where it's seen, and whatever moves it next is no jump.
+    func settle() {
+        pending = nil
+        let remaining = remaining
+        stop()
+        if abs(remaining) > 0.5 { move(by: remaining) }
+    }
+
+    /// There's something else to show, right where the list is.
+    func stop() {
+        pending = nil
+        for key in keys { layer?.removeAnimation(forKey: key) }
+        keys = []
+    }
+
+    /// Scrolls without anything to see on the way.
+    private func move(by distance: CGFloat) {
+        guard let scroller else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        #if os(macOS)
+        let clip = scroller.contentView
+        clip.setBoundsOrigin(CGPoint(x: clip.bounds.origin.x, y: clip.bounds.origin.y + distance))
+        scroller.reflectScrolledClipView(clip)
+        #else
+        scroller.contentOffset.y += distance
+        #endif
+        CATransaction.commit()
+    }
+
+    #if os(macOS)
+    /// For a click to find what's seen under it, a menu included, the list is there while it's handed out.
+    /// Then it goes on, from there to where it was going.
+    func letClickThrough() {
+        let remaining = remaining
+        guard abs(remaining) > 0.5, let spring else { return }
+        settle()
+        // SwiftUI looks for what's under a click by the scroll offset it last laid out.
+        if let root = scroller?.window?.contentView {
+            root.needsLayout = true
+            root.layoutSubtreeIfNeeded()
+        }
+        RunLoop.main.perform(inModes: [.common]) { [weak self] in
+            MainActor.assumeIsolated {
+                self?.jump(by: -remaining, spring) { self?.move(by: -remaining) }
+            }
+        }
+    }
+    #endif
 
     func attach(to scroller: Scroller?) {
         guard scroller !== self.scroller else { return }
         observation = nil
-        pending = nil
+        stop()
         self.scroller = scroller
+        #if os(macOS)
+        clicks = nil
+        #endif
         guard let scroller else { return }
         // Both tell of a change as it's made, so the spring starts in the same frame.
         #if os(macOS)
@@ -69,6 +133,10 @@ final class ScrollGlide {
         ) { [weak self, weak clip] _ in
             MainActor.assumeIsolated { if let clip { self?.moved(to: clip.bounds.origin.y) } }
         })
+        clicks = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] event in
+            MainActor.assumeIsolated { if event.window != nil, event.window === self?.scroller?.window { self?.letClickThrough() } }
+            return event
+        }
         #else
         y = scroller.contentOffset.y
         observation = scroller.observe(\.contentOffset) { [weak self] scroller, _ in
@@ -92,7 +160,10 @@ final class ScrollGlide {
         guard let pending, let layer, change / pending.distance > 0.5 else { return }
         self.pending = nil
         guard .now < pending.deadline else { return }
-        layer.add(Self.animation(from: -change, spring: pending.spring), forKey: "glide \(jumps)")
+        let key = "glide \(jumps)"
+        keys = keys.filter { layer.animation(forKey: $0) != nil } + [key]
+        spring = pending.spring
+        layer.add(Self.animation(from: -change, spring: pending.spring), forKey: key)
     }
 
     /// On top of the offset the list has, and of any glide that isn't over yet, whose speed it keeps that way.

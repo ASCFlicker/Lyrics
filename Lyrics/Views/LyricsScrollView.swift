@@ -108,8 +108,12 @@ struct LyricsScrollView: View {
         var y: CGFloat = 0
         /// How much of the lyrics shows.
         var height: CGFloat = 0
-        /// What the lines had made room for when the lyrics last went to one.
-        var instrumentalBreak: InstrumentalBreak?
+    }
+
+    /// What the lyrics follow, together, as the lines make room for the one while the list goes to the other.
+    private struct Sung: Equatable {
+        let lines: Range<Int>
+        let instrumentalBreak: InstrumentalBreak?
     }
 
     private final class Latest {
@@ -298,12 +302,11 @@ struct LyricsScrollView: View {
             // Apart, since what's being sung may have changed in that moment.
             .onChange(of: releases) { follow(proxy, .smooth(duration: 0.85)) }
             .onAppear { scroll(proxy, animated: false) }
-            .onChange(of: current) { follow(proxy, glides: offset.instrumentalBreak == shownBreak) }
-            .onChange(of: shownBreak) {
-                offset.instrumentalBreak = shownBreak
-                follow(proxy)
+            .onChange(of: Sung(lines: current, instrumentalBreak: shownBreak)) { old, new in
+                follow(proxy, glides: old.instrumentalBreak == new.instrumentalBreak)
             }
             .onChange(of: lines) {
+                glide.stop()
                 held = nil
                 pointingOut?.cancel()
                 visibleLines.clear()
@@ -317,7 +320,7 @@ struct LyricsScrollView: View {
             .onChange(of: translating) { follow(proxy) }
             .onScrollPhaseChange { _, phase in
                 scrollPhase = phase
-                if phase == .interacting { glide.cancel() }
+                if phase == .interacting { glide.settle() }
                 // A finger on the lyrics takes over from a resize still putting back the line
                 // being read, which would otherwise scroll them back once it settles.
                 if LyricsResize.endsPendingResize(phase) {
@@ -574,9 +577,11 @@ struct LyricsScrollView: View {
     private func select(_ line: LyricLine, at y: CGFloat?) {
         // With the controls away, a tap is for them, wherever it is.
         if latest.hasControlsAway { return latest.bringControls() }
+        #if os(iOS)
         var line = line
         // The line that was seen there, while they're still on their way.
         if let y, abs(glide.remaining) > 1, let index = hold.line(at: y + glide.remaining), lines.indices.contains(index) { line = lines[index] }
+        #endif
         guard line.isSynced else { return }
         latest.onSelect?(line)
     }
@@ -657,6 +662,8 @@ struct LyricsScrollView: View {
             lastScroll = .now
             glide.jump(by: glideDistance, Spring(response: 0.6, dampingRatio: 0.9)) { proxy.scrollTo(Spot(line: id), anchor: anchor) }
         } else if animated {
+            // It would hold the lines back from where the finger is.
+            if isScrubbing { glide.settle() }
             // Under a finger they keep up with it, and with a quick one that takes all but jumping: slower, the
             // line that's there would still be below the screen when the next one is.
             let isQuick = isScrubbing && lastScroll.duration(to: .now) < .seconds(0.15)
@@ -665,6 +672,7 @@ struct LyricsScrollView: View {
                 proxy.scrollTo(Spot(line: id), anchor: anchor)
             }
         } else {
+            glide.stop()
             proxy.scrollTo(Spot(line: id), anchor: anchor)
         }
     }
@@ -901,7 +909,10 @@ struct LyricRow: View, Equatable {
         #if os(macOS)
         // Its words are in a view of their own, which these don't reach into.
         .accessibilityElement()
-        .accessibilityLabel([line.text.typeset, values.romanized, values.translated].compactMap(\.self).joined(separator: ", "))
+        .accessibilityLabel(
+            [line.text.typeset, values.romanized, values.translated ?? (values.isTranslating ? "Translating" : nil)]
+                .compactMap(\.self).filter { !$0.isEmpty }.joined(separator: ", ")
+        )
         #else
         .accessibilityElement(children: .combine)
         #endif
@@ -941,8 +952,6 @@ private struct LyricLineView: View {
 
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(NowPlayingArtwork.self) private var artwork: NowPlayingArtwork?
-    /// A translation came in a moment ago.
-    @State private var isSettling = false
     @ScaledMetric(relativeTo: .title) private var size: CGFloat = Self.size
     @ScaledMetric(relativeTo: .largeTitle) private var largeSize: CGFloat = Self.largeSize
 
@@ -953,49 +962,76 @@ private struct LyricLineView: View {
         LyricLineLook(offset: offset, isBrowsing: isBrowsing, isScrubbing: isScrubbing, increasedContrast: contrast == .increased)
     }
 
-    var body: some View {
-        #if os(macOS)
-        // The glow of a translation on its way, and its arrival, need the views around them.
-        Group {
-            if isTranslating || isSettling { animated } else { layered }
-        }
-        .onChange(of: isTranslating) { isSettling = true }
-        .task(id: isTranslating) {
-            guard isSettling, !isTranslating else { return }
-            try? await Task.sleep(for: .seconds(1))
-            if !Task.isCancelled { isSettling = false }
-        }
-        #else
-        animated
-        #endif
-    }
-
     private var color: Color { isKept && contrast != .increased ? (artwork?.ink ?? .paper).color : .white }
+    private var scale: CGFloat { offset == 0 ? 1 : Self.scale(isLarge: isLarge) }
+    /// Away from the one being sung, which leaves the same gap between all of them.
+    private var scaleAnchor: UnitPoint { offset < 0 ? .topLeading : offset > 0 ? .bottomLeading : .leading }
 
     #if os(macOS)
     private struct Words: Equatable {
-        let text: String, romanized: String?, translated: String?, isLarge: Bool, color: Color
+        let text: String, romanized: String?, translated: String?, isTranslating: Bool, isLarge: Bool, isKept: Bool, color: Color
     }
 
-    private struct Moment: Equatable { let offset: Int, isScrubbing: Bool }
+    private struct Moment: Equatable {
+        let offset: Int, isScrubbing: Bool, isBrowsing: Bool
 
-    /// As `animated`, without a frame drawn by the app. There's no lyric flying in here for it to make way for.
-    private var layered: some View {
+        /// The same as on the iPhone, where SwiftUI does it.
+        static func motion(from old: Moment, to new: Moment) -> StepMotion? {
+            if old.offset != new.offset {
+                return !new.isScrubbing ? .spring(Spring(response: 0.5, dampingRatio: 0.85)) : .curve(.easeOut, new.offset == 0 ? 0.02 : 0.1)
+            }
+            if old.isScrubbing != new.isScrubbing { return .curve(.easeOut, 0.2) }
+            if old.isBrowsing != new.isBrowsing { return new.isBrowsing ? .curve(.easeOut, 0.25) : .curve(.easeInEaseOut, 0.4) }
+            return nil
+        }
+    }
+
+    /// As on the iPhone, without a frame drawn by the app. No lyric flies in here for the others to make way for.
+    var body: some View {
         LayerLook(
-            look: StepBack(
-                opacity: isPulled ? 1 : look.opacity,
-                scale: offset == 0 ? 1 : Self.scale(isLarge: isLarge),
-                anchor: offset < 0 ? 0 : offset > 0 ? 1 : 0.5
-            ),
-            motion: isScrubbing ? .easeOut(offset == 0 ? 0.02 : 0.1) : .spring(Spring(response: 0.5, dampingRatio: 0.85)),
-            moment: Moment(offset: offset, isScrubbing: isScrubbing),
-            id: Words(text: text, romanized: romanized, translated: translated, isLarge: isLarge, color: color)
+            look: StepBack(opacity: isPulled ? 1 : look.opacity, scale: scale, anchor: scaleAnchor.y),
+            moment: Moment(offset: offset, isScrubbing: isScrubbing, isBrowsing: isBrowsing),
+            motion: Moment.motion,
+            id: Words(
+                text: text, romanized: romanized, translated: translated, isTranslating: isTranslating,
+                isLarge: isLarge, isKept: isKept, color: color
+            )
         ) {
-            words(opacity: 1).animation(.easeOut(duration: 0.3), value: color)
+            words(opacity: 1).animation(.easeOut(duration: 0.3), value: isKept)
+        }
+        // It glows on its own, and only while it's in sight, which the words' own view wouldn't hear of.
+        .overlay(alignment: .bottomLeading) {
+            ZStack(alignment: .bottomLeading) {
+                if translated == nil, isTranslating { shimmer.transition(.opacity) }
+            }
+            .animation(.easeOut(duration: 0.35), value: translated)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+            .scaleEffect(scale, anchor: scaleAnchor)
+            .animation(Self.animation(isScrubbing: isScrubbing), value: offset)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
+    #else
+    var body: some View {
+        // Not in the color, which would have the text drawn again for every frame of a change. And never quite
+        // none: below 0.001, which their readings and translations are to stay above too, VoiceOver has nothing to say.
+        words(opacity: isPulled ? 1 : max(look.opacity, 0.002))
+            // Bright at once under a finger on the progress bar, or the lines that a quick one passes never would be.
+            .animation(isScrubbing && offset == 0 ? .linear(duration: 0.02) : Self.animation(isScrubbing: isScrubbing), value: offset)
+            .animation(.easeOut(duration: 0.3), value: isKept)
+            .clearsWayForLine(offset < 0 && !isBrowsing)
+            .followsLine(by: isBrowsing ? 0 : offset)
+            .scaleEffect(scale, anchor: scaleAnchor)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .animation(Self.animation(isScrubbing: isScrubbing), value: offset)
+            .animation(.easeOut(duration: 0.2), value: isScrubbing)
+    }
     #endif
+
+    private var shimmer: some View {
+        TranslationShimmer(font: isLarge ? .title2 : .title3, seed: seed)
+            .opacity(offset == 0 ? 0.9 : 0.55)
+    }
 
     private func words(opacity: Double) -> some View {
         let fontSize = isLarge ? largeSize : size
@@ -1023,29 +1059,19 @@ private struct LyricLineView: View {
                     .opacity(opacity * look.translatedOpacity)
                     .transition(.opacity.combined(with: .blurReplace))
             } else if isTranslating {
-                TranslationShimmer(font: isLarge ? .title2 : .title3, seed: seed)
-                    .opacity(offset == 0 ? 0.9 : 0.55)
-                    .transition(.opacity)
+                #if os(macOS)
+                // Room for it.
+                Text(verbatim: "Translating")
+                    .font(isLarge ? .title2 : .title3)
+                    .hidden()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                #else
+                shimmer.transition(.opacity)
+                #endif
             }
         }
         .animation(.easeOut(duration: 0.35), value: translated)
         .foregroundStyle(color)
-    }
-
-    private var animated: some View {
-        // Not in the color, which would have the text drawn again for every frame of a change. And never quite
-        // none: below 0.001, which their readings and translations are to stay above too, VoiceOver has nothing to say.
-        return words(opacity: isPulled ? 1 : max(look.opacity, 0.002))
-        // Bright at once under a finger on the progress bar, or the lines that a quick one passes never would be.
-        .animation(isScrubbing && offset == 0 ? .linear(duration: 0.02) : Self.animation(isScrubbing: isScrubbing), value: offset)
-        .animation(.easeOut(duration: 0.3), value: isKept)
-        .clearsWayForLine(offset < 0 && !isBrowsing)
-        .followsLine(by: isBrowsing ? 0 : offset)
-        // Away from the one being sung, which leaves the same gap between all of them.
-        .scaleEffect(offset == 0 ? 1 : Self.scale(isLarge: isLarge), anchor: offset < 0 ? .topLeading : offset > 0 ? .bottomLeading : .leading)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .animation(Self.animation(isScrubbing: isScrubbing), value: offset)
-        .animation(.easeOut(duration: 0.2), value: isScrubbing)
     }
 
     /// How large it is while another one is sung.
@@ -1206,8 +1232,10 @@ private struct InstrumentalDotsView {
     let progressMs: Int
     let breath: InstrumentalDotsLayer.Breath
 
-    private func update(_ layer: CALayer?) {
-        (layer as? InstrumentalDotsLayer)?.update(fills: fills, progressMs: progressMs, breath: breath)
+    private func update(_ layer: CALayer?, _ environment: EnvironmentValues) {
+        guard let layer = layer as? InstrumentalDotsLayer else { return }
+        layer.isMirrored = environment.layoutDirection == .rightToLeft
+        layer.update(fills: fills, progressMs: progressMs, breath: breath)
     }
 }
 
@@ -1223,7 +1251,7 @@ extension InstrumentalDotsView: NSViewRepresentable {
         return view
     }
 
-    func updateNSView(_ view: LayerView, context: Context) { update(view.layer) }
+    func updateNSView(_ view: LayerView, context: Context) { update(view.layer, context.environment) }
 }
 #else
 extension InstrumentalDotsView: UIViewRepresentable {
@@ -1232,7 +1260,7 @@ extension InstrumentalDotsView: UIViewRepresentable {
     }
 
     func makeUIView(context: Context) -> LayerView { LayerView() }
-    func updateUIView(_ view: LayerView, context: Context) { update(view.layer) }
+    func updateUIView(_ view: LayerView, context: Context) { update(view.layer, context.environment) }
 }
 #endif
 
@@ -1246,11 +1274,14 @@ final class InstrumentalDotsLayer: CALayer {
     private(set) lazy var dots = CALayer()
     private var breath = Breath.none
     private var progressMs: Int?
+    /// They light up from the right.
+    var isMirrored = false {
+        didSet { if isMirrored != oldValue { setNeedsLayout() } }
+    }
 
     func update(fills: [Double], progressMs: Int, breath: Breath) {
         withoutActions {
             if dots.superlayer == nil {
-                dots.anchorPoint = CGPoint(x: 0, y: 0.5)
                 addSublayer(dots)
                 for _ in fills {
                     let dot = CALayer()
@@ -1284,9 +1315,11 @@ final class InstrumentalDotsLayer: CALayer {
         withoutActions {
             let size = bounds.height
             dots.bounds = CGRect(origin: .zero, size: bounds.size)
-            dots.position = CGPoint(x: 0, y: bounds.midY)
+            dots.anchorPoint = CGPoint(x: isMirrored ? 1 : 0, y: 0.5)
+            dots.position = CGPoint(x: isMirrored ? bounds.width : 0, y: bounds.midY)
             for (index, dot) in (dots.sublayers ?? []).enumerated() {
-                dot.frame = CGRect(x: CGFloat(index) * size * 1.75, y: 0, width: size, height: size)
+                let x = CGFloat(index) * size * 1.75
+                dot.frame = CGRect(x: isMirrored ? bounds.width - size - x : x, y: 0, width: size, height: size)
                 dot.cornerRadius = size / 2
             }
         }

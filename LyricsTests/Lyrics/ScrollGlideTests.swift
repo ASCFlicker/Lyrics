@@ -81,7 +81,7 @@ struct ScrollGlideTests {
         let glide = ScrollGlide()
         glide.attach(to: scroller)
         glide.jump(by: 120, Spring(response: 0.6, dampingRatio: 0.9)) {}
-        glide.cancel()
+        glide.settle()
         scroller.contentView.setBoundsOrigin(CGPoint(x: 0, y: 120))
         #expect(glides(scroller) == 0)
     }
@@ -106,6 +106,62 @@ struct ScrollGlideTests {
         #expect(glide.isReady)
         glide.attach(to: nil)
         #expect(!glide.isReady)
+    }
+
+    /// Halfway there, the list is where it's seen as soon as a hand is on it.
+    @Test func itStaysWhereItIsSeenUnderAHand() async throws {
+        let (window, scroller) = scroller()
+        defer { window.close() }
+        let glide = ScrollGlide(), spring = Spring(response: 0.6, dampingRatio: 0.9), clip = scroller.contentView
+        glide.attach(to: scroller)
+        glide.jump(by: 120, spring) { clip.setBoundsOrigin(CGPoint(x: 0, y: 120)) }
+        CATransaction.flush()
+        let seen = 120 + glide.remaining
+        #expect(seen < 100)
+        glide.settle()
+        #expect(glides(scroller) == 0)
+        #expect(abs(glide.remaining) < 0.5)
+        #expect(clip.bounds.origin.y > seen - 1 && clip.bounds.origin.y < 100)
+    }
+
+    @Test func aNewSongIsThereAtOnce() {
+        let (window, scroller) = scroller()
+        defer { window.close() }
+        let glide = ScrollGlide(), clip = scroller.contentView
+        glide.attach(to: scroller)
+        glide.jump(by: 120, Spring(response: 0.6, dampingRatio: 0.9)) { clip.setBoundsOrigin(CGPoint(x: 0, y: 120)) }
+        glide.stop()
+        #expect(glides(scroller) == 0)
+        #expect(clip.bounds.origin.y == 120)
+    }
+
+    /// A click, or a menu, is for the line that's seen there. The list goes on after it.
+    @Test func aClickOnTheWayFindsWhatIsSeen() async throws {
+        let glide = ScrollGlide()
+        var clicked: [Int] = []
+        let window = await HostedWindow(size: CGSize(width: 200, height: 300)) {
+            ScrollView {
+                VStack(spacing: 0) {
+                    ForEach(0..<40, id: \.self) { index in
+                        Color.red.frame(height: 50).contentShape(.rect).onTapGesture { clicked.append(index) }
+                    }
+                }
+                .background { ScrollGlideAnchor(glide: glide) }
+            }
+        }
+        defer { window.close() }
+        try #require(glide.isReady)
+        let clip = try #require(glide.clip), top = clip.bounds.origin.y
+        glide.jump(by: 200, Spring(response: 600, dampingRatio: 1)) { clip.setBoundsOrigin(CGPoint(x: 0, y: top + 200)) }
+        CATransaction.flush()
+        try #require(glide.remaining < -190)
+        await window.click(CGPoint(x: 100, y: 125)) {
+            glide.letClickThrough()
+            #expect(abs(clip.bounds.origin.y - top) < 10)
+        }
+        #expect(clicked == [2])
+        #expect(abs(clip.bounds.origin.y - top - 200) < 0.01)
+        #expect(glide.remaining < -100)
     }
     #endif
 }
