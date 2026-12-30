@@ -6,8 +6,9 @@ dir=$(mktemp -d)
 trap 'rm -f "$dir/main.swift" "$dir/mesh"; rmdir "$dir"' EXIT
 {
     echo 'import SwiftUI'
+    echo 'import AppKit'
     sed -n '/^struct MeshBackdrop:/,/^}/p' Lyrics/Views/Backdrop.swift
     cat Benchmarks/mesh/main.swift
 } > "$dir/main.swift"
-swiftc -O -j 2 "$dir/main.swift" -o "$dir/mesh"
+swiftc -O -j 2 "$dir/main.swift" Lyrics/App/MainWindow.swift -o "$dir/mesh"
 "$dir/mesh"

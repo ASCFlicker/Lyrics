@@ -47,11 +47,14 @@ struct MeshBackdrop: View {
     static let frameInterval: TimeInterval = 1.0 / 15
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    #if os(macOS)
+    @State private var windowVisibility = WindowVisibility()
+    #endif
 
     var body: some View {
-        TimelineView(.animation(
+        let mesh = TimelineView(.animation(
             minimumInterval: Self.frameInterval,
-            paused: Self.isPaused(reduceMotion: reduceMotion, isShowing: isShowing)
+            paused: isPaused
         )) { context in
             MeshGradient(
                 width: 3,
@@ -61,12 +64,94 @@ struct MeshBackdrop: View {
             )
         }
         .ignoresSafeArea()
+        #if os(macOS)
+        mesh
+            .onAppear { windowVisibility.start() }
+            .onDisappear { windowVisibility.stop() }
+        #else
+        mesh
+        #endif
+    }
+
+    private var isPaused: Bool {
+        #if os(macOS)
+        Self.isPaused(reduceMotion: reduceMotion, isShowing: isShowing, isWindowInSight: windowVisibility.isInSight)
+        #else
+        Self.isPaused(reduceMotion: reduceMotion, isShowing: isShowing)
+        #endif
     }
 
     /// Holds still with Reduce Motion on, and out of sight, where drawing it would only use power.
-    static func isPaused(reduceMotion: Bool, isShowing: Bool) -> Bool {
-        reduceMotion || !isShowing
+    static func isPaused(reduceMotion: Bool, isShowing: Bool, isWindowInSight: Bool = true) -> Bool {
+        reduceMotion || !isShowing || !isWindowInSight
     }
+
+    #if os(macOS)
+    /// Tracks whether the Mac app's main window can be seen, including while a floating panel
+    /// stays visible. Driven by AppKit notifications rather than per-frame polling.
+    @Observable
+    @MainActor
+    final class WindowVisibility {
+        static let notificationNames: [Notification.Name] = [
+            NSApplication.didChangeOcclusionStateNotification,
+            NSApplication.didHideNotification,
+            NSApplication.didUnhideNotification,
+            NSApplication.didBecomeActiveNotification,
+            NSWindow.didChangeOcclusionStateNotification,
+            NSWindow.didMiniaturizeNotification,
+            NSWindow.didDeminiaturizeNotification,
+            NSWindow.didBecomeMainNotification
+        ]
+
+        private(set) var isInSight: Bool
+        private let center: NotificationCenter
+        private let checkInSight: @MainActor () -> Bool
+        private var observers: [any NSObjectProtocol] = []
+
+        init(
+            center: NotificationCenter = .default,
+            isInSight: @escaping @MainActor () -> Bool = {
+                guard NSApp != nil else { return false }
+                return MainWindow.isInSight
+            }
+        ) {
+            self.center = center
+            self.checkInSight = isInSight
+            self.isInSight = isInSight()
+        }
+
+        isolated deinit {
+            stop()
+        }
+
+        func start() {
+            if observers.isEmpty {
+                observers = Self.notificationNames.map { name in
+                    center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                        MainActor.assumeIsolated {
+                            self?.refresh()
+                        }
+                    }
+                }
+            }
+            refresh()
+        }
+
+        func stop() {
+            for observer in observers {
+                center.removeObserver(observer)
+            }
+            observers.removeAll()
+        }
+
+        func refresh() {
+            let next = checkInSight()
+            if isInSight != next {
+                isInSight = next
+            }
+        }
+    }
+    #endif
 
     static func points(at time: TimeInterval) -> [SIMD2<Float>] {
         let a = Float(sin(time * 0.35)) * 0.12

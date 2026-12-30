@@ -1,4 +1,7 @@
 import Foundation
+#if os(macOS)
+import AppKit
+#endif
 import Testing
 @testable import Lyrics
 
@@ -29,7 +32,102 @@ struct BackdropTests {
         #expect(!MeshBackdrop.isPaused(reduceMotion: false, isShowing: true))
         #expect(MeshBackdrop.isPaused(reduceMotion: false, isShowing: false))
         #expect(MeshBackdrop.isPaused(reduceMotion: true, isShowing: true))
+        #expect(!MeshBackdrop.isPaused(reduceMotion: false, isShowing: true, isWindowInSight: true))
+        #expect(MeshBackdrop.isPaused(reduceMotion: false, isShowing: true, isWindowInSight: false))
     }
+
+    #if os(macOS)
+    private final class StubWindow: NSWindow {
+        var isOpen = true
+        var isSeen = true
+        override var isVisible: Bool { isOpen }
+        override var canBecomeMain: Bool { true }
+        override var occlusionState: NSWindow.OcclusionState { isSeen ? .visible : [] }
+    }
+
+    private final class StubPanel: NSPanel {
+        override var isVisible: Bool { true }
+        override var canBecomeMain: Bool { true }
+        override var occlusionState: NSWindow.OcclusionState { .visible }
+    }
+
+    @MainActor
+    private static func drainMainQueue() async {
+        await withCheckedContinuation { continuation in
+            OperationQueue.main.addOperation {
+                continuation.resume()
+            }
+        }
+    }
+
+    @MainActor
+    @Test func macMeshTracksMainWindowVisibilityThroughNotifications() async {
+        let center = NotificationCenter()
+        let window = StubWindow()
+        window.isReleasedWhenClosed = false
+        let panel = StubPanel()
+        panel.isReleasedWhenClosed = false
+        var checks = 0
+
+        // Launch before the window is visible, then show it before onAppear runs.
+        window.isOpen = false
+        let visibility = MeshBackdrop.WindowVisibility(center: center) {
+            checks += 1
+            return MainWindow.isInSight(among: [panel, window])
+        }
+        #expect(!visibility.isInSight)
+        #expect(MeshBackdrop.isPaused(reduceMotion: false, isShowing: true, isWindowInSight: visibility.isInSight))
+        #expect(checks == 1)
+
+        window.isOpen = true
+        visibility.start()
+        #expect(visibility.isInSight)
+        #expect(!MeshBackdrop.isPaused(reduceMotion: false, isShowing: true, isWindowInSight: visibility.isInSight))
+        #expect(checks == 2)
+
+        // Covered while the floating panel remains visible.
+        window.isSeen = false
+        center.post(name: NSWindow.didChangeOcclusionStateNotification, object: window)
+        await Self.drainMainQueue()
+        #expect(!visibility.isInSight)
+        #expect(MeshBackdrop.isPaused(reduceMotion: false, isShowing: true, isWindowInSight: visibility.isInSight))
+        #expect(checks == 3)
+
+        // Uncovered again.
+        window.isSeen = true
+        center.post(name: NSWindow.didChangeOcclusionStateNotification, object: window)
+        await Self.drainMainQueue()
+        #expect(visibility.isInSight)
+        #expect(checks == 4)
+
+        // Minimized and restored.
+        window.isOpen = false
+        center.post(name: NSWindow.didMiniaturizeNotification, object: window)
+        await Self.drainMainQueue()
+        #expect(!visibility.isInSight)
+        #expect(checks == 5)
+
+        window.isOpen = true
+        center.post(name: NSWindow.didDeminiaturizeNotification, object: window)
+        await Self.drainMainQueue()
+        #expect(visibility.isInSight)
+        #expect(checks == 6)
+
+        // Stopped view unregisters observers and does not react to later notifications.
+        visibility.stop()
+        window.isSeen = false
+        center.post(name: NSWindow.didChangeOcclusionStateNotification, object: window)
+        await Self.drainMainQueue()
+        #expect(visibility.isInSight)
+        #expect(checks == 6)
+
+        // Restarting refreshes missed notifications immediately.
+        visibility.start()
+        #expect(!visibility.isInSight)
+        #expect(checks == 7)
+        visibility.stop()
+    }
+    #endif
 
     // MARK: Drift
 
