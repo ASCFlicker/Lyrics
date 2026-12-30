@@ -87,3 +87,15 @@ Short search lists had a small timing cost and unchanged request counts. The lon
 Run the paired model benchmarks with `bash Benchmarks/<name>/run.sh c5d8621` and then without the revision, for `paging`, `playlist`, `floating`, `kept-lines` and `netease`. Run `bash Benchmarks/pip-visibility/run.sh` for simulated scheduling. The shimmer harness accepts `REV=c5d8621` for the control. The progress harness reads the current checkout and accepts `mini` and `wide`. The opt-in tests in CoverFlightTests and SearchCategoryLikeTests describe their launch flags.
 
 `bash Benchmarks/mesh/run.sh` renders the production mesh offscreen over its whole drift and reports how much it changes from one frame to the next at several rates. Going from 30 to 15 frames a second takes the 99th percentile color step from 0.27 to 0.37 ΔE76 on the login palette and from 0.22 to 0.23 on the player's. It doesn't measure CPU or replace looking at the drift on a display.
+
+## Views redrawn by polls
+
+`Benchmarks/poll-ui/run.sh [revision]` polls the real player 100 times against in-process stub answers and counts `objectWillChange`, each of which redraws every view observing the player. It needs no Xcode build, network, keychain or sign-in.
+
+| 100 polls that change nothing | Before (`75026ad`) | After |
+|---|---:|---:|
+| Song playing on | 600 | 0 |
+| Song paused | 700 | 0 |
+| Podcast episode | 700 | 0 |
+
+SwiftUI may merge several announcements into one redraw, so these are not redraw counts, and no CPU time was measured. A poll that finds the position over 500 ms off still announces it.
