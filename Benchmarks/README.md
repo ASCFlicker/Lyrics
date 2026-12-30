@@ -1,10 +1,33 @@
 # Lyrics runtime measurements
 
-The control is `c5d8621`. The changes are on `perf/runtime`. Measurements used synthetic data on an Apple M2 Pro with Xcode 27.3. No requests went to music services. These workloads have different units and frequencies, so their speedups cannot be added or multiplied.
+The starting revision is `c5d8621`. Each round identifies its control. The changes are on `perf/runtime`. Measurements used synthetic data on an Apple M2 Pro with Xcode 27.3. No requests went to music services. These workloads have different units and frequencies, so their speedups cannot be added or multiplied.
 
-The combined macOS test run passed across 108 suites. Swift Testing reported 1,202 tests and marked the opt-in cover transition benchmark skipped. The benchmark was measured separately. Xcode could not acquire a system sleep assertion, so the macOS bundle was built with `build-for-testing` and run directly with Swift Testing. The arm64 iOS Simulator test build also succeeded. No iOS runtime measurements were taken.
+The combined macOS test run passed across 112 suites. Swift Testing reported 1,225 tests and marked the opt-in cover transition benchmark skipped. The benchmark was measured separately. Xcode could not acquire a system sleep assertion, so the macOS bundle was built with `build-for-testing` and run directly with Swift Testing. The arm64 iOS Simulator test build also succeeded. No iOS runtime measurements were taken.
 
-## Integrated Mac playback through `9390d97`
+## Third pass on hidden Mac playback and lyric updates
+
+The largest measured saving applies when the Mac player **keeps playing while its window is covered**. The first two rounds still sent layout and animation work to this window. The app now pauses its animated background, keeps the playback position and lyric range current for floating lyrics, and defers the main window's display updates until it returns. A break ending still stops the animated dots. The app continues polling according to its existing rules.
+
+| Background and build | Process CPU samples, % of one core | Median CPU seconds per 21 s | Median final RSS |
+|---|---|---:|---:|
+| Animated, previous | 15.99, 15.84, 15.13 | 3.33 | 101.6 MiB |
+| Animated, updated | 0.62, 0.71, 0.62 | 0.13 | 98.5 MiB |
+| Static wash, previous | 8.81, 10.75, 10.75 | 2.26 | 100.8 MiB |
+| Static wash, updated | 0.67, 0.62, 0.71 | 0.14 | 98.6 MiB |
+
+The updated build used **96.1% less CPU time** with the fallback animation and **93.8% less** with a static wash. The ratios of previous to updated CPU time were 25.6× and 16.1×, respectively. The control here was the previous round's optimized binary from `9390d97`, with identical app sources to `7a866dc`. The updated binary was `ba51bc0`, before the separate mini player image reuse change. The demo has no cover. Both ran on the same Mac, in AB, BA, AB order for each background. Three samples per build and the process timer's 0.01 s resolution limit precision. For this comparison, use `9390d97` in place of `c5d8621` and `ba51bc0` in place of `HEAD` in the macOS playback commands below. Keep `--visibility hidden` and omit the cadence experiment.
+
+The song advances in real time. These reductions measure process CPU during 21 seconds of playback and cannot establish the cost of a visible player or total energy consumption. With no floating lyrics or queued songs, the normal player can stop following playback when hidden. The demo always advances. It did not include the cost of rendering an actual floating panel, streaming, or talking to Spotify.
+
+### Other work in this pass
+
+- **Lyric rows.** In headless SwiftUI tests at 60 and 120 rows, only five rows were rebuilt on each normal line change. Main-thread CPU per change fell from 3.47–3.57 to 2.19–2.35 ms at 60 rows and from 5.29–6.30 to 3.18–3.49 ms at 120. The harness substitutes simpler surroundings for menus and transitions. Run `bash Benchmarks/lyric-rows/run.sh`.
+- **Cover transitions.** For 300 changes in the lyric's position at rest, the transition views went from 1,200 body evaluations to zero. The latest coordinates are retained for the next gesture. The headless harness reported noisy CPU times, with medians of 354 and 141 µs per move. Run `bash Benchmarks/flight-geometry/run.sh 7a866dc` and then without the revision.
+- **Observation.** Sung-line and break changes now reach only views that read those fields. The hosted tests exercise independent updates and advancing a hidden clock for 105 ticks before the views catch up. The mini progress bar harness measured 45.9 ms of CPU for 1,200 announced ticks and 5.4 ms when hidden, with just one notification on return. Run `bash Benchmarks/hidden-clock/run.sh` to repeat it.
+- **Mini player artwork.** A synthetic test of a 44 pt mini cover with a 300 px source avoided a duplicate load when the matching cover was already available. A separate cold thumbnail used 132 px, saving approximately 284 KiB of decoded pixel storage. When all consumers wanted the same URL, they shared a load as before. Run `bash Benchmarks/mini-player-artwork/run.sh`. The harness simulates cache behavior and uses synthetic JPEGs. Actual CDN latency and memory use were not measured.
+- **iPhone.** The simulator automation runner timed out, so there are no foreground iPhone runtime numbers. `bash Benchmarks/build-simulator.sh HEAD "$dir/phone" candidate` builds a separate simulator app with a forced offline song, sample timing and SwiftUI body counts. Use a fresh output directory and separate label for each revision. On a working simulator, the app writes `Documents/playback.log` after the first 29 s. Check its timestamp, active state, elapsed time and six lyric transitions before comparing runs. These counters are only in the temporary build.
+
+## Second pass on Mac playback through `9390d97`
 
 The control and optimized apps ran the same offline song while macOS reported the main window **occluded**. Both continued advancing through the lyrics. The display was awake, but neither the demo nor an independent test window reported visible. A run intended to measure visible playback was rejected. These results apply only to this demo workload. The normal player can suspend polling out of sight, and actual visible rendering may cost more.
 
