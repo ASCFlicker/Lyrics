@@ -108,6 +108,20 @@ struct ScrollGlideTests {
         #expect(!glide.isReady)
     }
 
+    /// The window may go away without the anchor detaching first. AppKit keeps a local event
+    /// monitor until it's explicitly removed, and Swift doesn't run didSet in deinit.
+    @Test func droppingAnAttachedGlideRemovesItsClickMonitor() throws {
+        let (window, scroller) = scroller()
+        defer { window.close() }
+        weak var monitor: AnyObject?
+        try autoreleasepool {
+            let glide = ScrollGlide()
+            glide.attach(to: scroller)
+            monitor = try #require(glide.clicks as AnyObject?)
+        }
+        #expect(monitor == nil)
+    }
+
     /// Halfway there, the list is where it's seen as soon as a hand is on it.
     @Test func itStaysWhereItIsSeenUnderAHand() async throws {
         let (window, scroller) = scroller()

@@ -9,9 +9,7 @@ import SwiftUI
 final class ScrollGlide {
     private weak var scroller: NSScrollView?
     private var observation: Any?
-    private var clicks: Any? {
-        didSet { if let oldValue { NSEvent.removeMonitor(oldValue) } }
-    }
+    private(set) var clicks: Any?
     private var y: CGFloat = 0
     /// How far the list is about to jump, how that's to look, and until when a change can be it.
     private var pending: (distance: CGFloat, spring: Spring, deadline: ContinuousClock.Instant)?
@@ -23,7 +21,13 @@ final class ScrollGlide {
 
     var clip: NSClipView? { scroller?.contentView }
 
-    isolated deinit { clicks = nil }
+    isolated deinit { stopWatchingClicks() }
+
+    private func stopWatchingClicks() {
+        guard let clicks else { return }
+        NSEvent.removeMonitor(clicks)
+        self.clicks = nil
+    }
 
     /// Without its layer, the list has to scroll in the usual way.
     var isReady: Bool { layer?.superlayer != nil }
@@ -105,11 +109,11 @@ final class ScrollGlide {
     }
 
     func attach(to scroller: NSScrollView?) {
-        guard scroller !== self.scroller else { return }
+        if let scroller, scroller === self.scroller { return }
         observation = nil
         stop()
         self.scroller = scroller
-        clicks = nil
+        stopWatchingClicks()
         guard let scroller else { return }
         // Both tell of a change as it's made, so the spring starts in the same frame.
         let clip = scroller.contentView
