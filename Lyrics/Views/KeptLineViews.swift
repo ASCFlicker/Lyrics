@@ -19,7 +19,7 @@ struct KeepsLine: ViewModifier {
             // With its quotation mark, or the menu's own picture of the line would have a piece missing until
             // it has closed.
             // And with half the space to the lines around it, where a finger is as likely to be.
-            content.padding(.leading, Self.margin).padding(.vertical, Self.gap).contentShape(LineRoom(isThere: isThere)).contextMenu {
+            content.padding(Self.menuInsets(1)).contentShape(LineRoom(isThere: isThere)).contextMenu {
                 Button(action, systemImage: isKept ? "minus.circle" : "quote.opening") {
                     toggle(line, of: track, isKept: isKept)
                 }
@@ -29,16 +29,16 @@ struct KeepsLine: ViewModifier {
                     .onAppear { hold.menu(isUp: true) }
                     .onDisappear { hold.menu(isUp: false) }
             }
-            .padding(.vertical, -Self.gap)
-            .padding(.leading, -Self.margin)
+            .padding(Self.menuInsets(-1))
             .accessibilityAction(named: action) { toggle(line, of: track, isKept: isKept) }
         } else {
             content
         }
     }
 
-    private static let margin: CGFloat = 24
-    private static let gap: CGFloat = 8
+    private static func menuInsets(_ sign: CGFloat) -> EdgeInsets {
+        EdgeInsets(top: sign * 8, leading: sign * 24, bottom: sign * 8, trailing: 0)
+    }
 
     private func toggle(_ line: LyricLine, of track: Track, isKept: Bool) {
         if isKept { Self.remove(line, of: track) } else { Self.keep([line], of: track, look: artwork) }

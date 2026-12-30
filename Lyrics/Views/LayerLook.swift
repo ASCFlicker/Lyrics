@@ -194,6 +194,7 @@ final class LayerLookView: NSView {
     /// It has its content. Making that takes much of the time a song's lines need to come up, so the ones that
     /// can't be seen yet get theirs a moment later. See `LayerFiller`.
     var isFilled: Bool { hosting != nil }
+    fileprivate var isWaiting = false
 
     func fill() {
         guard !isFilled else { return }
@@ -346,7 +347,10 @@ final class LayerFiller {
     var isEmpty: Bool { waiting.isEmpty }
 
     func add(_ view: LayerLookView) {
-        guard !waiting.contains(where: { $0.view === view }) else { return }
+        // Each far-off row registers during layout. Scanning the earlier rows for every one
+        // of them would make bringing up a long song quadratic.
+        guard !view.isWaiting else { return }
+        view.isWaiting = true
         waiting.append(Waiting(view: view))
         view.enclosingScrollView?.contentView.postsBoundsChangedNotifications = true
         // Told of as the list goes there, before that's drawn.
@@ -366,25 +370,34 @@ final class LayerFiller {
 
     /// The ones near what's seen of the list, or near `way`, which it glides along to get there.
     func fillNear(_ list: NSScrollView?, along way: CGFloat = 0) {
-        guard !isEmpty, let list else { return }
+        guard let list, !isEmpty else { return }
         // Further than it goes at a time, as a quick scroll may be drawn ahead of this.
         fill { $0.enclosingScrollView === list && $0.isNear(0.5, along: way) }
     }
 
     /// The nearest ones, in much less than a frame's time.
     private func fillNext() {
-        waiting.removeAll { $0.view?.window == nil || $0.view?.isFilled == true }
+        waiting.removeAll {
+            guard let view = $0.view else { return true }
+            guard view.window == nil || view.isFilled else { return false }
+            view.isWaiting = false
+            return true
+        }
         let next = waiting.compactMap(\.view).map { ($0, $0.distance() ?? 0) }.sorted { $0.1 < $1.1 }.prefix(3).map(\.0)
         fill { view in next.contains { $0 === view } }
     }
 
     private func fill(_ isNext: (LayerLookView) -> Bool) {
+        var ready: [LayerLookView] = []
         waiting.removeAll { waiting in
             guard let view = waiting.view else { return true }
             guard isNext(view) else { return false }
-            view.fill()
+            view.isWaiting = false
+            ready.append(view)
             return true
         }
+        // Adding subviews may post more geometry notifications.
+        for view in ready { view.fill() }
     }
 
     private func end() {

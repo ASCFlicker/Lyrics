@@ -133,6 +133,12 @@ struct LyricsScrollView: View {
             self.bringControls = bringControls
             self.onSelect = onSelect
         }
+
+        func select(_ line: LyricLine) {
+            // With the controls away, a tap is for them, wherever it is.
+            if hasControlsAway { return bringControls() }
+            if line.isSynced { onSelect?(line) }
+        }
     }
 
     /// Keeps the sung line in the upper third, with the one before it in sight above.
@@ -163,6 +169,10 @@ struct LyricsScrollView: View {
         // Looked up here, once, and not by every row for itself.
         let kept = keptRows, pulled = hold.pulled
         let _ = latest.update(anchorIndex: anchorIndex, hasControlsAway: hasControlsAway, bringControls: bringControls, onSelect: onSelect)
+        // An unchanged row can keep these closures for the whole song. Capture only what they
+        // use, so they don't also keep every earlier dictionary of translations alive.
+        let actions = latest
+        let place = placeLine
         ScrollViewReader { proxy in
             ScrollView {
                 // All of them at once, or the ones far off would have no place to go to as the song is
@@ -207,8 +217,8 @@ struct LyricsScrollView: View {
                                 space: Self.space,
                                 hold: hold,
                                 visibleLines: visibleLines,
-                                select: { select(line) },
-                                place: { place(index, line.id, at: $0) }
+                                select: { actions.select(line) },
+                                place: { place(index, line.id, $0) }
                             )
                             .equatable()
                             .background { Color.clear.id(Spot(line: line.id)) }
@@ -587,22 +597,16 @@ struct LyricsScrollView: View {
         if hold.pulled != nil { hold.end() }
     }
 
-    /// Plays from `line`, when it's synced and playback can be controlled. Called by rows, so only by way of `latest`.
-    private func select(_ line: LyricLine) {
-        // With the controls away, a tap is for them, wherever it is.
-        if latest.hasControlsAway { return latest.bringControls() }
-        guard line.isSynced else { return }
-        latest.onSelect?(line)
-    }
-
     private var isRewrapping: Bool { .now < rewrapsUntil }
 
-    /// `frame` is among the other lines. Called by rows, so what isn't state only by way of `latest`.
-    private func place(_ index: Int, _ id: LyricLine.ID, at frame: CGRect) {
-        let hasMoved = hold.frames[index]?.minY != frame.minY
-        hold.frames[index] = frame
-        guard hasMoved, isRewrapping else { return }
-        if isBrowsing ? id == visibleLines.readingLine : index == latest.anchorIndex { moves += 1 }
+    /// `frame` is among the other lines. Read the bindings at the time of the move.
+    private var placeLine: (Int, LyricLine.ID, CGRect) -> Void {
+        { [hold, latest, visibleLines, until = $rewrapsUntil, browsing = $isBrowsing, moves = $moves] index, id, frame in
+            let hasMoved = hold.frames[index]?.minY != frame.minY
+            hold.frames[index] = frame
+            guard hasMoved, .now < until.wrappedValue else { return }
+            if browsing.wrappedValue ? id == visibleLines.readingLine : index == latest.anchorIndex { moves.wrappedValue += 1 }
+        }
     }
 
     /// Goes straight back to the line that's kept in view.
@@ -906,8 +910,9 @@ struct LyricRow: View, Equatable {
 
     var body: some View {
         let line = values.line
+        let text = line.text.typeset
         LyricLineView(
-            text: line.text.typeset,
+            text: text,
             romanized: values.romanized,
             translated: values.translated,
             isTranslating: values.isTranslating,
@@ -931,7 +936,7 @@ struct LyricRow: View, Equatable {
         // Its words are in a view of their own, which these don't reach into.
         .accessibilityElement()
         .accessibilityLabel(
-            [line.text.typeset, values.romanized, values.translated ?? (values.isTranslating ? "Translating" : nil)]
+            [text, values.romanized, values.translated ?? (values.isTranslating ? "Translating" : nil)]
                 .compactMap(\.self).filter { !$0.isEmpty }.joined(separator: ", ")
         )
         #else
@@ -942,7 +947,9 @@ struct LyricRow: View, Equatable {
         .accessibilityHint(values.canSelect ? "Plays from this line" : "")
         .accessibilityAction { select() }
         .modifier(KeepsLine(line: line, track: values.track, hold: hold, isThere: takesClicks))
+        #if os(iOS)
         .modifier(PulledLine(index: values.index, hold: hold, isInSight: values.isInSight))
+        #endif
         .onGeometryChange(for: CGRect.self, of: { $0.frame(in: space) }, action: place)
     }
 }
@@ -1074,6 +1081,7 @@ private struct LyricLineView: View {
         return VStack(alignment: .leading, spacing: 4) {
             EvenLyricText(text: text, size: fontSize)
                 .equatable()
+                #if os(iOS)
                 .opacity(opacity)
                 .modifier(OptionalLineFlightEnd(
                     tracksFlight: tracksFlight,
@@ -1084,6 +1092,7 @@ private struct LyricLineView: View {
                     space: flight?.space ?? .global,
                     offset: flight?.offset ?? .zero
                 ))
+                #endif
             if let romanized {
                 Text(romanized)
                     .font(isLarge ? .title2.weight(.semibold) : .title3.weight(.semibold))
