@@ -219,6 +219,7 @@ struct LyricsScrollView: View {
                 .padding(.vertical, 160)
                 .background {
                     ScrollGlideAnchor(glide: glide)
+                        .onAppear { playerFlight?.lyricsGlide = glide }
                     PullBand(hold: hold)
                     KeptMarks(
                         marks: marks, hold: hold, scale: LyricLineView.scale(isLarge: isLarge),
