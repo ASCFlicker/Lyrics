@@ -130,8 +130,9 @@ actor LyricsCache {
             includingPropertiesForKeys: [.contentModificationDateKey]
         )) ?? []
         guard files.count > Self.maxEntries else { return }
-        let byAge = files.sorted { lastUsed($0) < lastUsed($1) }
-        for url in byAge.prefix(files.count - Self.maxEntries) {
+        let byAge = files.map { (url: $0, date: lastUsed($0)) }
+            .sorted { $0.date < $1.date }
+        for (url, _) in byAge.prefix(files.count - Self.maxEntries) {
             try? FileManager.default.removeItem(at: url)
         }
         entries.removeAll()
