@@ -95,6 +95,54 @@ struct MiniPlayer: View {
         .accessibilityHidden(true)
     }
 
+    /// What the 44 pt cover uses for `track`: the matching Now Playing image (or its cached
+    /// full-size copy while colors are being measured), otherwise the fitting URL from
+    /// `rowThumbnails` when it's a distinct URL, or `shared` to coalesce when it's the same URL.
+    enum CoverSource {
+        case image(PlatformImage)
+        case url(URL?, cache: ArtworkCache)
+    }
+
+    static func coverSource(
+        for track: Track,
+        artwork: NowPlayingArtwork?,
+        sharedCache: ArtworkCache? = nil,
+        rowCache: ArtworkCache? = nil
+    ) -> CoverSource {
+        if let artwork, artwork.isOf(track), let image = artwork.image {
+            return .image(image)
+        }
+        let shared = sharedCache ?? .shared
+        let fullURL = track.artworkURL
+        if let fullURL, let cached = shared.cachedImage(for: fullURL) {
+            return .image(cached)
+        }
+        let thumbURL = track.artworkURL(fitting: PlayerStyle.rowArtworkSide)
+        let cache = (thumbURL != nil && thumbURL != fullURL) ? (rowCache ?? .rowThumbnails) : shared
+        return .url(thumbURL, cache: cache)
+    }
+
+    @ViewBuilder
+    private func cover(_ track: Track) -> some View {
+        switch Self.coverSource(for: track, artwork: artwork) {
+        case .image(let image):
+            // Drawn directly rather than ArtworkView(image:) to avoid its default drop shadow.
+            Color.clear
+                .overlay {
+                    Image(platformImage: image)
+                        .resizable()
+                        .interpolation(.high)
+                        .scaledToFill()
+                }
+                .clipShape(.rect(cornerRadius: PlayerStyle.thumbnailRadius))
+                .accessibilityHidden(true)
+        case .url(let url, let cache):
+            ArtworkView(url: url, cornerRadius: PlayerStyle.thumbnailRadius, cache: cache, tries: .max) {
+                ArtworkPlaceholder(symbol: "music.note")
+            }
+        }
+    }
+
     var body: some View {
         if let track = coordinator.track {
             if flyingWidth != nil {
@@ -126,7 +174,7 @@ struct MiniPlayer: View {
                     navigation?.showNowPlaying()
                 } label: {
                     HStack(spacing: 12) {
-                        ArtworkView(url: track.artworkURL(fitting: 44), cornerRadius: PlayerStyle.thumbnailRadius, tries: .max)
+                        cover(track)
                             .frame(width: 44, height: 44)
                             .coverFlightEnd(.miniPlayer, cornerRadius: PlayerStyle.thumbnailRadius)
                         VStack(alignment: .leading, spacing: 1) {
