@@ -41,7 +41,7 @@ struct LyricsScrollView: View {
     /// nil while something covers it.
     var flight: Flight? = nil
 
-    struct Flight {
+    struct Flight: Equatable {
         let space: CoordinateSpace
         let offset: CGSize
     }
@@ -65,6 +65,8 @@ struct LyricsScrollView: View {
     /// The lines on screen, kept in a box so scrolling doesn't redraw the view.
     @State private var visibleLines = VisibleLyricLines()
     @State private var hold = LyricHold()
+    /// What the rows act on, as of the last update: a row that hasn't changed keeps its older closures.
+    @State private var latest = Latest()
     /// What was being sung as a line was taken hold of, or as the player set off for the mini player. The
     /// lyrics stay as they were until that's over.
     @State private var held: Held?
@@ -105,6 +107,22 @@ struct LyricsScrollView: View {
         var y: CGFloat = 0
     }
 
+    private final class Latest {
+        private(set) var anchorIndex = 0
+        private(set) var hasControlsAway = false
+        private(set) var bringControls: () -> Void = {}
+        private(set) var onSelect: ((LyricLine) -> Void)?
+
+        func update(
+            anchorIndex: Int, hasControlsAway: Bool, bringControls: @escaping () -> Void, onSelect: ((LyricLine) -> Void)?
+        ) {
+            self.anchorIndex = anchorIndex
+            self.hasControlsAway = hasControlsAway
+            self.bringControls = bringControls
+            self.onSelect = onSelect
+        }
+    }
+
     /// Keeps the sung line in the upper third, with the one before it in sight above.
     private var anchor: UnitPoint { UnitPoint(x: 0.5, y: isLow ? 0.37 : 0.3) }
     /// There's little height for them, as on a closed iPhone Duo, whose upper third is one line.
@@ -130,6 +148,7 @@ struct LyricsScrollView: View {
         let verseStarts = Self.verseStarts(in: lines), verseGap: CGFloat = isLarge ? 30 : 22
         let tracksFlight = playerFlight != nil
         let activeFlight = tracksFlight ? flight : nil
+        let _ = latest.update(anchorIndex: anchorIndex, hasControlsAway: hasControlsAway, bringControls: bringControls, onSelect: onSelect)
         ScrollViewReader { proxy in
             ScrollView {
                 // All of them at once, or the ones far off would have no place to go to as the song is
@@ -153,35 +172,32 @@ struct LyricsScrollView: View {
                             // Plain lyrics have no sung line, so every line shows clearly.
                             // Further off they're all alike, and needn't be drawn again for every line.
                             let offset = line.isSynced ? min(max(distance(of: index), -2), 3) : 0
-                            LyricLineView(
-                                text: line.text.typeset,
-                                romanized: romanized[line.id],
-                                translated: translated[line.id],
-                                isTranslating: translating.contains(line.id),
-                                seed: line.id,
-                                offset: offset,
-                                isLarge: isLarge,
-                                isBrowsing: isBrowsing,
-                                isScrubbing: isScrubbing,
-                                isPulled: hold.pulled?.contains(index) == true,
-                                isKept: isKept,
-                                tracksFlight: tracksFlight,
-                                flight: line.isSynced && index == shown.first && !isBrowsing ? activeFlight : nil
+                            LyricRow(
+                                values: .init(
+                                    index: index,
+                                    line: line,
+                                    track: track,
+                                    romanized: romanized[line.id],
+                                    translated: translated[line.id],
+                                    isTranslating: translating.contains(line.id),
+                                    offset: offset,
+                                    isLarge: isLarge,
+                                    isBrowsing: isBrowsing,
+                                    isScrubbing: isScrubbing,
+                                    isPulled: hold.pulled?.contains(index) == true,
+                                    isKept: isKept,
+                                    isInSight: isInSight(offset: offset, isSynced: line.isSynced),
+                                    canSelect: canSelect,
+                                    tracksFlight: tracksFlight,
+                                    flight: line.isSynced && index == shown.first && !isBrowsing ? activeFlight : nil
+                                ),
+                                space: Self.space,
+                                hold: hold,
+                                visibleLines: visibleLines,
+                                select: { select(line) },
+                                place: { place(index, line.id, at: $0) }
                             )
-                            .onScrollVisibilityChange(threshold: 0.5) { visibleLines.update(line.id, isVisible: $0) }
-                            // A row that a jump leaves behind goes away without a visibility change.
-                            .onDisappear { visibleLines.update(line.id, isVisible: false) }
-                            .contentShape(.rect)
-                            .onTapGesture { select(line) }
-                            // One element per line, read with its romanization and translation.
-                            .accessibilityElement(children: .combine)
-                            .accessibilityValue(isKept ? "Kept" : "")
-                            .accessibilityAddTraits(canSelect ? .isButton : [])
-                            .accessibilityHint(canSelect ? "Plays from this line" : "")
-                            .accessibilityAction { select(line) }
-                            .modifier(KeepsLine(line: line, track: track, hold: hold))
-                            .modifier(PulledLine(index: index, hold: hold, isInSight: isInSight(offset: offset, isSynced: line.isSynced)))
-                            .onGeometryChange(for: CGRect.self, of: { $0.frame(in: Self.space) }) { place(index, at: $0) }
+                            .equatable()
                             .background { Color.clear.id(Spot(line: line.id)) }
                             .padding(.top, verseStarts.contains(index) && shownBreak?.nextIndex != index ? verseGap : 0)
                         }
@@ -541,22 +557,22 @@ struct LyricsScrollView: View {
         if hold.pulled != nil { hold.end() }
     }
 
-    /// Plays from `line`, when it's synced and playback can be controlled.
+    /// Plays from `line`, when it's synced and playback can be controlled. Called by rows, so only by way of `latest`.
     private func select(_ line: LyricLine) {
         // With the controls away, a tap is for them, wherever it is.
-        if hasControlsAway { return bringControls() }
+        if latest.hasControlsAway { return latest.bringControls() }
         guard line.isSynced else { return }
-        onSelect?(line)
+        latest.onSelect?(line)
     }
 
     private var isRewrapping: Bool { .now < rewrapsUntil }
 
-    /// `frame` is among the other lines.
-    private func place(_ index: Int, at frame: CGRect) {
+    /// `frame` is among the other lines. Called by rows, so what isn't state only by way of `latest`.
+    private func place(_ index: Int, _ id: LyricLine.ID, at frame: CGRect) {
         let hasMoved = hold.frames[index]?.minY != frame.minY
         hold.frames[index] = frame
-        guard hasMoved, isRewrapping, lines.indices.contains(index) else { return }
-        if isBrowsing ? lines[index].id == visibleLines.readingLine : index == anchorIndex { moves += 1 }
+        guard hasMoved, isRewrapping else { return }
+        if isBrowsing ? id == visibleLines.readingLine : index == latest.anchorIndex { moves += 1 }
     }
 
     /// Goes straight back to the line that's kept in view.
@@ -793,6 +809,75 @@ enum LyricsResize {
     /// the view went back to the sung line, nor while a finger is on the lyrics.
     static func repeatsScroll(sameResize: Bool, isBrowsing: Bool, scrollPhase: ScrollPhase) -> Bool {
         sameResize && isBrowsing && scrollPhase == .idle
+    }
+}
+
+/// A line and all that can be done with it. As the song goes from line to line only the few whose look
+/// changes are built again, not every one in it.
+struct LyricRow: View, Equatable {
+    /// All that a row shows. Anything it comes to depend on belongs here, or it won't be updated.
+    struct Values: Equatable {
+        var index: Int
+        var line: LyricLine
+        var track: Track?
+        var romanized: String?
+        var translated: String?
+        var isTranslating = false
+        var offset: Int
+        var isLarge = false
+        var isBrowsing = false
+        var isScrubbing = false
+        var isPulled = false
+        var isKept = false
+        var isInSight = true
+        var canSelect = false
+        var tracksFlight = false
+        var flight: LyricsScrollView.Flight?
+    }
+
+    let values: Values
+    let space: NamedCoordinateSpace
+    let hold: LyricHold
+    let visibleLines: VisibleLyricLines
+    /// These may be from an earlier update than the last.
+    let select: () -> Void
+    let place: (CGRect) -> Void
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.values == rhs.values && lhs.hold === rhs.hold && lhs.visibleLines === rhs.visibleLines
+    }
+
+    var body: some View {
+        let line = values.line
+        LyricLineView(
+            text: line.text.typeset,
+            romanized: values.romanized,
+            translated: values.translated,
+            isTranslating: values.isTranslating,
+            seed: line.id,
+            offset: values.offset,
+            isLarge: values.isLarge,
+            isBrowsing: values.isBrowsing,
+            isScrubbing: values.isScrubbing,
+            isPulled: values.isPulled,
+            isKept: values.isKept,
+            tracksFlight: values.tracksFlight,
+            flight: values.flight
+        )
+        .onScrollVisibilityChange(threshold: 0.5) { visibleLines.update(line.id, isVisible: $0) }
+        // A row that a jump leaves behind goes away without a visibility change.
+        .onDisappear { visibleLines.update(line.id, isVisible: false) }
+        .contentShape(.rect)
+        .onTapGesture(perform: select)
+        // One element per line, read with its romanization and translation.
+        .accessibilityElement(children: .combine)
+        .accessibilityValue(values.isKept ? "Kept" : "")
+        .accessibilityAddTraits(values.canSelect ? .isButton : [])
+        .accessibilityHint(values.canSelect ? "Plays from this line" : "")
+        .accessibilityAction { select() }
+        .modifier(KeepsLine(line: line, track: values.track, hold: hold))
+        .modifier(PulledLine(index: values.index, hold: hold, isInSight: values.isInSight))
+        .onGeometryChange(for: CGRect.self, of: { $0.frame(in: space) }, action: place)
     }
 }
 
