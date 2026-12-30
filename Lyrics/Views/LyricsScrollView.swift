@@ -1068,7 +1068,6 @@ private struct InstrumentalDots: View {
 
     /// The dots leave this long before the next line, so it doesn't arrive under them.
     private static let exitLead: TimeInterval = 0.5
-    private static let breathPeriod: TimeInterval = 2.4
 
     var body: some View {
         // As tall as a line, so the dots sit where the next line will be.
@@ -1076,10 +1075,7 @@ private struct InstrumentalDots: View {
             .font(isLarge ? .largeTitle.weight(.bold) : .title.weight(.bold))
             .hidden()
             .overlay(alignment: .leading) {
-                TimelineView(.animation(paused: reduceMotion || isEnding || !isPlaying)) { context in
-                    dots
-                        .scaleEffect(breath(at: context.date), anchor: .leading)
-                }
+                dots
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityElement()
@@ -1088,16 +1084,13 @@ private struct InstrumentalDots: View {
 
     private var dots: some View {
         let size = dotSize * (isLarge ? 1.35 : 1)
-        return HStack(spacing: size * 0.75) {
-            ForEach(0..<3, id: \.self) { index in
-                Circle()
-                    .fill(.white)
-                    .frame(width: size, height: size)
-                    .opacity(0.3 + 0.7 * fill(of: index))
-            }
-        }
-        // Each tick of the clock eases in, rather than stepping five times a second.
-        .animation(.linear(duration: 0.2), value: clock.progressMs)
+        return InstrumentalDotsView(
+            fills: (0..<3).map(fill),
+            progressMs: clock.progressMs,
+            breath: !isPlaying || reduceMotion ? .none : isEnding ? .held : .running
+        )
+        .frame(width: size * 4.5, height: size)
+        .allowsHitTesting(false)
         // With Reduce Motion they only fade.
         .scaleEffect(isEnding && !reduceMotion ? 0.2 : 1, anchor: .leading)
         .opacity(isEnding ? 0 : 1)
@@ -1119,12 +1112,126 @@ private struct InstrumentalDots: View {
         let progress = (seconds - instrumentalBreak.start) / length
         return min(max(progress * 3 - Double(index), 0), 1)
     }
+}
 
-    /// A slow swell and shrink while the break plays; none while paused or with Reduce Motion.
-    private func breath(at date: Date) -> CGFloat {
-        guard isPlaying, !reduceMotion else { return 1 }
-        let phase = date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: Self.breathPeriod) / Self.breathPeriod
-        return 1 + 0.08 * CGFloat(sin(phase * 2 * .pi))
+/// The dots as layers, so Core Animation moves them: SwiftUI would draw them again for every frame.
+private struct InstrumentalDotsView {
+    let fills: [Double]
+    let progressMs: Int
+    let breath: InstrumentalDotsLayer.Breath
+
+    private func update(_ layer: CALayer?) {
+        (layer as? InstrumentalDotsLayer)?.update(fills: fills, progressMs: progressMs, breath: breath)
+    }
+}
+
+#if os(macOS)
+extension InstrumentalDotsView: NSViewRepresentable {
+    final class LayerView: NSView {
+        override func makeBackingLayer() -> CALayer { InstrumentalDotsLayer() }
+    }
+
+    func makeNSView(context: Context) -> LayerView {
+        let view = LayerView()
+        view.wantsLayer = true
+        return view
+    }
+
+    func updateNSView(_ view: LayerView, context: Context) { update(view.layer) }
+}
+#else
+extension InstrumentalDotsView: UIViewRepresentable {
+    final class LayerView: UIView {
+        override class var layerClass: AnyClass { InstrumentalDotsLayer.self }
+    }
+
+    func makeUIView(context: Context) -> LayerView { LayerView() }
+    func updateUIView(_ view: LayerView, context: Context) { update(view.layer) }
+}
+#endif
+
+final class InstrumentalDotsLayer: CALayer {
+    /// A slow swell and shrink while the break plays, held where it is as the dots leave.
+    enum Breath { case none, held, running }
+
+    static let breathPeriod: TimeInterval = 2.4
+    static let breathKey = "breath"
+
+    private(set) lazy var dots = CALayer()
+    private var breath = Breath.none
+    private var progressMs: Int?
+
+    func update(fills: [Double], progressMs: Int, breath: Breath) {
+        withoutActions {
+            if dots.superlayer == nil {
+                dots.anchorPoint = CGPoint(x: 0, y: 0.5)
+                addSublayer(dots)
+                for _ in fills {
+                    let dot = CALayer()
+                    dot.backgroundColor = CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1)
+                    dots.addSublayer(dot)
+                }
+            }
+            for (dot, fill) in zip(dots.sublayers ?? [], fills) {
+                let opacity = Float(0.3 + 0.7 * fill)
+                guard opacity != dot.opacity else { continue }
+                // Each tick of the clock eases in, rather than stepping five times a second. Added to
+                // any still under way, as SwiftUI does.
+                if let last = self.progressMs, last != progressMs {
+                    let easing = CABasicAnimation(keyPath: "opacity")
+                    easing.fromValue = dot.opacity - opacity
+                    easing.toValue = 0
+                    easing.isAdditive = true
+                    easing.duration = 0.2
+                    easing.timingFunction = CAMediaTimingFunction(name: .linear)
+                    dot.add(easing, forKey: "tick \(progressMs)")
+                }
+                dot.opacity = opacity
+            }
+            self.progressMs = progressMs
+            if breath != self.breath { breathe(breath) }
+        }
+    }
+
+    override func layoutSublayers() {
+        super.layoutSublayers()
+        withoutActions {
+            let size = bounds.height
+            dots.bounds = CGRect(origin: .zero, size: bounds.size)
+            dots.position = CGPoint(x: 0, y: bounds.midY)
+            for (index, dot) in (dots.sublayers ?? []).enumerated() {
+                dot.frame = CGRect(x: CGFloat(index) * size * 1.75, y: 0, width: size, height: size)
+                dot.cornerRadius = size / 2
+            }
+        }
+    }
+
+    private func breathe(_ breath: Breath) {
+        self.breath = breath
+        let phase = Date().timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: Self.breathPeriod)
+        let scale = breath == .held ? Self.scale(at: phase / Self.breathPeriod) : 1
+        dots.transform = CATransform3DMakeScale(scale, scale, 1)
+        guard breath == .running else { return dots.removeAnimation(forKey: Self.breathKey) }
+        let swell = CAKeyframeAnimation(keyPath: "transform.scale.xy")
+        swell.values = (0...48).map { Self.scale(at: Double($0) / 48) }
+        swell.duration = Self.breathPeriod
+        swell.repeatCount = .infinity
+        swell.beginTime = dots.convertTime(CACurrentMediaTime(), from: nil) - phase
+        // Or it would be gone once the app has been in the background.
+        swell.isRemovedOnCompletion = false
+        dots.add(swell, forKey: Self.breathKey)
+    }
+
+    /// `phase` goes from 0 to 1 over a breath.
+    static func scale(at phase: Double) -> CGFloat {
+        1 + 0.08 * CGFloat(sin(phase * 2 * .pi))
+    }
+
+    private func withoutActions(_ change: () -> Void) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        change()
+        CATransaction.commit()
     }
 }
 
