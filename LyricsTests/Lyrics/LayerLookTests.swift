@@ -191,7 +191,7 @@ struct LayerLookTests {
         @ObservedObject var stage: Stage
 
         var body: some View {
-            LayerLook(look: stage.look, motion: LayerLookTests.spring, moment: stage.line, id: stage.words) {
+            LayerLook(look: stage.look, moment: stage.line, motion: { _, _ in LayerLookTests.spring }, id: stage.words) {
                 Text(stage.words)
             }
         }
