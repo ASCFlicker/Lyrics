@@ -376,25 +376,15 @@ private struct SungLine: View {
     }
 }
 
-/// How far along the song is, as a thin line. Watches the clock alone, so the rest of the mini
-/// player doesn't redraw as it ticks.
+/// How far along the song is, as a thin line, which follows the clock without redrawing the mini player.
 struct MiniPlayerProgress: View {
-    @ObservedObject var clock: PlaybackClock
+    let clock: PlaybackClock
     let durationMs: Int
 
     var body: some View {
-        let fraction = durationMs > 0 ? min(max(Double(clock.progressMs) / Double(durationMs), 0), 1) : 0
-        Capsule()
-            .fill(.white.opacity(0.28))
-            .overlay(alignment: .leading) {
-                GeometryReader { geo in
-                    Capsule()
-                        .fill(.white.opacity(0.8))
-                        .frame(width: geo.size.width * fraction)
-                        .modifier(ProgressAnimation(fraction: fraction, width: geo.size.width))
-                }
-            }
+        ProgressLayerBar(clock: clock, durationMs: durationMs, isMini: true)
             .frame(height: 2)
+            .allowsHitTesting(false)
             .accessibilityHidden(true)
     }
 }

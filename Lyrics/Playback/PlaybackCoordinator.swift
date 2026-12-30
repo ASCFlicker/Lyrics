@@ -39,8 +39,9 @@ final class PlaybackClock: ObservableObject {
 
     func update(_ ms: Int) {
         guard ms != progressMs else { return }
-        if isInSight { objectWillChange.send() } else { missedTick = true }
+        // First, as the layers of the progress bar read it as soon as they're told.
         progressMs = ms
+        if isInSight { objectWillChange.send() } else { missedTick = true }
     }
 
     func setInSight(_ visible: Bool) {

@@ -8,8 +8,8 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 {
     printf 'import Combine\nimport SwiftUI\n'
+    cat Lyrics/Views/ProgressLayerBar.swift
     sed -n '/^final class PlaybackClock:/,/^}/p' Lyrics/Playback/PlaybackCoordinator.swift | sed 's/^final class/@MainActor final class/'
-    sed -n '/^struct ProgressAnimation:/,/^}/p' Lyrics/Views/PlaybackViews.swift
     sed -n '/^struct MiniPlayerProgress:/,/^}/p' Lyrics/Views/Shell/MiniPlayer.swift
     cat <<'SWIFT'
 @main struct Benchmark {
