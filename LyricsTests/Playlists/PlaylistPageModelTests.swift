@@ -112,6 +112,46 @@ struct PlaylistPageModelTests {
         #expect(spotify.requests("GET", "playlists/pl1/items").count == 1)
     }
 
+    @Test func ordinaryPagesKeepDuplicateAndUnavailableRowsUntilAnEmptyPageEndsTheList() async throws {
+        spotify.stub("GET", "playlists/pl1", json: PlaylistJSON.playlist(items: PlaylistJSON.page(["a"], total: 8)))
+        let page = #"{"items":[{"item":null},{"item":\#(PlaylistJSON.track("a"))}]}"#
+        spotify.stub("GET", "playlists/pl1/items", .json(page), .json(#"{"items":[]}"#))
+        let model = spotify.playlistPage()
+        await model.loadIfNeeded()
+        let first = try #require(model.entries.first)
+
+        await model.loadMore()
+
+        #expect(model.entries.map(\.item.track?.id) == ["a", nil, "a"])
+        #expect(model.entries.first?.id == first.id)
+        #expect(Set(model.entries.map(\.id)).count == 3)
+        #expect(model.total == 8)
+        await model.loadMore()
+        #expect(model.total == 3)
+        #expect(!model.hasMore)
+        #expect(!model.loadingMoreFailed)
+        #expect(spotify.requests("GET", "playlists/pl1/items").compactMap { $0.query["offset"] } == ["1", "3"])
+    }
+
+    @Test func ordinaryEmptyPageWithMoreRemainingRetriesAtTheSameOffset() async {
+        spotify.stub("GET", "playlists/pl1", json: PlaylistJSON.playlist(items: PlaylistJSON.page(["a"], total: 5)))
+        spotify.stub("GET", "playlists/pl1/items", .json(PlaylistJSON.page([], offset: 1, total: 5)),
+                     .json(PlaylistJSON.page(["b"], offset: 1, total: 2)))
+        let model = spotify.playlistPage()
+        await model.loadIfNeeded()
+
+        await model.loadMore()
+        #expect(model.loadingMoreFailed)
+        #expect(model.songIDs == ["a"])
+        #expect(model.total == 5)
+
+        await model.loadMore()
+        #expect(!model.loadingMoreFailed)
+        #expect(model.songIDs == ["a", "b"])
+        #expect(model.total == 2)
+        #expect(spotify.requests("GET", "playlists/pl1/items").compactMap { $0.query["offset"] } == ["1", "1"])
+    }
+
     @Test func aPageThatFailsSaysSoUntilItsTriedAgain() async throws {
         spotify.stub("GET", "playlists/pl1", json: PlaylistJSON.playlist(items: PlaylistJSON.page(["a", "b", "c"], total: 5)))
         spotify.stub("GET", "playlists/pl1/items", .error(500), .json(PlaylistJSON.page(["d", "e"], offset: 3, total: 5)))
