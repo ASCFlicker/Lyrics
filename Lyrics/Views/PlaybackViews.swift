@@ -319,6 +319,28 @@ private struct PlayerBar: View {
     }
 }
 
+/// The fill and handle snap to physical pixels. A smaller step has no intermediate
+/// position to draw, even when it crosses a pixel boundary.
+struct ProgressAnimation: ViewModifier {
+    let fraction: Double
+    let width: CGFloat
+    var isScrubbing = false
+
+    @Environment(\.displayScale) private var scale
+    @State private var previous: Double?
+
+    func body(content: Content) -> some View {
+        content
+            .animation(animation(from: previous, scale: scale), value: fraction)
+            .onChange(of: fraction, initial: true) { previous = fraction }
+    }
+
+    func animation(from previous: Double?, scale: CGFloat) -> Animation? {
+        guard !isScrubbing, let previous, abs(fraction - previous) * width * scale >= 1 else { return nil }
+        return .linear(duration: 0.2)
+    }
+}
+
 /// A volume bar that spans the row, shown dimmed for devices that don't let apps set the
 /// volume. A drag sends a few requests a second rather than one per frame.
 struct VolumeSlider: View {
@@ -601,7 +623,7 @@ struct PlaybackProgressView: View {
         VStack(spacing: 4) {
             GeometryReader { geo in
                 PlayerBar(fraction: shownFraction, isDragging: scrubFraction != nil, hasHandle: onSeek != nil)
-                    .animation(scrubFraction == nil ? .linear(duration: 0.2) : nil, value: shownFraction)
+                    .modifier(ProgressAnimation(fraction: shownFraction, width: geo.size.width, isScrubbing: scrubFraction != nil))
                     .overlay {
                         if scrubFraction != nil {
                             ForEach(marks.filter { $0 < durationMs }, id: \.self) { mark in

@@ -352,7 +352,7 @@ struct MiniPlayerProgress: View {
                     Capsule()
                         .fill(.white.opacity(0.8))
                         .frame(width: geo.size.width * fraction)
-                        .animation(.linear(duration: 0.2), value: fraction)
+                        .modifier(ProgressAnimation(fraction: fraction, width: geo.size.width))
                 }
             }
             .frame(height: 2)
