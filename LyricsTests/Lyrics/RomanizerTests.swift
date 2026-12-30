@@ -240,3 +240,127 @@ struct ReadingPrefetchTests {
         #expect(prefetch.take(for: "a", lines: lines) == nil)
     }
 }
+
+@Suite("Repeated line romanization")
+struct RomanizeMemoTests {
+    private func single(_ text: String, language: NLLanguage?) -> String? {
+        let line = LyricLine(id: 0, time: 0, text: text)
+        let languages = language.map { [0: $0] } ?? [:]
+        return Romanizer.romanize([line], languages: languages)[0]
+    }
+
+    private func sameUTF8(_ lhs: String?, _ rhs: String?) -> Bool {
+        switch (lhs, rhs) {
+        case (nil, nil): return true
+        case let (a?, b?): return a.utf8.elementsEqual(b.utf8)
+        default: return false
+        }
+    }
+
+    @Test func repeatedTextWithDifferentLanguagesDoesNotCollide() {
+        let lines = [
+            LyricLine(id: 0, time: 0, text: "東京"),
+            LyricLine(id: 1, time: 4, text: "東京"),
+            LyricLine(id: 2, time: 8, text: "東京"),
+            LyricLine(id: 3, time: 12, text: "東京"),
+            LyricLine(id: 4, time: 16, text: "東京"),
+        ]
+        let languages: [Int: NLLanguage] = [
+            0: .japanese,
+            1: .simplifiedChinese,
+            3: .japanese,
+            4: .simplifiedChinese,
+        ]
+        let actual = Romanizer.romanize(lines, languages: languages)
+        let jaExpected = single("東京", language: .japanese)
+        let zhExpected = single("東京", language: .simplifiedChinese)
+        let nilExpected = single("東京", language: nil)
+        #expect(jaExpected != zhExpected)
+        #expect(sameUTF8(actual[0], jaExpected))
+        #expect(sameUTF8(actual[1], zhExpected))
+        #expect(sameUTF8(actual[2], nilExpected))
+        #expect(sameUTF8(actual[3], jaExpected))
+        #expect(sameUTF8(actual[4], zhExpected))
+    }
+
+    @Test func canonicallyEqualFormsStayDistinctInBothOrders() {
+        let composedHangul = "나를"
+        let decomposedHangul = "\u{1102}\u{1161}\u{1105}\u{1173}\u{11AF}"
+        #expect(composedHangul == decomposedHangul)
+        #expect(!composedHangul.utf8.elementsEqual(decomposedHangul.utf8))
+
+        let pairs: [(String, String, NLLanguage?)] = [
+            (composedHangul, decomposedHangul, .korean),
+            ("が", "\u{304B}\u{3099}", .japanese),
+            ("ё", "\u{0435}\u{0308}", .russian),
+            ("й", "\u{0438}\u{0306}", .russian),
+            ("東京 café", "東京 cafe\u{0301}", .japanese),
+        ]
+
+        for (first, second, language) in pairs {
+            for ordered in [[first, second, first, second], [second, first, second, first]] {
+                let lines = lyrics(ordered)
+                let languages = language.map { lang in
+                    Dictionary(uniqueKeysWithValues: lines.map { ($0.id, lang) })
+                } ?? [:]
+                let actual = Romanizer.romanize(lines, languages: languages)
+                for line in lines {
+                    let expected = single(line.text, language: language)
+                    #expect(sameUTF8(actual[line.id], expected), "Mismatch for \(line.text.debugDescription)")
+                }
+            }
+        }
+
+        // Composed Hangul uses Revised Romanization while decomposed Hangul falls through to ICU.
+        let hangulLines = lyrics([composedHangul, decomposedHangul, decomposedHangul, composedHangul])
+        let hangulLanguages = Dictionary(uniqueKeysWithValues: hangulLines.map { ($0.id, NLLanguage.korean) })
+        let hangulResult = Romanizer.romanize(hangulLines, languages: hangulLanguages)
+        #expect(hangulResult[0] == "nareul")
+        #expect(hangulResult[1] == "naleul")
+        #expect(hangulResult[2] == "naleul")
+        #expect(hangulResult[3] == "nareul")
+    }
+
+    @Test func firstLetterCapitalizationIsPreservedAcrossRepeats() {
+        let lines = lyrics([
+            "Я иду", "я иду", "Я иду", "я иду",
+            "Привіт", "привіт", "Привіт",
+        ])
+        let languages: [Int: NLLanguage] = [
+            0: .russian, 1: .russian, 2: .russian, 3: .russian,
+            4: .ukrainian, 5: .ukrainian, 6: .ukrainian,
+        ]
+        let actual = Romanizer.romanize(lines, languages: languages)
+        for line in lines {
+            #expect(sameUTF8(actual[line.id], single(line.text, language: languages[line.id])))
+        }
+        #expect(actual[0]?.first?.isUppercase == true)
+        #expect(actual[1]?.first?.isLowercase == true)
+        #expect(actual[4]?.first?.isUppercase == true)
+        #expect(actual[5]?.first?.isLowercase == true)
+    }
+
+    @Test func repeatedMixedLinesMatchIndividualRomanization() async {
+        let texts = [
+            "雨が降る夜に君を待っている",
+            "Turn it up now",
+            "车站的钟慢慢快了三分钟",
+            "비가 내리는 밤",
+            "♪",
+            "雨が降る夜に君を待っている",
+            "车站的钟慢慢快了三分钟",
+            "비가 내리는 밤",
+            "東京",
+            "東京",
+        ]
+        let lines = lyrics(texts)
+        let reading = await Romanizer.reading(of: lines)
+        for line in lines {
+            guard reading.languages[line.id] != .english, line.text != "♪" else {
+                #expect(reading.romanized[line.id] == nil)
+                continue
+            }
+            #expect(sameUTF8(reading.romanized[line.id], single(line.text, language: reading.languages[line.id])))
+        }
+    }
+}

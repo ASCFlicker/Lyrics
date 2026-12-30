@@ -101,13 +101,50 @@ enum Romanizer {
     /// similar) songs.
     static func romanize(_ lines: [LyricLine], languages: [Int: NLLanguage]) -> [Int: String] {
         var result: [Int: String] = [:]
-        for line in lines where containsNonLatinLetters(line.text) {
-            let latin = romanize(line.text, language: languages[line.id])
-            if !latin.isEmpty, latin != line.text {
-                result[line.id] = latin
+        var seen: [RomanizeKey: String?] = [:]
+        for index in lines.indices {
+            let line = lines[index]
+            guard containsNonLatinLetters(line.text) else { continue }
+            let key = RomanizeKey(text: line.text, language: languages[line.id])
+            if !seen.isEmpty, let cached = seen[key] {
+                if let cached {
+                    result[line.id] = cached
+                }
+                continue
+            }
+            let latin = romanize(line.text, language: key.language)
+            let value = !latin.isEmpty && latin != line.text ? latin : nil
+            if index + 1 < lines.endIndex {
+                if seen.isEmpty {
+                    seen.reserveCapacity(lines.endIndex - index)
+                }
+                seen[key] = .some(value)
+            }
+            if let value {
+                result[line.id] = value
             }
         }
         return result
+    }
+
+    /// Keyed by raw UTF-8 bytes so canonically equivalent forms (such as composed vs. decomposed
+    /// Hangul) never collide, paired with the line's assigned language.
+    private struct RomanizeKey: Hashable {
+        let text: String
+        let language: NLLanguage?
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.language == rhs.language && lhs.text.utf8.elementsEqual(rhs.text.utf8)
+        }
+
+        func hash(into hasher: inout Hasher) {
+            hasher.combine(language)
+            var copy = text
+            copy.withUTF8 { buffer in
+                hasher.combine(buffer.count)
+                hasher.combine(bytes: UnsafeRawBufferPointer(buffer))
+            }
+        }
     }
 
     /// Whether lyrics are written in a script other than Latin, English hooks and all. One line in
