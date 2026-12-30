@@ -1,6 +1,9 @@
 import Combine
 import Foundation
 import NaturalLanguage
+#if os(macOS)
+import AppKit
+#endif
 
 /// Where the shown romanization came from.
 enum RomanizationSource: Equatable {
@@ -25,10 +28,49 @@ private struct PlayingOrder: Equatable {
     let contextURI: String?
 }
 
+/// Holds back what an `ObservableObject` announces while no view of it can be seen, so SwiftUI
+/// doesn't redraw a hidden window. The object's values change all the same, for whoever reads them.
+@MainActor
+final class SightGate {
+    private let publisher: ObservableObjectPublisher
+    private var isInSight = true
+    private var hasMissed = false
+
+    init(_ publisher: ObservableObjectPublisher) {
+        self.publisher = publisher
+    }
+
+    /// Call from `willSet`. `evenUnseen` announces it out of sight too.
+    func willChange(evenUnseen: Bool = false) {
+        if isInSight || evenUnseen {
+            // Views read every value when they redraw, so this covers earlier misses as well.
+            hasMissed = false
+            publisher.send()
+        } else {
+            hasMissed = true
+        }
+    }
+
+    /// Back in sight, views hear at once of anything they missed, even if nothing changes again.
+    func setInSight(_ inSight: Bool) {
+        isInSight = inSight
+        if inSight, hasMissed {
+            hasMissed = false
+            publisher.send()
+        }
+    }
+}
+
 /// The playback position, published on its own so only the progress bar redraws as it ticks.
+/// Always the true position, though only announced while the app's own window is in sight.
 @MainActor
 final class PlaybackClock: ObservableObject {
-    @Published fileprivate(set) var progressMs = 0
+    nonisolated let objectWillChange = ObservableObjectPublisher()
+    private(set) lazy var sight = SightGate(objectWillChange)
+    /// Set only by the coordinator.
+    var progressMs = 0 {
+        willSet { sight.willChange() }
+    }
 }
 
 @MainActor
@@ -42,10 +84,17 @@ final class PlaybackCoordinator: ObservableObject {
     /// Lines being sung now: one, or several that share a timestamp. Between lines (the intro, an
     /// instrumental break, the outro) it's empty, positioned at the next line to be sung
     /// (`lines.count` once the last line has ended). Always `0..<0` for plain (unsynced) lyrics.
-    @Published private(set) var current: Range<Int> = 0..<0
+    /// Always up to date, but announced only while the app's own window is in sight; the floating
+    /// lyrics read it on their own ticks.
+    private(set) var current: Range<Int> = 0..<0 {
+        willSet { sight.willChange() }
+    }
     /// The break being played through, if it's long enough to show dots; `nil` otherwise, the
     /// outro included, which has no line to count down to.
-    @Published private(set) var instrumentalBreak: InstrumentalBreak?
+    private(set) var instrumentalBreak: InstrumentalBreak? {
+        // The end of one is announced even out of sight, or its dots would go on breathing there.
+        willSet { sight.willChange(evenUnseen: instrumentalBreak != nil) }
+    }
     /// Someone's finger is on the progress bar: the clock and the lyrics are where it is, not where
     /// the song is.
     @Published private(set) var isScrubbing = false
@@ -70,6 +119,7 @@ final class PlaybackCoordinator: ObservableObject {
     @Published private(set) var track: Track?
     @Published private(set) var isPlaying: Bool = false
     let clock = PlaybackClock()
+    private lazy var sight = SightGate(objectWillChange)
 
     private let player = SpotifyPlayerService.shared
     private var cancellables = Set<AnyCancellable>()
@@ -84,6 +134,15 @@ final class PlaybackCoordinator: ObservableObject {
     private let readingPrefetch = Romanizer.ReadingPrefetch()
 
     private init() {
+        #if os(macOS)
+        // Covers every window, as the main one can be closed and opened again.
+        NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification)
+            .sink { [weak self] _ in
+                MainActor.assumeIsolated { self?.updateSight() }
+            }
+            .store(in: &cancellables)
+        #endif
+
         // Songs queued in the app go to Spotify one at a time as songs end.
         UpNext.shared.follow(player, queue: .shared)
 
@@ -439,7 +498,19 @@ final class PlaybackCoordinator: ObservableObject {
 
     // MARK: Position
 
+    #if os(macOS)
+    /// Looked up rather than remembered, as an app opened hidden is never told it can't be seen.
+    private func updateSight() {
+        let isInSight = MainWindow.isInSight
+        clock.sight.setInSight(isInSight)
+        sight.setInSight(isInSight)
+    }
+    #endif
+
     private func tick() {
+        #if os(macOS)
+        updateSight()
+        #endif
         let progressMs = scrubbedMs ?? player.interpolatedProgressMs
         // Only changes are published, so a paused or idle screen doesn't redraw five times a second.
         if clock.progressMs != progressMs {
