@@ -447,7 +447,7 @@ final class PlaybackCoordinator: ObservableObject {
             track = player.track
         }
 
-        let sung = sungLines(at: progressMs)
+        let sung = Self.sungLines(at: progressMs, in: lines)
         if sung != current {
             current = sung
         }
@@ -470,19 +470,36 @@ final class PlaybackCoordinator: ObservableObject {
         return InstrumentalBreak(nextIndex: next, start: start, end: end)
     }
 
-    /// The lines sung at `progressMs`, as `current` describes them.
-    private func sungLines(at progressMs: Int) -> Range<Int> {
+    /// The lines sung at `progressMs`, as `current` describes them. Lines are sorted by time.
+    nonisolated static func sungLines(at progressMs: Int, in lines: [LyricLine]) -> Range<Int> {
         // Plain lyrics' times are evenly spaced placeholders, so there's no sung line to follow.
         guard lines.first?.isSynced == true else { return 0..<0 }
+
+        // Find the first matching timestamp, or the end index if none match.
+        func firstIndex(where matches: (TimeInterval) -> Bool) -> Int {
+            var low = 0
+            var high = lines.count
+            while low < high {
+                let mid = low + (high - low) / 2
+                if matches(lines[mid].time) {
+                    high = mid
+                } else {
+                    low = mid + 1
+                }
+            }
+            return low
+        }
+
         let seconds = Double(progressMs) / 1000
-        // Lines are sorted by time; before the first one starts, it's the intro.
-        guard let last = lines.lastIndex(where: { $0.time <= seconds }) else { return 0..<0 }
-        if let end = lines[last].endTime, seconds >= end {
+        let next = firstIndex { $0 > seconds }
+        guard next > 0 else { return 0..<0 } // Intro
+        let last = lines[next - 1]
+        if let end = last.endTime, seconds >= end {
             // An instrumental break, or the outro after the last line.
-            return (last + 1)..<(last + 1)
+            return next..<next
         }
         // Lines that share a timestamp are sung together, like a line and its translation.
-        let start = lines.firstIndex { $0.time == lines[last].time } ?? last
-        return start..<(last + 1)
+        let start = firstIndex { $0 >= last.time }
+        return start..<next
     }
 }
