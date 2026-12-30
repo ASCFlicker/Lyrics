@@ -218,17 +218,20 @@ final class KeptLines {
 
     /// On its own, or as one of a few.
     func isKept(_ text: String, of track: Track) -> Bool {
-        ids.contains(KeptLine.id(text, trackURI: track.playURI))
+        guard !ids.isEmpty else { return false }
+        return ids.contains(KeptLine.id(text, trackURI: track.playURI))
     }
 
     /// Whether what was kept starts with this line.
     func isFirst(_ text: String, of track: Track) -> Bool {
-        firstIDs.contains(KeptLine.id(text, trackURI: track.playURI))
+        guard !firstIDs.isEmpty else { return false }
+        return firstIDs.contains(KeptLine.id(text, trackURI: track.playURI))
     }
 
     /// Whether what was kept ends with this line.
     func isLast(_ text: String, of track: Track) -> Bool {
-        lastIDs.contains(KeptLine.id(text, trackURI: track.playURI))
+        guard !lastIDs.isEmpty else { return false }
+        return lastIDs.contains(KeptLine.id(text, trackURI: track.playURI))
     }
 
     /// Where in a song its kept lines are, in milliseconds.

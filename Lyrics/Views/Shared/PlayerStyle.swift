@@ -2,7 +2,9 @@ import SwiftUI
 
 extension String {
     /// As it's printed: lyrics come with a typewriter's apostrophes.
-    nonisolated var typeset: String { replacing("'", with: "’") }
+    nonisolated var typeset: String {
+        utf8.contains(UInt8(ascii: "'")) ? replacing("'", with: "’") : self
+    }
     /// What has to stay on one row. Japanese and Chinese are written without spaces, and go on in the next
     /// anywhere; a word of another language among them doesn't.
     nonisolated var unbrokenWords: [Substring] {

@@ -128,6 +128,8 @@ struct LyricsScrollView: View {
 
     var body: some View {
         let verseStarts = Self.verseStarts(in: lines), verseGap: CGFloat = isLarge ? 30 : 22
+        let tracksFlight = playerFlight != nil
+        let activeFlight = tracksFlight ? flight : nil
         ScrollViewReader { proxy in
             ScrollView {
                 // All of them at once, or the ones far off would have no place to go to as the song is
@@ -163,7 +165,8 @@ struct LyricsScrollView: View {
                                 isScrubbing: isScrubbing,
                                 isPulled: hold.pulled?.contains(index) == true,
                                 isKept: isKept,
-                                flight: line.isSynced && index == shown.first && !isBrowsing ? flight : nil
+                                tracksFlight: tracksFlight,
+                                flight: line.isSynced && index == shown.first && !isBrowsing ? activeFlight : nil
                             )
                             .onScrollVisibilityChange(threshold: 0.5) { visibleLines.update(line.id, isVisible: $0) }
                             // A row that a jump leaves behind goes away without a visibility change.
@@ -177,7 +180,7 @@ struct LyricsScrollView: View {
                             .accessibilityHint(canSelect ? "Plays from this line" : "")
                             .accessibilityAction { select(line) }
                             .modifier(KeepsLine(line: line, track: track, hold: hold))
-                            .modifier(PulledLine(index: index, hold: hold, isInSight: isInSight(index)))
+                            .modifier(PulledLine(index: index, hold: hold, isInSight: isInSight(offset: offset, isSynced: line.isSynced)))
                             .onGeometryChange(for: CGRect.self, of: { $0.frame(in: Self.space) }) { place(index, at: $0) }
                             .background { Color.clear.id(Spot(line: line.id)) }
                             .padding(.top, verseStarts.contains(index) && shownBreak?.nextIndex != index ? verseGap : 0)
@@ -426,8 +429,13 @@ struct LyricsScrollView: View {
 
     /// Those sung a while ago are gone, and leave taps to what's behind them.
     private func isInSight(_ index: Int) -> Bool {
-        guard lines[index].isSynced else { return true }
-        let offset = min(max(distance(of: index), -2), 3)
+        let isSynced = lines[index].isSynced
+        guard isSynced else { return true }
+        return isInSight(offset: min(max(distance(of: index), -2), 3), isSynced: isSynced)
+    }
+
+    private func isInSight(offset: Int, isSynced: Bool) -> Bool {
+        guard isSynced else { return true }
         return LyricLineLook(
             offset: offset, isBrowsing: isBrowsing, isScrubbing: isScrubbing, increasedContrast: contrast == .increased
         ).opacity > 0
@@ -807,6 +815,8 @@ private struct LyricLineView: View {
     let isPulled: Bool
     /// In the color of its song, as wherever a kept line is written.
     let isKept: Bool
+    /// Whether a `CoverFlight` exists in the environment to receive the current line's frame.
+    let tracksFlight: Bool
     /// Set for the one that the mini player's turns into.
     let flight: LyricsScrollView.Flight?
 
@@ -824,19 +834,19 @@ private struct LyricLineView: View {
 
     var body: some View {
         let color = isKept && contrast != .increased ? (artwork?.ink ?? .paper).color : .white
+        let fontSize = isLarge ? largeSize : size
         VStack(alignment: .leading, spacing: 4) {
-            EvenLines {
-                Text(text)
-                Text(text.wordRows).hidden()
-            }
-            .font(PlayerStyle.sung(size: isLarge ? largeSize : size))
-            .lineFlightEnd(
-                .player, flight == nil ? nil : .init(
-                    text: text, size: isLarge ? Self.largeSize : Self.size,
-                    style: isLarge ? .largeTitle : .title, weight: .semibold, color: color
-                ),
-                in: flight?.space ?? .global, offset: flight?.offset ?? .zero
-            )
+            EvenLyricText(text: text, size: fontSize)
+                .equatable()
+                .modifier(OptionalLineFlightEnd(
+                    tracksFlight: tracksFlight,
+                    line: flight == nil ? nil : .init(
+                        text: text, size: isLarge ? Self.largeSize : Self.size,
+                        style: isLarge ? .largeTitle : .title, weight: .semibold, color: color
+                    ),
+                    space: flight?.space ?? .global,
+                    offset: flight?.offset ?? .zero
+                ))
             if let romanized {
                 Text(romanized)
                     .font(isLarge ? .title2.weight(.semibold) : .title3.weight(.semibold))
@@ -872,6 +882,51 @@ private struct LyricLineView: View {
 
     static func animation(isScrubbing: Bool) -> Animation {
         isScrubbing ? .easeOut(duration: 0.1) : .spring(response: 0.5, dampingFraction: 0.85)
+    }
+}
+
+/// Static lyric text and its balanced `EvenLines` layout, isolated from playback `offset` so
+/// highlighting changes don't rebuild `wordRows` or flush the layout cache.
+private struct EvenLyricText: View, Equatable {
+    let text: String
+    let size: CGFloat
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.legibilityWeight) private var legibilityWeight
+    @Environment(\.displayScale) private var displayScale
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.text == rhs.text && lhs.size == rhs.size
+    }
+
+    var body: some View {
+        EvenLines(cacheKey: .init(
+            text: text,
+            size: size,
+            dynamicTypeSize: dynamicTypeSize,
+            legibilityWeight: legibilityWeight,
+            displayScale: displayScale
+        )) {
+            Text(text)
+            Text(text.wordRows).hidden()
+        }
+        .font(PlayerStyle.sung(size: size))
+    }
+}
+
+/// Attaches `lineFlightEnd` only when a `CoverFlight` exists in the environment, avoiding
+/// per-frame `onGeometryChange` updates on platforms without a mini player flight (e.g. macOS).
+private struct OptionalLineFlightEnd: ViewModifier {
+    let tracksFlight: Bool
+    let line: CoverFlight.Place.Line?
+    let space: CoordinateSpace
+    let offset: CGSize
+
+    func body(content: Content) -> some View {
+        if tracksFlight {
+            content.lineFlightEnd(.player, line, in: space, offset: offset)
+        } else {
+            content
+        }
     }
 }
 

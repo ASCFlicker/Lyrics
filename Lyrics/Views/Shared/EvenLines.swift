@@ -7,18 +7,37 @@ struct EvenLines: Layout {
     /// How much of a line the last one takes to be left as it is.
     private static let enough: CGFloat = 0.45
 
-    /// Its size for each width it has been offered.
-    typealias Cache = [CGFloat: CGSize]
+    /// Identifies the text and font metrics that produced `Cache.sizes`. When `nil`, any `updateCache`
+    /// clears the cache (the safe default for callers whose inputs may change outside the layout value).
+    struct CacheKey: Hashable, Sendable {
+        let text: String
+        let size: CGFloat
+        let dynamicTypeSize: DynamicTypeSize
+        let legibilityWeight: LegibilityWeight?
+        let displayScale: CGFloat
+    }
 
-    func makeCache(subviews: Subviews) -> Cache { [:] }
-    func updateCache(_ cache: inout Cache, subviews: Subviews) { cache = [:] }
+    var cacheKey: CacheKey? = nil
+
+    /// Its size for each width it has been offered, tied to `cacheKey` when provided.
+    struct Cache {
+        var key: CacheKey?
+        var sizes: [CGFloat: CGSize] = [:]
+    }
+
+    func makeCache(subviews: Subviews) -> Cache { Cache(key: cacheKey) }
+    func updateCache(_ cache: inout Cache, subviews: Subviews) {
+        if cacheKey == nil || cache.key != cacheKey {
+            cache = Cache(key: cacheKey)
+        }
+    }
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
         guard let text = subviews.first else { return .zero }
         guard let width = proposal.width, width.isFinite, width > 0 else { return text.sizeThatFits(proposal) }
-        if let size = cache[width] { return size }
+        if let size = cache.sizes[width] { return size }
         let size = Self.size(of: text, words: subviews.dropFirst().first, width: width)
-        cache[width] = size
+        cache.sizes[width] = size
         return size
     }
 
