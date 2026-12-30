@@ -1,36 +1,29 @@
+#if os(macOS)
 import SwiftUI
 
 /// Moves the lyrics on to the next line without the app drawing a frame of it: the list goes there at once,
 /// and a spring in the render server has it arrive from where it was. An animated `scrollTo` lays the whole
-/// window out again for every frame instead.
+/// window out again for every frame instead. The Mac's alone: fingers would find the list where it's going, not
+/// where it's seen, and the iPhone has its own menus and pulls to begin there.
 @MainActor
 final class ScrollGlide {
-    #if os(macOS)
-    typealias Scroller = NSScrollView
-    #else
-    typealias Scroller = UIScrollView
-    #endif
-
-    private weak var scroller: Scroller?
+    private weak var scroller: NSScrollView?
     private var observation: Any?
-    #if os(macOS)
     private var clicks: Any? {
         didSet { if let oldValue { NSEvent.removeMonitor(oldValue) } }
     }
-    #endif
     private var y: CGFloat = 0
     /// How far the list is about to jump, how that's to look, and until when a change can be it.
     private var pending: (distance: CGFloat, spring: Spring, deadline: ContinuousClock.Instant)?
     private var jumps = 0
-    /// Of the glides that may still be on their way, and how they go.
+    /// Changes with whatever has the list go somewhere else, or stay.
+    private var turn = 0
+    /// Of the glides that may still be on their way.
     private var keys: [String] = []
-    private var spring: Spring?
 
-    #if os(macOS)
     var clip: NSClipView? { scroller?.contentView }
 
     isolated deinit { clicks = nil }
-    #endif
 
     /// Without its layer, the list has to scroll in the usual way.
     var isReady: Bool { layer?.superlayer != nil }
@@ -43,6 +36,7 @@ final class ScrollGlide {
         // Unless the list is there already.
         pending = abs(distance) > 0.5 ? (distance, spring, .now + .milliseconds(250)) : nil
         jumps += 1
+        turn += 1
         scroll()
     }
 
@@ -54,13 +48,8 @@ final class ScrollGlide {
 
     /// The scroll offsets there are.
     private var range: ClosedRange<CGFloat> {
-        #if os(macOS)
         guard let scroller, let content = scroller.documentView else { return 0...0 }
         let insets = scroller.contentInsets, size = content.frame.height, height = scroller.contentView.bounds.height
-        #else
-        guard let scroller else { return 0...0 }
-        let insets = scroller.adjustedContentInset, size = scroller.contentSize.height, height = scroller.bounds.height
-        #endif
         return -insets.top...max(-insets.top, size + insets.bottom - height)
     }
 
@@ -74,6 +63,7 @@ final class ScrollGlide {
 
     /// There's something else to show, right where the list is.
     func stop() {
+        turn += 1
         pending = nil
         for key in keys { layer?.removeAnimation(forKey: key) }
         keys = []
@@ -84,47 +74,44 @@ final class ScrollGlide {
         guard let scroller else { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        #if os(macOS)
         let clip = scroller.contentView
         clip.setBoundsOrigin(CGPoint(x: clip.bounds.origin.x, y: clip.bounds.origin.y + distance))
         scroller.reflectScrolledClipView(clip)
-        #else
-        scroller.contentOffset.y += distance
-        #endif
         CATransaction.commit()
     }
 
-    #if os(macOS)
     /// For a click to find what's seen under it, a menu included, the list is there while it's handed out.
-    /// Then it goes on, from there to where it was going.
+    /// Then it goes on as it was, unless something else has moved it by then.
     func letClickThrough() {
         let remaining = remaining
-        guard abs(remaining) > 0.5, let spring else { return }
+        guard abs(remaining) > 0.5, let scroller, let layer else { return }
+        let going = keys.compactMap { key in layer.animation(forKey: key).map { (key, $0) } }
+        let end = y
         settle()
+        let seen = y, turn = turn
         // SwiftUI looks for what's under a click by the scroll offset it last laid out.
-        if let root = scroller?.window?.contentView {
+        if let root = scroller.window?.contentView {
             root.needsLayout = true
             root.layoutSubtreeIfNeeded()
         }
-        RunLoop.main.perform(inModes: [.common]) { [weak self] in
+        RunLoop.main.perform(inModes: [.common]) { [weak self, weak layer] in
             MainActor.assumeIsolated {
-                self?.jump(by: -remaining, spring) { self?.move(by: -remaining) }
+                guard let self, let layer, self.turn == turn, abs(self.y - seen) < 0.5 else { return }
+                self.move(by: end - self.y)
+                for (key, animation) in going { layer.add(animation, forKey: key) }
+                self.keys = going.map(\.0)
             }
         }
     }
-    #endif
 
-    func attach(to scroller: Scroller?) {
+    func attach(to scroller: NSScrollView?) {
         guard scroller !== self.scroller else { return }
         observation = nil
         stop()
         self.scroller = scroller
-        #if os(macOS)
         clicks = nil
-        #endif
         guard let scroller else { return }
         // Both tell of a change as it's made, so the spring starts in the same frame.
-        #if os(macOS)
         let clip = scroller.contentView
         y = clip.bounds.origin.y
         clip.postsBoundsChangedNotifications = true
@@ -134,23 +121,17 @@ final class ScrollGlide {
             MainActor.assumeIsolated { if let clip { self?.moved(to: clip.bounds.origin.y) } }
         })
         clicks = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] event in
-            MainActor.assumeIsolated { if event.window != nil, event.window === self?.scroller?.window { self?.letClickThrough() } }
+            MainActor.assumeIsolated {
+                guard let self, let clip = self.clip, let window = event.window, window === clip.window,
+                      clip.bounds.contains(clip.convert(event.locationInWindow, from: nil)) else { return }
+                self.letClickThrough()
+            }
             return event
         }
-        #else
-        y = scroller.contentOffset.y
-        observation = scroller.observe(\.contentOffset) { [weak self] scroller, _ in
-            MainActor.assumeIsolated { self?.moved(to: scroller.contentOffset.y) }
-        }
-        #endif
     }
 
     private var layer: CALayer? {
-        #if os(macOS)
         scroller?.contentView.layer
-        #else
-        scroller?.layer
-        #endif
     }
 
     private func moved(to new: CGFloat) {
@@ -162,7 +143,6 @@ final class ScrollGlide {
         guard .now < pending.deadline else { return }
         let key = "glide \(jumps)"
         keys = keys.filter { layer.animation(forKey: $0) != nil } + [key]
-        spring = pending.spring
         layer.add(Self.animation(from: -change, spring: pending.spring), forKey: key)
     }
 
@@ -180,13 +160,11 @@ final class ScrollGlide {
         return animation
     }
 
-    #if os(macOS)
     private final class Observer {
         let token: any NSObjectProtocol
         init(_ token: any NSObjectProtocol) { self.token = token }
         deinit { NotificationCenter.default.removeObserver(token) }
     }
-    #endif
 }
 
 /// Among what scrolls, finds the scroll view.
@@ -194,7 +172,6 @@ struct ScrollGlideAnchor {
     let glide: ScrollGlide
 }
 
-#if os(macOS)
 extension ScrollGlideAnchor: NSViewRepresentable {
     func makeNSView(context: Context) -> Anchor { Anchor(glide) }
     func updateNSView(_ view: Anchor, context: Context) {}
@@ -216,32 +193,6 @@ extension ScrollGlideAnchor: NSViewRepresentable {
         }
 
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
-    }
-}
-#else
-extension ScrollGlideAnchor: UIViewRepresentable {
-    func makeUIView(context: Context) -> Anchor { Anchor(glide) }
-    func updateUIView(_ view: Anchor, context: Context) {}
-
-    final class Anchor: UIView {
-        private let glide: ScrollGlide
-
-        init(_ glide: ScrollGlide) {
-            self.glide = glide
-            super.init(frame: .zero)
-            isUserInteractionEnabled = false
-        }
-
-        @available(*, unavailable)
-        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-        override func didMoveToWindow() {
-            super.didMoveToWindow()
-            guard window != nil else { return glide.attach(to: nil) }
-            var view = superview
-            while let next = view, !(next is UIScrollView) { view = next.superview }
-            glide.attach(to: view as? UIScrollView)
-        }
     }
 }
 #endif

@@ -12,7 +12,7 @@ struct LyricRowTests {
     private let values = LyricRow.Values(index: 3, line: LyricLine(id: 3, time: 9, text: "Porch light"), offset: 1)
 
     private func row(_ values: LyricRow.Values, hold: LyricHold? = nil) -> LyricRow {
-        LyricRow(values: values, space: Self.space, hold: hold ?? self.hold, visibleLines: visibleLines, select: { _ in }, place: { _ in })
+        LyricRow(values: values, space: Self.space, hold: hold ?? self.hold, visibleLines: visibleLines, select: {}, place: { _ in })
     }
 
     @Test func newClosuresAloneLeaveARowAsItIs() {
@@ -55,7 +55,7 @@ struct LyricRowTests {
         sung.canSelect = true
         sung.romanized = "Reading"
         let window = await HostedWindow(size: CGSize(width: 400, height: 200), readsAccessibility: true) {
-            LyricRow(values: sung, space: Self.space, hold: hold, visibleLines: visibleLines, select: { if $0 == nil { picked += 1 } }, place: { _ in })
+            LyricRow(values: sung, space: Self.space, hold: hold, visibleLines: visibleLines, select: { picked += 1 }, place: { _ in })
                 .coordinateSpace(Self.space)
         }
         defer { window.close() }
@@ -68,7 +68,7 @@ struct LyricRowTests {
         var values = values
         values.isTranslating = true
         let window = await HostedWindow(size: CGSize(width: 400, height: 200), readsAccessibility: true) {
-            LyricRow(values: values, space: Self.space, hold: hold, visibleLines: visibleLines, select: { _ in }, place: { _ in })
+            LyricRow(values: values, space: Self.space, hold: hold, visibleLines: visibleLines, select: {}, place: { _ in })
                 .coordinateSpace(Self.space)
         }
         defer { window.close() }

@@ -28,6 +28,8 @@ final class SearchCategoryLoader {
 
     private(set) var stoppedShort: Stop?
     private(set) var total: Int?
+    /// How many pages have come. With each one, rows whose songs' likes couldn't be found out ask again.
+    private(set) var pages = 0
 
     @ObservationIgnored private let api: SpotifyAPI
     /// The list outlives signing in again, but a load doesn't: one started under an earlier
@@ -162,6 +164,7 @@ final class SearchCategoryLoader {
         }
         total = replacing ? page.total : (page.total ?? total)
         nextOffset = page.nextOffset
+        pages += 1
     }
 }
 

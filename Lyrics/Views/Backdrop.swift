@@ -42,7 +42,6 @@ struct MeshBackdrop: View {
         Color(red: 0.01, green: 0.04, blue: 0.04), Color(red: 0.03, green: 0.12, blue: 0.08), Color(red: 0.01, green: 0.05, blue: 0.06)
     ]
 
-    /// How often the render server redraws the fades `MeshDrift` gives it. The app draws none of these.
     static let frameInterval: TimeInterval = 1.0 / 30
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -51,9 +50,15 @@ struct MeshBackdrop: View {
     #endif
 
     var body: some View {
-        let mesh = MeshDriftView(colors: colors, isRunning: !isPaused)
-            .allowsHitTesting(false)
-            .ignoresSafeArea()
+        let mesh = TimelineView(.animation(minimumInterval: Self.frameInterval, paused: isPaused)) { context in
+            MeshGradient(
+                width: 3,
+                height: 3,
+                points: Self.points(at: context.date.timeIntervalSinceReferenceDate),
+                colors: colors
+            )
+        }
+        .ignoresSafeArea()
         #if os(macOS)
         mesh
             .onAppear { windowVisibility.start() }

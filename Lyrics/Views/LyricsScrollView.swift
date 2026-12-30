@@ -59,7 +59,9 @@ struct LyricsScrollView: View {
     @State private var position = ScrollPosition(idType: Int.self)
     /// The latest scroll offset, kept in a box so scrolling doesn't redraw the view every frame.
     @State private var offset = Offset()
+    #if os(macOS)
     @State private var glide = ScrollGlide()
+    #endif
     @State private var resizeGeneration = 0
     /// Bumped once a resize has settled, and once more a little later, to go back to the sung line.
     @State private var settledResizes = 0
@@ -203,7 +205,7 @@ struct LyricsScrollView: View {
                                 space: Self.space,
                                 hold: hold,
                                 visibleLines: visibleLines,
-                                select: { select(line, at: $0) },
+                                select: { select(line) },
                                 place: { place(index, line.id, at: $0) }
                             )
                             .equatable()
@@ -222,8 +224,9 @@ struct LyricsScrollView: View {
                 .padding(.horizontal, Self.lineInset(isLarge: isLarge))
                 .padding(.vertical, 160)
                 .background {
+                    #if os(macOS)
                     ScrollGlideAnchor(glide: glide)
-                        .onAppear { playerFlight?.lyricsGlide = glide }
+                    #endif
                     PullBand(hold: hold)
                     KeptMarks(
                         marks: marks, hold: hold, scale: LyricLineView.scale(isLarge: isLarge),
@@ -306,7 +309,9 @@ struct LyricsScrollView: View {
                 follow(proxy, glides: old.instrumentalBreak == new.instrumentalBreak)
             }
             .onChange(of: lines) {
+                #if os(macOS)
                 glide.stop()
+                #endif
                 held = nil
                 pointingOut?.cancel()
                 visibleLines.clear()
@@ -320,7 +325,9 @@ struct LyricsScrollView: View {
             .onChange(of: translating) { follow(proxy) }
             .onScrollPhaseChange { _, phase in
                 scrollPhase = phase
+                #if os(macOS)
                 if phase == .interacting { glide.settle() }
+                #endif
                 // A finger on the lyrics takes over from a resize still putting back the line
                 // being read, which would otherwise scroll them back once it settles.
                 if LyricsResize.endsPendingResize(phase) {
@@ -551,7 +558,6 @@ struct LyricsScrollView: View {
     }
 
     private func beginPull(at place: CGPoint) {
-        let place = CGPoint(x: place.x, y: place.y + glide.remaining)
         guard track != nil, let index = hold.line(at: place.y), lines.indices.contains(index), lines[index] != .instrumental,
               // Not from the credits, or the room under them.
               hold.frames[index]?.insetBy(dx: 0, dy: -16).contains(CGPoint(x: hold.frames[index]?.midX ?? 0, y: place.y)) == true,
@@ -574,14 +580,9 @@ struct LyricsScrollView: View {
     }
 
     /// Plays from `line`, when it's synced and playback can be controlled. Called by rows, so only by way of `latest`.
-    private func select(_ line: LyricLine, at y: CGFloat?) {
+    private func select(_ line: LyricLine) {
         // With the controls away, a tap is for them, wherever it is.
         if latest.hasControlsAway { return latest.bringControls() }
-        #if os(iOS)
-        var line = line
-        // The line that was seen there, while they're still on their way.
-        if let y, abs(glide.remaining) > 1, let index = hold.line(at: y + glide.remaining), lines.indices.contains(index) { line = lines[index] }
-        #endif
         guard line.isSynced else { return }
         latest.onSelect?(line)
     }
@@ -623,12 +624,14 @@ struct LyricsScrollView: View {
         scroll(proxy, animated: playerFlight?.quote == nil, glides: glides, animation)
     }
 
+    #if os(macOS)
     /// How far it is to the sung line, if that's near: from further off, the lines on the way would be missing.
     private var glideDistance: CGFloat? {
         guard glide.isReady, scrollPhase == .idle, !isScrubbing, !isRewrapping, let rest = rest(in: offset.height) else { return nil }
         let distance = rest - offset.y
         return abs(distance) > 1 && abs(distance) < offset.height / 2 ? distance : nil
     }
+    #endif
 
     private func scheduleBrowsingEnd(_ proxy: ScrollViewProxy) {
         guard isSynced else { return }
@@ -658,12 +661,15 @@ struct LyricsScrollView: View {
             guard lines.indices.contains(index) else { return }
             id = lines[index].id
         }
+        #if os(macOS)
         if animated, glides, let glideDistance {
             lastScroll = .now
-            glide.jump(by: glideDistance, Spring(response: 0.6, dampingRatio: 0.9)) { proxy.scrollTo(Spot(line: id), anchor: anchor) }
-        } else if animated {
-            // It would hold the lines back from where the finger is.
-            if isScrubbing { glide.settle() }
+            return glide.jump(by: glideDistance, Spring(response: 0.6, dampingRatio: 0.9)) { proxy.scrollTo(Spot(line: id), anchor: anchor) }
+        }
+        // It would hold the lines back from where they're going.
+        if isScrubbing { glide.settle() } else if !animated { glide.stop() }
+        #endif
+        if animated {
             // Under a finger they keep up with it, and with a quick one that takes all but jumping: slower, the
             // line that's there would still be below the screen when the next one is.
             let isQuick = isScrubbing && lastScroll.duration(to: .now) < .seconds(0.15)
@@ -672,7 +678,6 @@ struct LyricsScrollView: View {
                 proxy.scrollTo(Spot(line: id), anchor: anchor)
             }
         } else {
-            glide.stop()
             proxy.scrollTo(Spot(line: id), anchor: anchor)
         }
     }
@@ -876,7 +881,7 @@ struct LyricRow: View, Equatable {
     let visibleLines: VisibleLyricLines
     /// These may be from an earlier update than the last.
     /// With how far down the lyrics it was tapped, if it was.
-    let select: (CGFloat?) -> Void
+    let select: () -> Void
     let place: (CGRect) -> Void
 
     static func == (lhs: Self, rhs: Self) -> Bool {
@@ -904,7 +909,7 @@ struct LyricRow: View, Equatable {
         // A row that a jump leaves behind goes away without a visibility change.
         .onDisappear { visibleLines.update(line.id, isVisible: false) }
         .contentShape(.rect)
-        .onTapGesture(coordinateSpace: space) { select($0.y) }
+        .onTapGesture { select() }
         // One element per line, read with its romanization and translation.
         #if os(macOS)
         // Its words are in a view of their own, which these don't reach into.
@@ -919,7 +924,7 @@ struct LyricRow: View, Equatable {
         .accessibilityValue(values.isKept ? "Kept" : "")
         .accessibilityAddTraits(values.canSelect ? .isButton : [])
         .accessibilityHint(values.canSelect ? "Plays from this line" : "")
-        .accessibilityAction { select(nil) }
+        .accessibilityAction { select() }
         .modifier(KeepsLine(line: line, track: values.track, hold: hold))
         .modifier(PulledLine(index: values.index, hold: hold, isInSight: values.isInSight))
         .onGeometryChange(for: CGRect.self, of: { $0.frame(in: space) }, action: place)

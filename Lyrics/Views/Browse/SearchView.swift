@@ -298,14 +298,14 @@ struct SearchCategoryView: View {
     }
 
     private var list: some View {
-        let signIn = auth.currentSignIn
+        let signIn = auth.currentSignIn, pages = loader.pages
         return List {
             ForEach(LibraryRows(items: loader.items, id: \.id)) { entry in
                 SearchResultRow(item: entry.item) { SearchHistory.shared.add(loader.query) }
                     .browseRow()
                     // Keep the page request running when the row scrolls out of view.
                     .onAppear { Task { await loader.loadMore(after: entry.index) } }
-                    .task(id: signIn) {
+                    .task(id: LikeCheck(signIn: signIn, pages: pages)) {
                         guard signIn == auth.currentSignIn else { return }
                         SpotifyAPI.$expectedSignIn.withValue(signIn) {
                             Self.checkLikes(at: entry.index, in: loader.items, using: likeChecks)
@@ -319,6 +319,12 @@ struct SearchCategoryView: View {
         .contentMargins(.bottom, PlayerStyle.inset + miniPlayerHeight, for: .scrollContent)
         .fadesAboveMiniPlayer()
         .browseList()
+    }
+
+    /// When a row asks about its song's like, unless that's known by then.
+    private struct LikeCheck: Equatable {
+        let signIn: Int?
+        let pages: Int
     }
 
     static func checkLikes(at index: Int, in items: [SearchItem], using batcher: LikeCheckBatcher) {

@@ -1,3 +1,4 @@
+#if os(macOS)
 import SwiftUI
 import Testing
 @testable import Lyrics
@@ -19,7 +20,6 @@ struct ScrollGlideTests {
         #expect(animation.duration < 1)
     }
 
-    #if os(macOS)
     private func scroller() -> (NSWindow, NSScrollView) {
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 200, height: 300), styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -163,5 +163,49 @@ struct ScrollGlideTests {
         #expect(abs(clip.bounds.origin.y - top - 200) < 0.01)
         #expect(glide.remaining < -100)
     }
-    #endif
+
+    /// The list doesn't stop for a click, or start over.
+    @Test func aClickDoesNotSlowTheList() async throws {
+        let (window, scroller) = scroller()
+        defer { window.close() }
+        let glide = ScrollGlide(), clip = scroller.contentView
+        glide.attach(to: scroller)
+        glide.jump(by: 200, Spring(response: 60, dampingRatio: 1)) { clip.setBoundsOrigin(CGPoint(x: 0, y: 200)) }
+        CATransaction.flush()
+        try await Task.sleep(for: .milliseconds(50))
+        let key = try #require(clip.layer?.animationKeys()?.first)
+        let began = try #require(clip.layer?.animation(forKey: key)?.beginTime)
+        try #require(began > 0)
+        glide.letClickThrough()
+        #expect(glides(scroller) == 0)
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(clip.bounds.origin.y == 200)
+        #expect(clip.layer?.animation(forKey: key)?.beginTime == began)
+    }
+
+    /// Whatever has the list go elsewhere in that moment has the last word.
+    @Test func aClickDoesNotBringBackAnEarlierMove() async throws {
+        let spring = Spring(response: 600, dampingRatio: 1)
+        for next in 0..<4 {
+            let (window, scroller) = scroller()
+            defer { window.close() }
+            let glide = ScrollGlide(), clip = scroller.contentView
+            glide.attach(to: scroller)
+            glide.jump(by: 200, spring) { clip.setBoundsOrigin(CGPoint(x: 0, y: 200)) }
+            CATransaction.flush()
+            glide.letClickThrough()
+            #expect(clip.bounds.origin.y < 10)
+            switch next {
+            case 0: glide.stop(); clip.setBoundsOrigin(.zero)
+            case 1: glide.jump(by: 90, spring) { clip.setBoundsOrigin(CGPoint(x: 0, y: 90)) }
+            case 2: clip.setBoundsOrigin(CGPoint(x: 0, y: 700))
+            default: glide.attach(to: nil)
+            }
+            let y = clip.bounds.origin.y
+            try await Task.sleep(for: .milliseconds(30))
+            #expect(clip.bounds.origin.y == y)
+            #expect(glides(scroller) == (next == 1 ? 1 : 0))
+        }
+    }
 }
+#endif

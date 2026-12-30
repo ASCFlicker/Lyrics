@@ -120,9 +120,6 @@ final class CoverFlight {
 
     var isBringingQuote: Bool { quote != nil && landed != .player }
 
-    /// What takes the player's lyrics on to the next line.
-    @ObservationIgnored weak var lyricsGlide: ScrollGlide?
-
     private var places: [Key: Place] = [:]
     /// The lyric's, apart, as it moves with every frame while the lyrics scroll. Always the latest, but at rest
     /// a move alone isn't announced: nothing shows it, and setting off reads where the line is by then.
@@ -512,7 +509,7 @@ struct FlyingSong<Bar: View>: View {
                 FlyingQuote(quote: quote, end: end, isUp: isUp, progress: isUp ? 1 : 0)
             } else if let ends = flight.ends(of: .line), let small = ends.miniPlayer.line, let large = ends.player.line {
                 FlyingLine(
-                    from: ends.miniPlayer.frame, bar: bar, to: ends.player.frame, glide: flight.lyricsGlide, small: small, large: large,
+                    from: ends.miniPlayer.frame, bar: bar, to: ends.player.frame, small: small, large: large,
                     words: flight.words(for: large), rowBottom: flight.rowBottom, screenHeight: screenHeight,
                     isUp: isUp, progress: isUp ? 1 : 0, playerY: playerY
                 )
@@ -526,8 +523,6 @@ struct FlyingSong<Bar: View>: View {
         let from: CGRect
         let bar: CGRect
         let to: CGRect
-        /// While the lyrics are still on their way to the line, it isn't seen at `to` yet.
-        let glide: ScrollGlide?
         let small: CoverFlight.Place.Line
         let large: CoverFlight.Place.Line
         /// See `CoverFlight.playerHeight`.
@@ -546,10 +541,10 @@ struct FlyingSong<Bar: View>: View {
         }
 
         init(
-            from: CGRect, bar: CGRect, to: CGRect, glide: ScrollGlide?, small: CoverFlight.Place.Line, large: CoverFlight.Place.Line,
+            from: CGRect, bar: CGRect, to: CGRect, small: CoverFlight.Place.Line, large: CoverFlight.Place.Line,
             words: CoverFlight.Words, rowBottom: CGFloat?, screenHeight: CGFloat, isUp: Bool, progress: CGFloat, playerY: CGFloat
         ) {
-            (self.from, self.bar, self.to, self.glide, self.small, self.large) = (from, bar, to, glide, small, large)
+            (self.from, self.bar, self.to, self.small, self.large) = (from, bar, to, small, large)
             (self.rowBottom, self.screenHeight) = (rowBottom, screenHeight)
             (self.isUp, self.progress, self.playerY) = (isUp, progress, playerY)
             self.words = words
@@ -572,9 +567,8 @@ struct FlyingSong<Bar: View>: View {
             let isFlying = abs(progress - (isUp ? 1 : 0)) > CoverFlight.slack
             ZStack(alignment: .topLeading) {
                 if isFlying {
-                    let seen = to.offsetBy(dx: 0, dy: -(glide?.remaining ?? 0))
                     let place = CoverFlight.place(
-                        from: .init(frame: from), in: bar, to: .init(frame: seen), progress: progress, playerY: playerY
+                        from: .init(frame: from), in: bar, to: .init(frame: to), progress: progress, playerY: playerY
                     )
                     let scale = largeSize / large.size
                     let rows = words.places(within: large.width + 2, scale: scale)
