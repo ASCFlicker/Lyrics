@@ -282,6 +282,19 @@ struct SearchCategoryLoaderTests {
         return page
     }
 
+    @Test func refreshForgetsOldIDsAndKeepsServerOffsets() async {
+        let song = SearchItem.track(UpNextTests.song("tr11"))
+        let first = SearchPage(items: [song, song], offset: 0, limit: 10, total: 25, hasMore: true)
+        let loader = SearchCategoryLoader(query: "night", type: .track, firstPage: first, api: spotify.api)
+        #expect(loader.items == [song])
+        spotify.stub("GET", "search", .fixture("search_all"), .failure(.cancelled), .fixture("search_tracks_page2"))
+        await loader.reload()
+        await loader.loadMore()
+        await loader.loadMore()
+        #expect(spotify.requests.map { $0.query["offset"] } == ["0", "10", "10"])
+        #expect(loader.items.map(\.id) == ["spotify:track:tr1", "spotify:track:tr9", song.id])
+    }
+
     @Test func reloadWhilePagingAllowsFurtherPages() async throws {
         let first = try await overviewTracks()
         let loader = SearchCategoryLoader(query: "night", type: .track, firstPage: first, api: spotify.api)

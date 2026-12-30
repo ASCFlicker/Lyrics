@@ -36,6 +36,51 @@ struct LibraryPagerTests {
         #expect(pager.items == ["a", "b", "c"])
     }
 
+    @Test func pagingAfterEditsReflectsOnlyCurrentIDs() async {
+        let pager = LibraryPager<String>(
+            itemID: { $0 },
+            firstPage: { _ in Page(items: ["a", "b"], next: "next") },
+            nextPage: { _, _ in Page(items: ["c", "b", "a", "a"]) }
+        )
+        await pager.loadIfNeeded()
+        pager.remove(1) { $0 == "a" }
+        pager.insert("c")
+        await pager.loadMore()
+        #expect(pager.items == ["c", "b", "a"])
+    }
+
+    @Test func pagingWithoutAnIDKeepsRepeats() async {
+        let pager = LibraryPager<String>(
+            firstPage: { _ in Page(items: ["a", "a"], next: "next") },
+            nextPage: { _, _ in Page(items: ["a", "b"]) }
+        )
+        await pager.loadAll(upTo: 10)
+        #expect(pager.items == ["a", "a", "a", "b"])
+    }
+
+    @Test func failedRefreshKeepsIDsForTheNextPage() async {
+        spotify.stub("GET", "me/tracks", page(0..<3, of: 5), .error(500), page(2..<5, of: 5, hasNext: false))
+        let pager = makePager()
+        await pager.loadIfNeeded()
+        let failure = await pager.reload()
+        #expect(failure != nil)
+        await pager.loadMore()
+        #expect(pager.items.map(\.track.id) == ids(0..<5))
+    }
+
+    @Test func pagingAfterStaleMergeKeepsTailIDsAndForgetsReplacedRows() async {
+        spotify.stub("GET", "me/tracks", page(0..<3, of: 9), page(3..<6, of: 9),
+                     page(1..<4, of: 8), page(0..<7, of: 8, hasNext: false))
+        let pager = makePager()
+        await pager.loadIfNeeded()
+        await pager.loadMore()
+        pager.markStale()
+        await pager.loadIfNeeded()
+        #expect(pager.items.map(\.track.id) == ids(1..<6))
+        await pager.loadMore()
+        #expect(pager.items.map(\.track.id) == ids(1..<6) + ["t0", "t6"])
+    }
+
     @Test func refreshingWithDuplicatesKeepsTheRestOfTheList() async {
         spotify.stub("GET", "me/albums",
                      .json(LibraryTestData.savedAlbumsPage(["a", "b"], hasNext: true)),

@@ -34,6 +34,7 @@ final class SearchCategoryLoader {
     /// sign-in mustn't ask for its search with the next one's.
     @ObservationIgnored private let currentSignIn: @MainActor () -> Int?
     @ObservationIgnored private var nextOffset: Int? = 0
+    @ObservationIgnored private var knownIDs = Set<String>()
     /// Bumped by `reload`, so a page still loading for the old list is dropped.
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var isRefreshing = false
@@ -152,9 +153,13 @@ final class SearchCategoryLoader {
 
     private func apply(_ page: SearchPage, replacing: Bool) {
         // Spotify's results can shift between pages (and repeat within one); show each once.
-        var known = replacing ? [] : Set(items.map(\.id))
-        let fresh = page.items.filter { known.insert($0.id).inserted }
-        items = replacing ? fresh : items + fresh
+        if replacing { knownIDs.removeAll() }
+        let fresh = page.items.filter { knownIDs.insert($0.id).inserted }
+        if replacing {
+            items = fresh
+        } else {
+            items.append(contentsOf: fresh)
+        }
         total = replacing ? page.total : (page.total ?? total)
         nextOffset = page.nextOffset
     }

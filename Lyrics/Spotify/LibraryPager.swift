@@ -25,6 +25,8 @@ final class LibraryPager<Item: Decodable & Sendable>: ObservableObject {
     private let firstPage: FirstPage
     private let nextPage: NextPage
     private let itemID: ((Item) -> String)?
+    /// IDs of the visible items, empty when this pager allows repeats.
+    private var knownIDs = Set<String>()
     private var lastPage: Page<Item>?
     /// Bumped by each load of the first page, so a page still loading for the old list is dropped.
     private var generation = 0
@@ -69,10 +71,9 @@ final class LibraryPager<Item: Decodable & Sendable>: ObservableObject {
     // MARK: Loading
 
     /// Keep the first occurrence of each row, including when Spotify repeats it on one page.
-    private func newItems(_ incoming: [Item], after previous: [Item] = []) -> [Item] {
+    private func newItems(_ incoming: [Item]) -> [Item] {
         guard let itemID else { return incoming }
-        var known = Set(previous.map(itemID))
-        return incoming.filter { known.insert(itemID($0)).inserted }
+        return incoming.filter { knownIDs.insert(itemID($0)).inserted }
     }
 
     /// Loads the list if it hasn't been, didn't load last time, or is out of date.
@@ -133,8 +134,10 @@ final class LibraryPager<Item: Decodable & Sendable>: ObservableObject {
                 guard retryAfterEdit, !Task.isCancelled else { return nil }
                 return await loadFirstPage(keepingPlace: keepingPlace)
             }
+            knownIDs.removeAll()
             if let incoming = page?.items { page?.items = newItems(incoming) }
-            if keepingPlace, let page, let merged = Self.merging(page, into: items, itemID: itemID, totals: (total, page.total), uncertain: uncertainRemovals) {
+            if keepingPlace, let page, let itemID, let merged = Self.merging(page, into: items, itemID: itemID, totals: (total, page.total), uncertain: uncertainRemovals) {
+                knownIDs.formUnion(merged.dropFirst(page.items.count).lazy.map(itemID))
                 lastPage = lastPage?.movingNext(by: merged.count - items.count)
                 items = merged
             } else {
@@ -232,7 +235,7 @@ final class LibraryPager<Item: Decodable & Sendable>: ObservableObject {
                     guard let next else { throw SpotifyAPIError.badResponse }
                     self.lastPage = next
                     let count = self.items.count
-                    self.items += self.newItems(next.items, after: self.items)
+                    self.items += self.newItems(next.items)
                     self.total = next.total ?? self.total
                     if self.items.count > count { return true }
                     // Only repeats: no new row would show to ask for the page after.
@@ -277,7 +280,11 @@ final class LibraryPager<Item: Decodable & Sendable>: ObservableObject {
     /// is how many things were removed: those that aren't here are further down than the list
     /// has loaded, and only change its total.
     func remove(_ count: Int, where isRemoved: (Item) -> Bool) {
-        let kept = items.filter { !isRemoved($0) }
+        let kept = items.filter { item in
+            guard isRemoved(item) else { return true }
+            if let itemID { knownIDs.remove(itemID(item)) }
+            return false
+        }
         let found = items.count - kept.count
         if found > 0 {
             items = kept
@@ -301,7 +308,7 @@ final class LibraryPager<Item: Decodable & Sendable>: ObservableObject {
     /// Shows an item just added at the top, where Spotify lists the newest.
     func insert(_ item: Item) {
         guard state.value != nil, let itemID else { return markStale() }
-        guard !items.contains(where: { itemID($0) == itemID(item) }) else { return update(item) }
+        guard knownIDs.insert(itemID(item)).inserted else { return update(item) }
         items.insert(item, at: 0)
         shift(by: 1)
     }
