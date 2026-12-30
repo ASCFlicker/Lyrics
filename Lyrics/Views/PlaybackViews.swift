@@ -678,11 +678,17 @@ private struct PlaybackTimes: View {
 
     var body: some View {
         let seconds = PlaybackSeconds(ms: scrubbedMs ?? playedMs, durationMs: durationMs)
-        HStack {
-            Text(formatTime(seconds.played))
-            Spacer()
-            Text("-" + formatTime(seconds.left))
-        }
+        // In front of a line that stays as it is, or the whole player would be laid out again each second.
+        Text(verbatim: "0:00")
+            .frame(maxWidth: .infinity)
+            .hidden()
+            .overlay {
+                HStack {
+                    Text(formatTime(seconds.played))
+                    Spacer()
+                    Text("-" + formatTime(seconds.left))
+                }
+            }
         .followsSeconds(of: clock, durationMs: durationMs, in: $playedMs)
     }
 }

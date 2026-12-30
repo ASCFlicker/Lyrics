@@ -897,7 +897,13 @@ struct LyricRow: View, Equatable {
         .contentShape(.rect)
         .onTapGesture(coordinateSpace: space) { select($0.y) }
         // One element per line, read with its romanization and translation.
+        #if os(macOS)
+        // Its words are in a view of their own, which these don't reach into.
+        .accessibilityElement()
+        .accessibilityLabel([line.text.typeset, values.romanized, values.translated].compactMap(\.self).joined(separator: ", "))
+        #else
         .accessibilityElement(children: .combine)
+        #endif
         .accessibilityValue(values.isKept ? "Kept" : "")
         .accessibilityAddTraits(values.canSelect ? .isButton : [])
         .accessibilityHint(values.canSelect ? "Plays from this line" : "")
@@ -934,6 +940,8 @@ private struct LyricLineView: View {
 
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(NowPlayingArtwork.self) private var artwork: NowPlayingArtwork?
+    /// A translation came in a moment ago.
+    @State private var isSettling = false
     @ScaledMetric(relativeTo: .title) private var size: CGFloat = Self.size
     @ScaledMetric(relativeTo: .largeTitle) private var largeSize: CGFloat = Self.largeSize
 
@@ -945,12 +953,52 @@ private struct LyricLineView: View {
     }
 
     var body: some View {
-        let color = isKept && contrast != .increased ? (artwork?.ink ?? .paper).color : .white
+        #if os(macOS)
+        // The glow of a translation on its way, and its arrival, need the views around them.
+        Group {
+            if isTranslating || isSettling { animated } else { layered }
+        }
+        .onChange(of: isTranslating) { isSettling = true }
+        .task(id: isTranslating) {
+            guard isSettling, !isTranslating else { return }
+            try? await Task.sleep(for: .seconds(1))
+            if !Task.isCancelled { isSettling = false }
+        }
+        #else
+        animated
+        #endif
+    }
+
+    private var color: Color { isKept && contrast != .increased ? (artwork?.ink ?? .paper).color : .white }
+
+    #if os(macOS)
+    private struct Words: Equatable {
+        let text: String, romanized: String?, translated: String?, isLarge: Bool, color: Color
+    }
+
+    private struct Moment: Equatable { let offset: Int, isScrubbing: Bool }
+
+    /// As `animated`, without a frame drawn by the app. There's no lyric flying in here for it to make way for.
+    private var layered: some View {
+        LayerLook(
+            look: StepBack(
+                opacity: isPulled ? 1 : look.opacity,
+                scale: offset == 0 ? 1 : Self.scale(isLarge: isLarge),
+                anchor: offset < 0 ? 0 : offset > 0 ? 1 : 0.5
+            ),
+            motion: isScrubbing ? .easeOut(offset == 0 ? 0.02 : 0.1) : .spring(Spring(response: 0.5, dampingRatio: 0.85)),
+            moment: Moment(offset: offset, isScrubbing: isScrubbing),
+            id: Words(text: text, romanized: romanized, translated: translated, isLarge: isLarge, color: color)
+        ) {
+            words(opacity: 1).animation(.easeOut(duration: 0.3), value: color)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+    #endif
+
+    private func words(opacity: Double) -> some View {
         let fontSize = isLarge ? largeSize : size
-        VStack(alignment: .leading, spacing: 4) {
-            // Not in the color, which would have the text drawn again for every frame of a change. And never quite
-            // none: below 0.001, which their readings and translations are to stay above too, VoiceOver has nothing to say.
-            let opacity = isPulled ? 1 : max(look.opacity, 0.002)
+        return VStack(alignment: .leading, spacing: 4) {
             EvenLyricText(text: text, size: fontSize)
                 .equatable()
                 .opacity(opacity)
@@ -981,6 +1029,12 @@ private struct LyricLineView: View {
         }
         .animation(.easeOut(duration: 0.35), value: translated)
         .foregroundStyle(color)
+    }
+
+    private var animated: some View {
+        // Not in the color, which would have the text drawn again for every frame of a change. And never quite
+        // none: below 0.001, which their readings and translations are to stay above too, VoiceOver has nothing to say.
+        return words(opacity: isPulled ? 1 : max(look.opacity, 0.002))
         // Bright at once under a finger on the progress bar, or the lines that a quick one passes never would be.
         .animation(isScrubbing && offset == 0 ? .linear(duration: 0.02) : Self.animation(isScrubbing: isScrubbing), value: offset)
         .animation(.easeOut(duration: 0.3), value: isKept)
