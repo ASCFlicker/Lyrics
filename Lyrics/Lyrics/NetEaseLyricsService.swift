@@ -49,14 +49,7 @@ actor NetEaseLyricsService {
             await LyricsCache.shared.setNetEase(netEase, for: track.id)
         }
 
-        var result: [Int: String] = [:]
-        for line in lines {
-            let key = Self.matchKey(line.text)
-            if !key.isEmpty, let romanized = Self.romanize(key: key, using: netEase) {
-                result[line.id] = romanized
-            }
-        }
-        return result
+        return Self.romanizations(for: lines, using: netEase)
     }
 
     /// Whether a saved lookup should be made again: only "NetEase has none", once it's
@@ -67,14 +60,37 @@ actor NetEaseLyricsService {
         return Date().timeIntervalSince(savedAt) >= noneMaxAge
     }
 
-    /// Finds `key` in NetEase's lines: as a whole line; as consecutive lines that together make
-    /// it up (NetEase often splits finer than LRCLIB); or inside a longer line, when each
-    /// character has exactly one romanized syllable, as in Chinese.
-    static func romanize(key: String, using lines: [RomanizedLine]) -> String? {
-        if let exact = lines.first(where: { $0.key == key }) {
-            return exact.romanized
-        }
+    static func romanizations(for lines: [LyricLine], using netEase: [RomanizedLine]) -> [Int: String] {
+        guard !netEase.isEmpty, !lines.isEmpty else { return [:] }
 
+        // The first occurrence wins, even if later readings differ.
+        let exact = Dictionary(netEase.lazy.map { ($0.key, $0.romanized) }, uniquingKeysWith: { first, _ in first })
+        // Repeated lyrics can reuse the entire match, including misses. Keep distinct scalar
+        // sequences separate until after the Traditional-to-Simplified transform.
+        var matches: [Data: String?] = [:]
+        var result: [Int: String] = [:]
+        for line in lines {
+            let raw = Data(line.text.utf8)
+            let match: String?
+            if let cached = matches[raw] {
+                match = cached
+            } else {
+                let key = matchKey(line.text)
+                match = key.isEmpty ? nil : exact[key] ?? partialMatch(key: key, using: netEase)
+                matches.updateValue(match, forKey: raw)
+            }
+            if let match { result[line.id] = match }
+        }
+        return result
+    }
+
+    static func romanize(key: String, using lines: [RomanizedLine]) -> String? {
+        lines.first { $0.key == key }?.romanized ?? partialMatch(key: key, using: lines)
+    }
+
+    /// NetEase may split a line more finely, or include it in a longer line with exactly
+    /// one romanized syllable per character, as in Chinese.
+    private static func partialMatch(key: String, using lines: [RomanizedLine]) -> String? {
         for start in lines.indices where !lines[start].key.isEmpty && key.hasPrefix(lines[start].key) {
             var joined = ""
             var parts: [String] = []

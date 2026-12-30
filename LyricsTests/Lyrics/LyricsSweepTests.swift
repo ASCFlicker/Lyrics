@@ -265,6 +265,35 @@ struct LyricsSweepTests {
         #expect(lines.map(\.time) == [10, 20])
     }
 
+    @Test func netEaseRepeatedLinesUseTheFirstExactReadingBeforeFallbacks() {
+        let source: [NetEaseLyricsService.RomanizedLine] = [
+            .init(key: "音乐", romanized: "yin yue"),
+            .init(key: "a", romanized: "a"),
+            .init(key: "音乐a", romanized: "first"),
+            .init(key: "音乐a", romanized: "second"),
+            .init(key: "", romanized: "noise")
+        ]
+        let lines = LRCParser.plainLines("音樂， A\n音乐a\n…\n音樂， A\n未知\n未知")
+        #expect(NetEaseLyricsService.romanizations(for: lines, using: source) == [
+            0: "first", 1: "first", 3: "first"
+        ])
+        #expect(NetEaseLyricsService.romanizations(for: lines, using: []).isEmpty)
+    }
+
+    @Test func netEaseRepeatedFallbacksKeepSongOrderAndLineIDs() {
+        let source: [NetEaseLyricsService.RomanizedLine] = [
+            .init(key: "你好世界", romanized: "ni hao shi jie"),
+            .init(key: "好", romanized: "first"),
+            .init(key: "世", romanized: "pair"),
+            .init(key: "好", romanized: "second"),
+            .init(key: "世", romanized: "pair")
+        ]
+        let lines = LRCParser.plainLines("好世\n世界\n好世\n世界")
+        #expect(NetEaseLyricsService.romanizations(for: lines, using: source) == [
+            0: "first pair", 1: "shi jie", 2: "first pair", 3: "shi jie"
+        ])
+    }
+
     @Test func netEaseMatchingIgnoresEmptyKeys() {
         let lines = [
             NetEaseLyricsService.RomanizedLine(key: "", romanized: "noise"),
