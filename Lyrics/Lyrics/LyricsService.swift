@@ -280,23 +280,110 @@ actor LyricsService {
     /// The best lyrics in `records`: synced if any are, else plain (or instrumental); nil when none
     /// has any. For a song known to be in another script (`isNonLatin`), a synced copy in one.
     static func bestLines(in records: [LRCLIBRecord], isNonLatin: Bool = false) -> [LyricLine]? {
-        let usable = records.compactMap { lines(from: $0) }
-        let synced = usable.filter { $0.first?.isSynced == true }
-        if isNonLatin, let copy = synced.first(where: Romanizer.isInNonLatinScript) { return copy }
-        if !synced.isEmpty { return firstInUsualScript(synced) }
+        var remainingSynced = 0
+        for record in records where record.instrumental != true && record.syncedLyrics?.isEmpty == false {
+            remainingSynced += 1
+        }
+
+        if remainingSynced > 0 {
+            if isNonLatin {
+                var firstSynced: [LyricLine]?
+                for record in records {
+                    guard record.instrumental != true, let synced = record.syncedLyrics, !synced.isEmpty else {
+                        continue
+                    }
+                    remainingSynced -= 1
+                    guard let parsed = syncedLines(from: synced) else { continue }
+                    if firstSynced == nil {
+                        if remainingSynced == 0 { return parsed }
+                        firstSynced = parsed
+                    }
+                    if Romanizer.isInNonLatinScript(parsed) { return parsed }
+                }
+                if let firstSynced { return firstSynced }
+            } else {
+                var picker = UsualScriptPicker()
+                for record in records {
+                    guard record.instrumental != true, let synced = record.syncedLyrics, !synced.isEmpty else {
+                        continue
+                    }
+                    remainingSynced -= 1
+                    guard let parsed = syncedLines(from: synced) else { continue }
+                    if let winner = picker.add(parsed, remaining: remainingSynced) { return winner }
+                }
+                if let winner = picker.winner() { return winner }
+            }
+        }
+
         // An instrumental mark has no script. Search lists the best match first, so there it counts.
-        if usable.first == [.instrumental] { return usable.first }
-        return firstInUsualScript(usable.filter { $0 != [.instrumental] })
+        var remainingPlain = 0
+        for record in records where record.instrumental != true && record.plainLyrics?.isEmpty == false {
+            remainingPlain += 1
+        }
+
+        var picker = UsualScriptPicker()
+        for record in records {
+            if record.instrumental == true {
+                if picker.first == nil { return [.instrumental] }
+                continue
+            }
+            guard let plain = record.plainLyrics, !plain.isEmpty else { continue }
+            remainingPlain -= 1
+            let plainLines = LRCParser.plainLines(plain)
+            guard !plainLines.isEmpty else { continue }
+            if plainLines == [.instrumental] {
+                if picker.first == nil { return plainLines }
+                continue
+            }
+            if let winner = picker.add(plainLines, remaining: remainingPlain) { return winner }
+        }
+        return picker.winner()
     }
 
-    /// The first of `copies` of a song written in the script most of them use, or simply the first
-    /// when it's a tie. A Korean song may also have a romanized copy, and an English one a copy
-    /// with each line translated to Korean, and neither should win just by coming first.
-    private static func firstInUsualScript(_ copies: [[LyricLine]]) -> [LyricLine]? {
-        let nonLatin = copies.map(Romanizer.isInNonLatinScript)
-        let nonLatinCount = nonLatin.filter { $0 }.count
-        guard nonLatinCount * 2 != copies.count else { return copies.first }
-        return nonLatin.firstIndex(of: nonLatinCount * 2 > copies.count).map { copies[$0] }
+    /// Tracks counts and the first copy of each script without keeping every candidate or parsing
+    /// past a clinched majority. Ties go to the first copy seen.
+    private struct UsualScriptPicker {
+        var first: [LyricLine]?
+        private var firstIsNonLatin = false
+        private var firstNonLatin: [LyricLine]?
+        private var firstLatin: [LyricLine]?
+        private var nonLatinCount = 0
+        private var latinCount = 0
+
+        mutating func add(_ copy: [LyricLine], remaining: Int) -> [LyricLine]? {
+            // With at most one candidate left, the first copy wins outright or on a 1–1 tie.
+            if first == nil && remaining <= 1 {
+                first = copy
+                return copy
+            }
+            let isNonLatin = Romanizer.isInNonLatinScript(copy)
+            if first == nil {
+                first = copy
+                firstIsNonLatin = isNonLatin
+            }
+            if isNonLatin {
+                if firstNonLatin == nil { firstNonLatin = copy }
+                nonLatinCount += 1
+            } else {
+                if firstLatin == nil { firstLatin = copy }
+                latinCount += 1
+            }
+
+            // Ties go to `first`, so its script only needs >= the other's maximum possible count.
+            if firstIsNonLatin {
+                if nonLatinCount >= latinCount + remaining { return firstNonLatin }
+                if latinCount > nonLatinCount + remaining { return firstLatin }
+            } else {
+                if latinCount >= nonLatinCount + remaining { return firstLatin }
+                if nonLatinCount > latinCount + remaining { return firstNonLatin }
+            }
+            return nil
+        }
+
+        func winner() -> [LyricLine]? {
+            if nonLatinCount == latinCount { return first }
+            return nonLatinCount > latinCount ? firstNonLatin : firstLatin
+        }
     }
 
     /// The `records` with exactly this title, if they're all by one artist. Without the artist to go
@@ -364,14 +451,18 @@ actor LyricsService {
         "spanish", "french", "german", "italian", "portuguese"
     ]
 
+    private static func syncedLines(from synced: String) -> [LyricLine]? {
+        let parsed = LRCParser.parse(synced)
+        // With only "♪" there's nothing to show, though the plain lyrics may have words.
+        return LRCParser.markingNoteBreaks(parsed).isEmpty ? nil : parsed
+    }
+
     private static func lines(from record: LRCLIBRecord) -> [LyricLine]? {
         if record.instrumental == true {
             return [.instrumental]
         }
-        if let synced = record.syncedLyrics, !synced.isEmpty {
-            let parsed = LRCParser.parse(synced)
-            // With only "♪" there's nothing to show, though the plain lyrics may have words.
-            if !LRCParser.markingNoteBreaks(parsed).isEmpty { return parsed }
+        if let synced = record.syncedLyrics, !synced.isEmpty, let parsed = syncedLines(from: synced) {
+            return parsed
         }
         if let plain = record.plainLyrics {
             // Whitespace-only lyrics have no lines, which would be saved as "No lyrics" for good.
