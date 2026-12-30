@@ -46,6 +46,19 @@ struct ProgressLayerBarTests {
         #expect(view.handle.position.x == 314)
     }
 
+    @Test func ticksUnderAPixelAddUpWithoutGliding() {
+        let view = makeView()
+        clock.update(25_000)
+        view.fill.removeAllAnimations()
+        for ms in stride(from: 25_060, through: 26_020, by: 60) { clock.update(ms) }
+        #expect(end(of: view) == 83.5)
+        #expect(view.handle.position.x == 83.5)
+        #expect(view.fill.animationKeys() == nil)
+        // A longer step after them still does.
+        clock.update(27_000)
+        #expect(view.fill.animation(forKey: "position.x")?.duration == 0.2)
+    }
+
     @Test func hiddenTicksAreCaughtUpWithAtOnce() {
         let view = makeView()
         clock.setInSight(false)

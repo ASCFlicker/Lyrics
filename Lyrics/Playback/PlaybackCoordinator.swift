@@ -153,7 +153,7 @@ final class PlaybackCoordinator: ObservableObject {
 
     private let player = SpotifyPlayerService.shared
     private var cancellables = Set<AnyCancellable>()
-    private var tickTask: Task<Void, Never>?
+    private var ticker: Timer?
     /// The lyrics load in flight, retries included.
     private var loadTask: Task<Void, Never>?
     /// Bumped for every load, so one still in flight can't overwrite a newer one, even for the
@@ -264,24 +264,25 @@ final class PlaybackCoordinator: ObservableObject {
 
     func start() {
         player.start()
-        guard tickTask == nil else { return }
+        guard ticker == nil else { return }
         if SpotifyAuthService.shared.isAuthenticated {
             Self.checkUpNextAccount()
         }
-        tickTask = Task { [weak self] in
-            while !Task.isCancelled {
-                self?.tick()
-                try? await Task.sleep(nanoseconds: 200_000_000)
-            }
+        // On the main run loop itself: a sleeping task wakes another thread each time, only to come back here.
+        let ticker = Timer(fire: .now, interval: 0.2, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.tick() }
         }
+        // Also while a menu is open or something is being scrolled.
+        RunLoop.main.add(ticker, forMode: .common)
+        self.ticker = ticker
     }
 
     /// Stops following Spotify and forgets the account's things. `keepingUpNext` when the session
     /// ended by itself: the songs queued in the app then wait to see who signs in next, and stay
     /// if it's the same account.
     func stop(keepingUpNext: Bool = false) {
-        tickTask?.cancel()
-        tickTask = nil
+        ticker?.invalidate()
+        ticker = nil
         upNextTask?.cancel()
         upNextTask = nil
         loadTask?.cancel()

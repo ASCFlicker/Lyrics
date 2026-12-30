@@ -536,6 +536,8 @@ struct PlaybackProgressView: View {
     struct Scrub: Equatable {
         let trackID: String
         var fraction: Double
+        /// Where the song was as it started.
+        var startMs = 0
 
         /// Where letting go seeks; `nil` when another song has started since the drag did.
         func seekTarget(trackID: String, durationMs: Int) -> Int? {
@@ -564,6 +566,9 @@ struct PlaybackProgressView: View {
 
     /// Where the finger is, if it's on the bar.
     private var scrubbedMs: Int? { scrubFraction.map { Int($0 * Double(durationMs)) } }
+
+    /// The text's under the bar, except while a finger is on it.
+    private var restingOpacity: Double { BackdropShade.textOpacity(0.6, increasedContrast: contrast == .increased) }
 
     var body: some View {
         // VoiceOver only calls the position adjustable when it can be changed.
@@ -602,15 +607,18 @@ struct PlaybackProgressView: View {
             }
             .frame(height: 24)
 
-            PlaybackTimes(clock: clock, durationMs: durationMs, scrubbedMs: scrubbedMs)
+            PlaybackTimes(
+                clock: clock, durationMs: durationMs, scrubbedMs: scrubbedMs,
+                scrubStartMs: scrub?.startMs ?? 0, opacity: restingOpacity
+            )
             .overlay {
                 if showsPaused, !isPlaying {
                     Label("Paused", systemImage: "pause.fill")
                 }
             }
-            .font(.caption2.weight(.semibold).monospacedDigit())
-            .foregroundStyle(.white.opacity(scrubFraction != nil ? 1 : BackdropShade.textOpacity(0.6, increasedContrast: contrast == .increased)))
-            .animation(.easeOut(duration: 0.15), value: scrubFraction != nil)
+            .font(PlaybackTimes.font)
+            .foregroundStyle(.white.opacity(scrubFraction != nil ? 1 : restingOpacity))
+            .animation(PlaybackTimes.fade, value: scrubFraction != nil)
             .modifier(RestsWithControls())
         }
         .onChange(of: isScrubbing) { _, isScrubbing in
@@ -635,7 +643,7 @@ struct PlaybackProgressView: View {
                     isReachedFor = false
                 }
                 let fraction = fraction(at: value.location.x, width: width)
-                scrub = Scrub(trackID: scrub?.trackID ?? trackID, fraction: fraction)
+                scrub = Scrub(trackID: scrub?.trackID ?? trackID, fraction: fraction, startMs: scrub?.startMs ?? clock.progressMs)
                 if let target = scrub?.seekTarget(trackID: trackID, durationMs: durationMs) { onScrub?(target) }
             }
             .onEnded { value in
@@ -664,40 +672,18 @@ struct PlaybackProgressView: View {
     }
 }
 
-/// How much of the song has played, and how much is left.
-private struct PlaybackTimes: View {
-    let clock: PlaybackClock
-    let durationMs: Int
-    let scrubbedMs: Int?
-    @State private var playedMs: Int
-
-    init(clock: PlaybackClock, durationMs: Int, scrubbedMs: Int?) {
-        (self.clock, self.durationMs, self.scrubbedMs) = (clock, durationMs, scrubbedMs)
-        _playedMs = State(initialValue: clock.progressMs)
-    }
-
-    var body: some View {
-        let seconds = PlaybackSeconds(ms: scrubbedMs ?? playedMs, durationMs: durationMs)
-        // In front of a line that stays as it is, or the whole player would be laid out again each second.
-        Text(verbatim: "0:00")
-            .frame(maxWidth: .infinity)
-            .hidden()
-            .overlay {
-                HStack {
-                    Text(formatTime(seconds.played))
-                    Spacer()
-                    Text("-" + formatTime(seconds.left))
-                }
-            }
-        .followsSeconds(of: clock, durationMs: durationMs, in: $playedMs)
-    }
-}
-
 /// The bar and times as VoiceOver reads them.
 private struct SpokenPosition: ViewModifier {
     let clock: PlaybackClock
     let durationMs: Int
     let scrubbedMs: Int?
+    /// SwiftUI describes its views only while something like VoiceOver asks about them, and the value has
+    /// no other reader. Changing it goes over the views of the whole window.
+    #if os(macOS)
+    @Environment(\.accessibilityEnabled) private var isRead
+    #else
+    private let isRead = true
+    #endif
     @State private var playedMs: Int
 
     init(clock: PlaybackClock, durationMs: Int, scrubbedMs: Int?) {
@@ -706,19 +692,13 @@ private struct SpokenPosition: ViewModifier {
     }
 
     func body(content: Content) -> some View {
-        let played = PlaybackSeconds(ms: scrubbedMs ?? playedMs, durationMs: durationMs).played
+        // `playedMs` may be from before it was read.
+        let played = PlaybackSeconds(ms: scrubbedMs ?? (isRead ? clock.progressMs : playedMs), durationMs: durationMs).played
         content
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Playback position")
-            .accessibilityValue("\(formatTime(played)) of \(formatTime(max(0, durationMs / 1000)))")
+            .accessibilityValue("\(PlaybackSeconds.format(played)) of \(PlaybackSeconds.format(max(0, durationMs / 1000)))")
             .accessibilityAddTraits(.updatesFrequently)
-            .followsSeconds(of: clock, durationMs: durationMs, in: $playedMs)
+            .followsSeconds(of: clock, durationMs: durationMs, in: $playedMs, isOn: isRead)
     }
-}
-
-private func formatTime(_ seconds: Int) -> String {
-    if seconds >= 3600 {
-        return String(format: "%d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60)
-    }
-    return String(format: "%d:%02d", seconds / 60, seconds % 60)
 }

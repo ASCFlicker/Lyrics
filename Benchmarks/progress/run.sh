@@ -10,6 +10,7 @@ show() { if [ -n "${REV:-}" ]; then git show "$REV:$1" 2>/dev/null || true; else
 {
     printf 'import Combine\nimport SwiftUI\n'
     show Lyrics/Views/ProgressLayerBar.swift
+    show Lyrics/Views/PlaybackTimes.swift
     show Lyrics/Playback/PlaybackCoordinator.swift | sed -n '/^final class PlaybackClock:/,/^}/p'
     show Lyrics/Views/PlaybackViews.swift | sed -n '/^private struct PlayerBar:/,/^}/p; /^struct ProgressAnimation:/,/^}/p; /^struct PlaybackProgressView:/,$p'
     show Lyrics/Views/NowPlayingView.swift | sed -n '/^struct RestsWithControls:/,/^}/p'

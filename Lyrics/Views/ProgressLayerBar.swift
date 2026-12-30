@@ -50,6 +50,8 @@ final class ProgressLayerView: PlatformView {
     let handle = CALayer()
     /// What the layers show, or are on their way to.
     private var shown: (fraction: Double, size: CGSize, isDragging: Bool, isMirrored: Bool, scale: CGFloat)?
+    /// Where that has the fill and the handle.
+    private var placed: (fill: CGFloat, handle: CGFloat) = (0, 0)
 
     init(bar: ProgressLayerBar) {
         self.bar = bar
@@ -121,12 +123,18 @@ final class ProgressLayerView: PlatformView {
         let old = shown
         if let old, old == new, handle.isHidden == !bar.hasHandle { return }
         shown = new
+        let x = position(fraction)
+        // Most ticks are less than a pixel.
+        if var old, x == placed, handle.isHidden == !bar.hasHandle {
+            old.fraction = fraction
+            if old == new { return }
+        }
+        placed = x
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
 
-        let x = position(fraction)
         guard let old, old.size == size, old.isMirrored == isMirrored, old.scale == scale else {
             for layer in [track, fill, handle] { layer.removeAllAnimations() }
             arrange(isDragging: isDragging, animated: false)
@@ -203,19 +211,31 @@ struct PlaybackSeconds: Equatable {
         played = max(0, ms / 1000)
         left = max(0, (durationMs - ms) / 1000)
     }
+
+    var playedText: String { Self.format(played) }
+    var leftText: String { "-" + Self.format(left) }
+
+    static func format(_ seconds: Int) -> String {
+        if seconds >= 3600 {
+            return String(format: "%d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60)
+        }
+        return String(format: "%d:%02d", seconds / 60, seconds % 60)
+    }
 }
 
 extension View {
     /// Keeps `ms` at a position that reads the same as the clock's, so the view that holds it is only
-    /// built again when one of its times changes.
-    func followsSeconds(of clock: PlaybackClock, durationMs: Int, in ms: Binding<Int>) -> some View {
+    /// built again when one of its times changes. The clock isn't followed at all while `isOn` is false.
+    func followsSeconds(of clock: PlaybackClock, durationMs: Int, in ms: Binding<Int>, isOn: Bool = true) -> some View {
         let read = {
             let now = clock.progressMs
             if PlaybackSeconds(ms: now, durationMs: durationMs) != PlaybackSeconds(ms: ms.wrappedValue, durationMs: durationMs) {
                 ms.wrappedValue = now
             }
         }
-        return onReceive(clock.objectWillChange) { read() }
+        let ticks = isOn ? clock.objectWillChange.eraseToAnyPublisher() : Empty(completeImmediately: false).eraseToAnyPublisher()
+        return onReceive(ticks) { read() }
             .onChange(of: durationMs, initial: true) { read() }
+            .onChange(of: isOn) { read() }
     }
 }

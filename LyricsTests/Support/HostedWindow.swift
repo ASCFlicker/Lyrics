@@ -129,6 +129,7 @@ final class HostedWindow {
             let frame = window.convertFromScreen((Self.read("accessibilityFrame", of: object) as? CGRect) ?? .zero)
             return Element(
                 label: label,
+                value: Self.read("accessibilityValueDescription", of: object) as? String,
                 frame: CGRect(x: frame.minX, y: size.height - frame.maxY, width: frame.width, height: frame.height),
                 object: object
             )
@@ -147,6 +148,7 @@ final class HostedWindow {
 
     struct Element {
         let label: String
+        let value: String?
         let frame: CGRect
         fileprivate let object: NSObject
     }
