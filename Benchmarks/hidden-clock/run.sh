@@ -1,14 +1,14 @@
 #!/bin/bash
 # Synthetic SwiftUI cost of 1200 playback ticks (4 minutes), announced and held back. Shows no
 # window: it lays out the production mini progress line in a detached hosting view, without
-# drawing. "announced" is how a hidden window behaved before SightGate.
+# drawing. "announced" is how a hidden window behaved before the visibility check.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 {
     printf 'import Combine\nimport SwiftUI\n'
-    sed -n '/^final class SightGate /,/^}/p; /^final class PlaybackClock:/,/^}/p' Lyrics/Playback/PlaybackCoordinator.swift | sed 's/^final class/@MainActor final class/'
+    sed -n '/^final class PlaybackClock:/,/^}/p' Lyrics/Playback/PlaybackCoordinator.swift | sed 's/^final class/@MainActor final class/'
     sed -n '/^struct ProgressAnimation:/,/^}/p' Lyrics/Views/PlaybackViews.swift
     sed -n '/^struct MiniPlayerProgress:/,/^}/p' Lyrics/Views/Shell/MiniPlayer.swift
     cat <<'SWIFT'
@@ -24,16 +24,16 @@ trap 'rm -rf "$work"' EXIT
         settle()
         var changes = 0
         let subscription = clock.objectWillChange.sink { changes += 1 }
-        clock.sight.setInSight(inSight)
+        clock.setInSight(inSight)
         let start = clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID)
         for tick in 1...1200 {
-            clock.progressMs = tick * 200
+            clock.update(tick * 200)
             precondition(clock.progressMs == tick * 200)
             settle()
         }
         let ms = Double(clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID) - start) / 1e6
         let hidden = changes
-        clock.sight.setInSight(true)
+        clock.setInSight(true)
         precondition(changes == (inSight ? 1200 : 1), "one change on coming back, only if any were missed")
         subscription.cancel()
         return (hidden, ms)

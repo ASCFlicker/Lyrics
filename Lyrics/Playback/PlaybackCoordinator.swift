@@ -1,6 +1,7 @@
 import Combine
 import Foundation
 import NaturalLanguage
+import Observation
 #if os(macOS)
 import AppKit
 #endif
@@ -28,48 +29,83 @@ private struct PlayingOrder: Equatable {
     let contextURI: String?
 }
 
-/// Holds back what an `ObservableObject` announces while no view of it can be seen, so SwiftUI
-/// doesn't redraw a hidden window. The object's values change all the same, for whoever reads them.
+/// The position remains available to floating lyrics even while the main window is hidden.
 @MainActor
-final class SightGate {
-    private let publisher: ObservableObjectPublisher
+final class PlaybackClock: ObservableObject {
+    nonisolated let objectWillChange = ObservableObjectPublisher()
     private var isInSight = true
-    private var hasMissed = false
+    private var missedTick = false
+    private(set) var progressMs = 0
 
-    init(_ publisher: ObservableObjectPublisher) {
-        self.publisher = publisher
+    func update(_ ms: Int) {
+        guard ms != progressMs else { return }
+        if isInSight { objectWillChange.send() } else { missedTick = true }
+        progressMs = ms
     }
 
-    /// Call from `willSet`. `evenUnseen` announces it out of sight too.
-    func willChange(evenUnseen: Bool = false) {
-        if isInSight || evenUnseen {
-            // Views read every value when they redraw, so this covers earlier misses as well.
-            hasMissed = false
-            publisher.send()
-        } else {
-            hasMissed = true
-        }
-    }
-
-    /// Back in sight, views hear at once of anything they missed, even if nothing changes again.
-    func setInSight(_ inSight: Bool) {
-        isInSight = inSight
-        if inSight, hasMissed {
-            hasMissed = false
-            publisher.send()
+    func setInSight(_ visible: Bool) {
+        isInSight = visible
+        if visible, missedTick {
+            missedTick = false
+            objectWillChange.send()
         }
     }
 }
 
-/// The playback position, published on its own so only the progress bar redraws as it ticks.
-/// Always the true position, though only announced while the app's own window is in sight.
+/// Only the views reading these fields follow a lyric change. Floating lyrics read the
+/// latest values on their own timer, even while the main window has no use for redraws.
+@Observable
 @MainActor
-final class PlaybackClock: ObservableObject {
-    nonisolated let objectWillChange = ObservableObjectPublisher()
-    private(set) lazy var sight = SightGate(objectWillChange)
-    /// Set only by the coordinator.
-    var progressMs = 0 {
-        willSet { sight.willChange() }
+final class SungLineState {
+    @ObservationIgnored private var range = 0..<0
+    @ObservationIgnored private var pause: InstrumentalBreak?
+    @ObservationIgnored private var isInSight = true
+    @ObservationIgnored private var missedLine = false
+    @ObservationIgnored private var missedBreak = false
+
+    var current: Range<Int> {
+        access(keyPath: \.current)
+        return range
+    }
+
+    var instrumentalBreak: InstrumentalBreak? {
+        access(keyPath: \.instrumentalBreak)
+        return pause
+    }
+
+    func update(current: Range<Int>, instrumentalBreak: InstrumentalBreak?) {
+        if range != current {
+            if isInSight {
+                withMutation(keyPath: \.current) { range = current }
+            } else {
+                range = current
+                missedLine = true
+            }
+        }
+        if pause != instrumentalBreak {
+            // The end of a break must stop the dots animating even out of sight.
+            if isInSight || pause != nil {
+                missedBreak = false
+                withMutation(keyPath: \.instrumentalBreak) { pause = instrumentalBreak }
+            } else {
+                pause = instrumentalBreak
+                missedBreak = true
+            }
+        }
+    }
+
+    func setInSight(_ visible: Bool) {
+        isInSight = visible
+        guard visible else { return }
+        // Notify readers even if playback paused while the window was covered.
+        if missedLine {
+            missedLine = false
+            withMutation(keyPath: \.current) {}
+        }
+        if missedBreak {
+            missedBreak = false
+            withMutation(keyPath: \.instrumentalBreak) {}
+        }
     }
 }
 
@@ -86,15 +122,8 @@ final class PlaybackCoordinator: ObservableObject {
     /// (`lines.count` once the last line has ended). Always `0..<0` for plain (unsynced) lyrics.
     /// Always up to date, but announced only while the app's own window is in sight; the floating
     /// lyrics read it on their own ticks.
-    private(set) var current: Range<Int> = 0..<0 {
-        willSet { sight.willChange() }
-    }
-    /// The break being played through, if it's long enough to show dots; `nil` otherwise, the
-    /// outro included, which has no line to count down to.
-    private(set) var instrumentalBreak: InstrumentalBreak? {
-        // The end of one is announced even out of sight, or its dots would go on breathing there.
-        willSet { sight.willChange(evenUnseen: instrumentalBreak != nil) }
-    }
+    var current: Range<Int> { lineState.current }
+    var instrumentalBreak: InstrumentalBreak? { lineState.instrumentalBreak }
     /// Someone's finger is on the progress bar: the clock and the lyrics are where it is, not where
     /// the song is.
     @Published private(set) var isScrubbing = false
@@ -119,7 +148,7 @@ final class PlaybackCoordinator: ObservableObject {
     @Published private(set) var track: Track?
     @Published private(set) var isPlaying: Bool = false
     let clock = PlaybackClock()
-    private lazy var sight = SightGate(objectWillChange)
+    private let lineState = SungLineState()
 
     private let player = SpotifyPlayerService.shared
     private var cancellables = Set<AnyCancellable>()
@@ -361,12 +390,9 @@ final class PlaybackCoordinator: ObservableObject {
         scrubbedMs = nil
         isScrubbing = false
         let progress = player.progressMs(clampedTo: track?.durationMs)
-        if clock.progressMs != progress {
-            clock.progressMs = progress
-        }
+        clock.update(progress)
         lines = []
-        current = 0..<0
-        instrumentalBreak = nil
+        lineState.update(current: 0..<0, instrumentalBreak: nil)
         lineLanguages = [:]
         lyricsLanguage = nil
         romanizedLines = [:]
@@ -502,8 +528,8 @@ final class PlaybackCoordinator: ObservableObject {
     /// Looked up rather than remembered, as an app opened hidden is never told it can't be seen.
     private func updateSight() {
         let isInSight = MainWindow.isInSight
-        clock.sight.setInSight(isInSight)
-        sight.setInSight(isInSight)
+        clock.setInSight(isInSight)
+        lineState.setInSight(isInSight)
     }
     #endif
 
@@ -513,9 +539,7 @@ final class PlaybackCoordinator: ObservableObject {
         #endif
         let progressMs = scrubbedMs ?? player.interpolatedProgressMs
         // Only changes are published, so a paused or idle screen doesn't redraw five times a second.
-        if clock.progressMs != progressMs {
-            clock.progressMs = progressMs
-        }
+        clock.update(progressMs)
         if isPlaying != player.isPlaying {
             isPlaying = player.isPlaying
         }
@@ -524,13 +548,7 @@ final class PlaybackCoordinator: ObservableObject {
         }
 
         let sung = Self.sungLines(at: progressMs, in: lines)
-        if sung != current {
-            current = sung
-        }
-        let pause = breakBefore(sung)
-        if pause != instrumentalBreak {
-            instrumentalBreak = pause
-        }
+        lineState.update(current: sung, instrumentalBreak: breakBefore(sung))
     }
 
     /// The break before line `sung.lowerBound` when nothing is being sung, if it's long enough

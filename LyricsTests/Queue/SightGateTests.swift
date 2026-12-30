@@ -18,49 +18,36 @@ struct SightGateTests {
     @Test func everyTickIsAnnouncedInSight() {
         let clock = PlaybackClock()
         let count = Count(clock.objectWillChange)
-        for tick in 1...5 { clock.progressMs = tick * 200 }
+        for tick in 1...5 { clock.update(tick * 200) }
         #expect(count.changes == 5)
     }
 
     @Test func hiddenTicksStayReadableAndComeBackAsOneChange() {
         let clock = PlaybackClock()
         let count = Count(clock.objectWillChange)
-        clock.sight.setInSight(false)
+        clock.setInSight(false)
         for tick in 1...5 {
-            clock.progressMs = tick * 200
+            clock.update(tick * 200)
             // What the floating lyrics read.
             #expect(clock.progressMs == tick * 200)
         }
         #expect(count.changes == 0)
 
         // Paused by now, so no later tick would announce it.
-        clock.sight.setInSight(true)
+        clock.setInSight(true)
         #expect(count.changes == 1)
-        clock.sight.setInSight(true)
+        clock.setInSight(true)
         #expect(count.changes == 1)
-        clock.progressMs = 1200
+        clock.update(1200)
         #expect(count.changes == 2)
     }
 
     @Test func comingBackWithNothingMissedAnnouncesNothing() {
         let clock = PlaybackClock()
         let count = Count(clock.objectWillChange)
-        clock.sight.setInSight(false)
-        clock.sight.setInSight(true)
+        clock.setInSight(false)
+        clock.setInSight(true)
         #expect(count.changes == 0)
     }
 
-    @Test func aBreakEndingIsAnnouncedOutOfSight() {
-        let publisher = ObservableObjectPublisher()
-        let gate = SightGate(publisher)
-        let count = Count(publisher)
-        gate.setInSight(false)
-        gate.willChange()
-        #expect(count.changes == 0)
-        gate.willChange(evenUnseen: true)
-        #expect(count.changes == 1)
-        // That redraw showed the missed change too.
-        gate.setInSight(true)
-        #expect(count.changes == 1)
-    }
 }

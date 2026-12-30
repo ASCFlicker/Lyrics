@@ -25,7 +25,7 @@ let window = NSPanel(contentRect: NSRect(x: 40, y: 40, width: width, height: 24)
 window.ignoresMouseEvents = true
 window.alphaValue = 0.05
 window.level = .floating
-clockSource.progressMs = duration / 4
+clockSource.update(duration / 4)
 window.contentView = NSHostingView(rootView: Group {
     if mini {
         MiniPlayerProgress(clock: clockSource, durationMs: duration)
@@ -58,6 +58,6 @@ Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { _ in
               "cycles", cycles, "CPU ms / 20 ticks", cpu)
         exit(0)
     }
-    clockSource.progressMs += 200
+    clockSource.update(clockSource.progressMs + 200)
 }
 app.run()

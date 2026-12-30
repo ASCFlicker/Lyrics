@@ -6,7 +6,7 @@ dir=$(mktemp -d)
 trap 'rm -f "$dir/main.swift" "$dir/progress"; rmdir "$dir"' EXIT
 {
     printf 'import Combine\nimport SwiftUI\n'
-    sed -n '/^final class SightGate /,/^}/p; /^final class PlaybackClock:/,/^}/p' Lyrics/Playback/PlaybackCoordinator.swift
+    sed -n '/^final class PlaybackClock:/,/^}/p' Lyrics/Playback/PlaybackCoordinator.swift
     sed -n '/^private struct PlayerBar:/,/^}/p; /^struct ProgressAnimation:/,/^}/p' Lyrics/Views/PlaybackViews.swift
     sed -n '/^struct MiniPlayerProgress:/,/^}/p' Lyrics/Views/Shell/MiniPlayer.swift
     sed '/PRODUCTION_BAR/,$d' Benchmarks/progress/main.swift
