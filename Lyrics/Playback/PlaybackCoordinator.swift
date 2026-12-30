@@ -81,6 +81,7 @@ final class PlaybackCoordinator: ObservableObject {
     private var loadGeneration = 0
     /// Gets the next song in the queue ready while this one plays.
     private var upNextTask: Task<Void, Never>?
+    private let readingPrefetch = Romanizer.ReadingPrefetch()
 
     private init() {
         // Songs queued in the app go to Spotify one at a time as songs end.
@@ -322,6 +323,7 @@ final class PlaybackCoordinator: ObservableObject {
         loadTask?.cancel()
         loadGeneration += 1
         guard let track else {
+            readingPrefetch.clear()
             loadTask = nil
             return
         }
@@ -338,8 +340,9 @@ final class PlaybackCoordinator: ObservableObject {
             do {
                 // Done here rather than when parsing, so lyrics saved before it get it too.
                 let fetched = try await LRCParser.markingNoteBreaks(LyricsService.shared.lyrics(for: track))
-                let (languages, romanized) = await Romanizer.reading(of: fetched)
-                guard generation == loadGeneration else { return }
+                guard generation == loadGeneration, !Task.isCancelled else { return }
+                let (languages, romanized) = await readingPrefetch.reading(for: track.id, lines: fetched)
+                guard generation == loadGeneration, !Task.isCancelled else { return }
                 lines = fetched
                 lineLanguages = languages
                 romanizedLines = romanized
@@ -414,15 +417,17 @@ final class PlaybackCoordinator: ObservableObject {
             let spotify = try? await PlayerQueue.shared.upcoming(after: track.id, maxAge: 30),
             let next = QueueOrder.next(spotify: spotify, upNext: .shared),
             next.id != track.id,
-            let lines = try? await LyricsService.shared.lyrics(for: next),
-            !lines.isEmpty,
+            let fetched = try? await LyricsService.shared.lyrics(for: next),
             !Task.isCancelled
         else {
             return
         }
 
-        let (languages, romanized) = await Romanizer.reading(of: lines)
-        guard !Task.isCancelled else { return }
+        // Note breaks renumber the lines. Use the same IDs here as when the song starts.
+        let lines = LRCParser.markingNoteBreaks(fetched)
+        guard !lines.isEmpty,
+              let (languages, romanized) = await readingPrefetch.prepare(for: next.id, lines: lines),
+              !Task.isCancelled else { return }
         // Like the playing song, Latin-script titles aren't sent to NetEase.
         if !romanized.isEmpty {
             _ = await NetEaseLyricsService.shared.romanization(for: next, lines: lines)

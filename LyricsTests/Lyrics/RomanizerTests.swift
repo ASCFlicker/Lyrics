@@ -188,3 +188,55 @@ struct RomajiTests {
         #expect(romaji("君は待っている") == "kimi wa matte iru")
     }
 }
+
+@MainActor
+@Suite("Up Next readings")
+struct ReadingPrefetchTests {
+    @Test func normalizedReadingIsUsedOnceForTheRightTrack() async throws {
+        let prefetch = Romanizer.ReadingPrefetch()
+        let raw = lyrics(["가", "♪", "나"])
+        let lines = LRCParser.markingNoteBreaks(raw)
+        let prepared = await prefetch.prepare(for: "next", lines: lines)
+        #expect(prepared?.romanized == [0: "ga", 1: "na"])
+        #expect(prefetch.take(for: "other", lines: lines) == nil)
+        let hit = try #require(prefetch.take(for: "next", lines: LRCParser.markingNoteBreaks(raw)))
+        #expect(hit.languages == [0: .korean, 1: .korean])
+        #expect(hit.romanized == prepared?.romanized)
+        #expect(prefetch.take(for: "next", lines: lines) == nil)
+    }
+
+    @Test func changedInputMissesEvenForCanonicallyEqualHangul() async {
+        let prefetch = Romanizer.ReadingPrefetch()
+        let lines = lyrics(["가"])
+        let decomposed = lyrics(["\u{1100}\u{1161}"])
+        #expect(lines == decomposed)
+        for changed in [
+            decomposed, lyrics(["나"]), lyrics(["가", "나"]),
+            [LyricLine(id: 1, time: 0, text: "가")],
+            [LyricLine(id: 0, time: 1, text: "가")],
+            [LyricLine(id: 0, time: 0, text: "가", isSynced: false)],
+            [LyricLine(id: 0, time: 0, text: "가", endTime: 2)]
+        ] {
+            _ = await prefetch.prepare(for: "next", lines: lines)
+            #expect(prefetch.take(for: "next", lines: changed) == nil)
+        }
+        _ = await prefetch.prepare(for: "next", lines: lines)
+        let result = await prefetch.reading(for: "next", lines: lyrics(["나"]))
+        #expect(result.romanized == [0: "na"])
+    }
+
+    @Test func onlyTheLastCompletedReadingIsKeptUntilCleared() async {
+        let prefetch = Romanizer.ReadingPrefetch()
+        let lines = lyrics(["가"])
+        _ = await prefetch.prepare(for: "a", lines: lines)
+        _ = await prefetch.prepare(for: "b", lines: lines)
+        #expect(prefetch.take(for: "a", lines: lines) == nil)
+        let cancelled = Task { await prefetch.prepare(for: "c", lines: lines) }
+        cancelled.cancel()
+        #expect(await cancelled.value == nil)
+        #expect(prefetch.take(for: "b", lines: lines) != nil)
+        _ = await prefetch.prepare(for: "a", lines: lines)
+        prefetch.clear()
+        #expect(prefetch.take(for: "a", lines: lines) == nil)
+    }
+}
