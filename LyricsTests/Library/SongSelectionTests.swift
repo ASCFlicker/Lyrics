@@ -1,4 +1,5 @@
 import Foundation
+import QuartzCore
 import SwiftUI
 import Testing
 @testable import Lyrics
@@ -282,6 +283,123 @@ struct SongSelectionTests {
         }
         #expect(!SongRowState.idle.isHighlighted)
         #expect(SongRowState.idle.symbol == nil)
+    }
+
+    // MARK: Playing bars
+
+    @Test func playingBarsGeometryAndKeyframesMatchSpec() {
+        #expect(PlayingBarsModel.specs.count == 4)
+        let size = CGSize(width: 20, height: 14)
+        let spacing = size.width * PlayingBarsModel.spacingFraction
+        let expectedWidth = (size.width - spacing * 3) / 4
+        for index in 0..<4 {
+            let paused = PlayingBarsModel.barFrame(
+                in: size, index: index, heightFraction: PlayingBarsModel.pausedFraction
+            )
+            #expect(abs(paused.width - expectedWidth) < 1e-6)
+            #expect(abs(paused.height - size.height * 0.22) < 1e-6)
+            #expect(abs(paused.midY - size.height * 0.5) < 1e-6)
+            if index > 0 {
+                let prev = PlayingBarsModel.barFrame(
+                    in: size, index: index - 1, heightFraction: PlayingBarsModel.pausedFraction
+                )
+                #expect(abs((paused.minX - prev.maxX) - spacing) < 1e-6)
+            }
+            let spec = PlayingBarsModel.specs[index]
+            #expect(spec.keyframes.first == spec.keyframes.last)
+            for value in spec.keyframes {
+                #expect(value >= 0.23 && value <= 1.0)
+            }
+            #expect(PlayingBarsModel.heightFraction(bar: index, at: 12.3, isPlaying: false, reduceMotion: false) == 0.22)
+            #expect(PlayingBarsModel.heightFraction(bar: index, at: 12.3, isPlaying: true, reduceMotion: true) == spec.still)
+        }
+        #expect(PlayingBarsModel.barFrame(in: .zero, index: 0, heightFraction: 0.5) == .zero)
+        let negOffset = PlayingBarsModel.phaseOffset(at: -0.5, period: 4.0)
+        #expect(abs(negOffset - 3.5) < 1e-9)
+    }
+
+    @Test func playingBarsControllerHandlesStatesTransitionsAndResize() throws {
+        let root = CALayer()
+        let controller = PlayingBarsLayerController()
+        controller.attach(to: root)
+        let white = CGColor(gray: 1, alpha: 1)
+        let gray = CGColor(gray: 0.5, alpha: 1)
+
+        // Updates before layout defer animation setup until bounds are non-zero.
+        controller.update(isPlaying: true, reduceMotion: false, color: white, now: 10, mediaTime: 100)
+        #expect(controller.bars.allSatisfy { ($0.animationKeys() ?? []).isEmpty })
+        #expect(controller.bars.allSatisfy { $0.backgroundColor == white })
+
+        // First non-zero layout starts repeating wave animations without a transition ease.
+        let initial = CGSize(width: 20, height: 14)
+        controller.layout(size: initial, now: 10, mediaTime: 100)
+        for (index, bar) in controller.bars.enumerated() {
+            let spec = PlayingBarsModel.specs[index]
+            let wave = try #require(bar.animation(forKey: PlayingBarsLayerController.waveKey) as? CAKeyframeAnimation)
+            #expect(wave.keyPath == "bounds.size.height")
+            #expect(wave.repeatCount == .infinity)
+            #expect(wave.isRemovedOnCompletion == false)
+            #expect(wave.duration == spec.period)
+            #expect(wave.beginTime == 100)
+            #expect(abs(wave.timeOffset - PlayingBarsModel.phaseOffset(at: 10, period: spec.period)) < 1e-9)
+            #expect(bar.animation(forKey: PlayingBarsLayerController.transitionKey) == nil)
+            #expect(abs(bar.cornerRadius - bar.bounds.width * 0.5) < 1e-6)
+        }
+
+        // Playing -> paused stops the wave and eases down to 0.22 * height.
+        controller.update(isPlaying: false, reduceMotion: false, color: white, now: 11, mediaTime: 101)
+        for bar in controller.bars {
+            #expect(bar.animation(forKey: PlayingBarsLayerController.waveKey) == nil)
+            #expect(abs(bar.bounds.height - initial.height * 0.22) < 1e-6)
+            let ease = try #require(bar.animation(forKey: PlayingBarsLayerController.transitionKey) as? CABasicAnimation)
+            #expect(ease.duration == PlayingBarsModel.transitionDuration)
+        }
+
+        // Paused -> playing eases to the wave height at mediaTime + 0.25, then hands off seamlessly.
+        controller.update(isPlaying: true, reduceMotion: false, color: gray, now: 12, mediaTime: 102)
+        for (index, bar) in controller.bars.enumerated() {
+            let spec = PlayingBarsModel.specs[index]
+            let offset = PlayingBarsModel.phaseOffset(at: 12 + PlayingBarsModel.transitionDuration, period: spec.period)
+            let target = initial.height * CGFloat(spec.fraction(at: offset))
+            #expect(bar.backgroundColor == gray)
+            #expect(abs(bar.bounds.height - target) < 1e-6)
+            let ease = try #require(bar.animation(forKey: PlayingBarsLayerController.transitionKey) as? CABasicAnimation)
+            #expect(ease.duration == PlayingBarsModel.transitionDuration)
+            #expect(abs(((ease.toValue as? CGFloat) ?? -1) - target) < 1e-6)
+            let wave = try #require(bar.animation(forKey: PlayingBarsLayerController.waveKey) as? CAKeyframeAnimation)
+            #expect(wave.beginTime == 102 + PlayingBarsModel.transitionDuration)
+            #expect(abs(wave.timeOffset - offset) < 1e-9)
+        }
+
+        // Enabling Reduce Motion removes all animations immediately and rests at each bar's still height.
+        controller.update(isPlaying: true, reduceMotion: true, color: gray, now: 13, mediaTime: 103)
+        for (index, bar) in controller.bars.enumerated() {
+            #expect((bar.animationKeys() ?? []).isEmpty)
+            #expect(abs(bar.bounds.height - initial.height * CGFloat(PlayingBarsModel.specs[index].still)) < 1e-6)
+        }
+
+        // Dynamic resize while paused or reduced-motion scales bar widths, radii, positions, and heights.
+        let bigger = CGSize(width: 40, height: 28)
+        controller.layout(size: bigger, now: 14, mediaTime: 104)
+        for (index, bar) in controller.bars.enumerated() {
+            let expected = PlayingBarsModel.barFrame(in: bigger, index: index, heightFraction: PlayingBarsModel.specs[index].still)
+            #expect(abs(bar.bounds.width - expected.width) < 1e-6)
+            #expect(abs(bar.bounds.height - expected.height) < 1e-6)
+            #expect(abs(bar.position.x - expected.midX) < 1e-6)
+            #expect(abs(bar.position.y - bigger.height * 0.5) < 1e-6)
+            #expect(abs(bar.cornerRadius - expected.width * 0.5) < 1e-6)
+            #expect((bar.animationKeys() ?? []).isEmpty)
+        }
+
+        // Returning to a window restores a missing wave animation when playing without Reduce Motion.
+        controller.update(isPlaying: true, reduceMotion: false, color: gray, animated: false, now: 15, mediaTime: 105)
+        for bar in controller.bars { bar.removeAllAnimations() }
+        controller.ensureAnimatingIfNeeded(now: 16, mediaTime: 106)
+        for bar in controller.bars {
+            let wave = try #require(bar.animation(forKey: PlayingBarsLayerController.waveKey) as? CAKeyframeAnimation)
+            #expect(wave.beginTime == 106)
+            #expect(wave.repeatCount == .infinity)
+        }
     }
 
     #if os(macOS)

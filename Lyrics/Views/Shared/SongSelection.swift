@@ -1,5 +1,11 @@
 import Combine
+import QuartzCore
 import SwiftUI
+#if os(iOS)
+import UIKit
+#elseif os(macOS)
+import AppKit
+#endif
 
 /// How a song's row or card shows its place in playback.
 enum SongRowState: Equatable {
@@ -248,7 +254,7 @@ struct SongCue: View {
             Image(systemName: symbol)
                 .opacity(state == .selected ? 1 : 0)
                 .overlay {
-                    if state != .selected { PlayingBars(isPlaying: state == .playing) }
+                    if state != .selected { PlayingBars(isPlaying: state == .playing, color: color) }
                 }
                 .foregroundStyle(color)
                 .accessibilityHidden(true)
@@ -256,39 +262,319 @@ struct SongCue: View {
     }
 }
 
+/// Geometry and precomputed seamless wave keyframes for `PlayingBars`.
+enum PlayingBarsModel {
+    struct Spec: Sendable {
+        let still: Double
+        let speed: Double
+        let period: TimeInterval
+        /// Normalized height fractions over one seamless period (`keyframes.first == keyframes.last`).
+        let keyframes: [Double]
+
+        func fraction(at time: TimeInterval) -> Double {
+            PlayingBarsModel.heightFraction(still: still, speed: speed, at: time)
+        }
+    }
+
+    static let spacingFraction: CGFloat = 0.12
+    static let pausedFraction: Double = 0.22
+    static let transitionDuration: CFTimeInterval = 0.25
+    /// Exact 2:5 ratio keeps the two-wave feel while giving each bar a seamless loop (3.8–5.9 s).
+    static let secondaryRatio: Double = 0.4
+    static let stepsPerLoop = 80
+
+    static let specs: [Spec] = [
+        (0.5, 7.1), (1.0, 5.3), (0.65, 8.3), (0.85, 6.2)
+    ].map { still, speed in
+        let period = (10.0 * .pi) / speed
+        var keyframes = (0..<stepsPerLoop).map { step in
+            let time = (Double(step) / Double(stepsPerLoop)) * period
+            return heightFraction(still: still, speed: speed, at: time)
+        }
+        keyframes.append(keyframes[0])
+        return Spec(still: still, speed: speed, period: period, keyframes: keyframes)
+    }
+
+    static func heightFraction(still: Double, speed: Double, at time: TimeInterval) -> Double {
+        // Two waves out of step, so it doesn't look like a machine.
+        let wave = sin(time * speed + still * 9) * 0.6 + sin(time * speed * secondaryRatio + still * 4) * 0.4
+        return 0.62 + 0.38 * wave
+    }
+
+    static func heightFraction(bar index: Int, at time: TimeInterval, isPlaying: Bool, reduceMotion: Bool) -> Double {
+        guard isPlaying else { return pausedFraction }
+        let spec = specs[index]
+        guard !reduceMotion else { return spec.still }
+        return spec.fraction(at: time)
+    }
+
+    static func phaseOffset(at time: TimeInterval, period: TimeInterval) -> TimeInterval {
+        let offset = time.truncatingRemainder(dividingBy: period)
+        return offset >= 0 ? offset : offset + period
+    }
+
+    static func barFrame(in size: CGSize, index: Int, heightFraction: Double) -> CGRect {
+        guard size.width > 0, size.height > 0 else { return .zero }
+        let spacing = size.width * spacingFraction
+        let count = CGFloat(specs.count)
+        let width = (size.width - spacing * (count - 1)) / count
+        let height = size.height * CGFloat(heightFraction)
+        return CGRect(
+            x: CGFloat(index) * (width + spacing),
+            y: (size.height - height) * 0.5,
+            width: width,
+            height: height
+        )
+    }
+}
+
+/// Drives four rounded `CALayer` bars in Core Animation with zero per-frame SwiftUI updates.
+/// Core Animation clamps rendered `cornerRadius` to `min(bounds.width, bounds.height) / 2`, so
+/// animating `bounds.size.height` keeps exact capsule end caps at every size and height.
+@MainActor
+final class PlayingBarsLayerController {
+    static let waveKey = "wave"
+    static let transitionKey = "transition"
+
+    let bars: [CALayer]
+    private(set) var size: CGSize = .zero
+    private(set) var isPlaying = false
+    private(set) var reduceMotion = false
+    private var color: CGColor?
+    private var hasAppliedState = false
+
+    init() {
+        bars = PlayingBarsModel.specs.map { _ in CALayer() }
+    }
+
+    func attach(to parent: CALayer) {
+        for bar in bars where bar.superlayer !== parent {
+            parent.addSublayer(bar)
+        }
+    }
+
+    func update(
+        isPlaying: Bool,
+        reduceMotion: Bool,
+        color: CGColor,
+        animated: Bool = true,
+        now: TimeInterval = Date.timeIntervalSinceReferenceDate,
+        mediaTime: CFTimeInterval = CACurrentMediaTime()
+    ) {
+        let stateChanged = !hasAppliedState || self.isPlaying != isPlaying || self.reduceMotion != reduceMotion
+        let colorChanged = self.color != color
+        self.isPlaying = isPlaying
+        self.reduceMotion = reduceMotion
+        self.color = color
+
+        if colorChanged {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            for bar in bars { bar.backgroundColor = color }
+            CATransaction.commit()
+        }
+
+        guard size.width > 0, size.height > 0, stateChanged else { return }
+        let shouldAnimate = animated && hasAppliedState && !reduceMotion
+        applyState(animated: shouldAnimate, now: now, mediaTime: mediaTime)
+    }
+
+    func layout(
+        size: CGSize,
+        now: TimeInterval = Date.timeIntervalSinceReferenceDate,
+        mediaTime: CFTimeInterval = CACurrentMediaTime()
+    ) {
+        guard size != self.size else { return }
+        self.size = size
+        guard size.width > 0, size.height > 0 else { return }
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for (index, bar) in bars.enumerated() {
+            let frame = PlayingBarsModel.barFrame(in: size, index: index, heightFraction: 0.62)
+            bar.bounds.size.width = frame.width
+            bar.position = CGPoint(x: frame.midX, y: size.height * 0.5)
+            bar.cornerRadius = frame.width * 0.5
+        }
+        CATransaction.commit()
+
+        applyState(animated: false, now: now, mediaTime: mediaTime)
+    }
+
+    func ensureAnimatingIfNeeded(
+        now: TimeInterval = Date.timeIntervalSinceReferenceDate,
+        mediaTime: CFTimeInterval = CACurrentMediaTime()
+    ) {
+        guard size.width > 0, size.height > 0, isPlaying, !reduceMotion else { return }
+        guard bars.first?.animation(forKey: Self.waveKey) == nil else { return }
+        applyState(animated: false, now: now, mediaTime: mediaTime)
+    }
+
+    private func applyState(animated: Bool, now: TimeInterval, mediaTime: CFTimeInterval) {
+        hasAppliedState = true
+        let containerHeight = size.height
+        let duration = PlayingBarsModel.transitionDuration
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+
+        for (index, bar) in bars.enumerated() {
+            let fromHeight = bar.presentation()?.bounds.height ?? bar.bounds.height
+            bar.removeAnimation(forKey: Self.waveKey)
+            bar.removeAnimation(forKey: Self.transitionKey)
+
+            if isPlaying && !reduceMotion {
+                let spec = PlayingBarsModel.specs[index]
+                let waveStart = animated ? now + duration : now
+                let offset = PlayingBarsModel.phaseOffset(at: waveStart, period: spec.period)
+                let targetHeight = containerHeight * CGFloat(spec.fraction(at: offset))
+                bar.bounds.size.height = targetHeight
+
+                if animated && abs(fromHeight - targetHeight) > 0.01 {
+                    let transition = CABasicAnimation(keyPath: "bounds.size.height")
+                    transition.fromValue = fromHeight
+                    transition.toValue = targetHeight
+                    transition.duration = duration
+                    transition.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                    bar.add(transition, forKey: Self.transitionKey)
+                }
+
+                let wave = CAKeyframeAnimation(keyPath: "bounds.size.height")
+                wave.values = spec.keyframes.map { containerHeight * CGFloat($0) }
+                wave.duration = spec.period
+                wave.repeatCount = .infinity
+                wave.isRemovedOnCompletion = false
+                wave.calculationMode = .linear
+                wave.timeOffset = offset
+                wave.beginTime = animated ? mediaTime + duration : mediaTime
+                bar.add(wave, forKey: Self.waveKey)
+            } else {
+                let fraction = PlayingBarsModel.heightFraction(
+                    bar: index, at: now, isPlaying: isPlaying, reduceMotion: reduceMotion
+                )
+                let targetHeight = containerHeight * CGFloat(fraction)
+                bar.bounds.size.height = targetHeight
+
+                if animated && abs(fromHeight - targetHeight) > 0.01 {
+                    let transition = CABasicAnimation(keyPath: "bounds.size.height")
+                    transition.fromValue = fromHeight
+                    transition.toValue = targetHeight
+                    transition.duration = duration
+                    transition.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                    bar.add(transition, forKey: Self.transitionKey)
+                }
+            }
+        }
+    }
+}
+
+#if os(iOS)
+final class PlayingBarsView: UIView {
+    let controller = PlayingBarsLayerController()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        controller.attach(to: layer)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        controller.layout(size: bounds.size)
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil { controller.ensureAnimatingIfNeeded() }
+    }
+}
+#elseif os(macOS)
+final class PlayingBarsView: NSView {
+    let controller = PlayingBarsLayerController()
+
+    override var isFlipped: Bool { true }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        if let layer { controller.attach(to: layer) }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func layout() {
+        super.layout()
+        controller.layout(size: bounds.size)
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil { controller.ensureAnimatingIfNeeded() }
+    }
+}
+#endif
+
 /// Bars that move while the song plays, and lie low while it's paused. The system's waveform dims
 /// most of itself as it moves, which is hard to see over a cover.
 private struct PlayingBars: View {
     let isPlaying: Bool
+    let color: Color
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    /// How tall each one is while they stand still, and how fast it goes.
-    private static let bars: [(still: Double, speed: Double)] = [(0.5, 7.1), (1, 5.3), (0.65, 8.3), (0.85, 6.2)]
+    @Environment(\.self) private var environment
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !isPlaying || reduceMotion)) { context in
-            let time = context.date.timeIntervalSinceReferenceDate
-            GeometryReader { geo in
-                HStack(spacing: geo.size.width * 0.12) {
-                    ForEach(Self.bars.indices, id: \.self) { index in
-                        Capsule()
-                            .frame(height: geo.size.height * height(of: Self.bars[index], at: time))
-                    }
-                }
-                .frame(maxHeight: .infinity)
-            }
-        }
-        .animation(.easeOut(duration: 0.25), value: isPlaying)
-    }
-
-    private func height(of bar: (still: Double, speed: Double), at time: TimeInterval) -> Double {
-        guard isPlaying else { return 0.22 }
-        guard !reduceMotion else { return bar.still }
-        // Two waves out of step, so it doesn't look like a machine.
-        let wave = sin(time * bar.speed + bar.still * 9) * 0.6 + sin(time * bar.speed * 0.47 + bar.still * 4) * 0.4
-        return 0.62 + 0.38 * wave
+        PlayingBarsRepresentable(
+            isPlaying: isPlaying,
+            reduceMotion: reduceMotion,
+            color: color.resolve(in: environment).cgColor
+        )
     }
 }
+
+#if os(iOS)
+private struct PlayingBarsRepresentable: UIViewRepresentable {
+    let isPlaying: Bool
+    let reduceMotion: Bool
+    let color: CGColor
+
+    func makeUIView(context: Context) -> PlayingBarsView {
+        PlayingBarsView()
+    }
+
+    func updateUIView(_ view: PlayingBarsView, context: Context) {
+        view.controller.update(isPlaying: isPlaying, reduceMotion: reduceMotion, color: color)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: PlayingBarsView, context: Context) -> CGSize? {
+        proposal.replacingUnspecifiedDimensions()
+    }
+}
+#elseif os(macOS)
+private struct PlayingBarsRepresentable: NSViewRepresentable {
+    let isPlaying: Bool
+    let reduceMotion: Bool
+    let color: CGColor
+
+    func makeNSView(context: Context) -> PlayingBarsView {
+        PlayingBarsView()
+    }
+
+    func updateNSView(_ view: PlayingBarsView, context: Context) {
+        view.controller.update(isPlaying: isPlaying, reduceMotion: reduceMotion, color: color)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: PlayingBarsView, context: Context) -> CGSize? {
+        proposal.replacingUnspecifiedDimensions()
+    }
+}
+#endif
 
 /// The symbol before a song's name, whose cover stays as it is.
 struct SongNameCue: View {
