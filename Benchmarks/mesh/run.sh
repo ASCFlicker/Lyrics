@@ -10,5 +10,5 @@ trap 'rm -f "$dir/main.swift" "$dir/mesh"; rmdir "$dir"' EXIT
     sed -n '/^struct MeshBackdrop:/,/^}/p' Lyrics/Views/Backdrop.swift
     cat Benchmarks/mesh/main.swift
 } > "$dir/main.swift"
-swiftc -O -j 2 "$dir/main.swift" Lyrics/App/MainWindow.swift -o "$dir/mesh"
+swiftc -O -j 2 "$dir/main.swift" Lyrics/Views/MeshDrift.swift Lyrics/App/MainWindow.swift -o "$dir/mesh"
 "$dir/mesh"

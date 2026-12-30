@@ -2,6 +2,8 @@ import Foundation
 #if os(macOS)
 import AppKit
 #endif
+import QuartzCore
+import SwiftUI
 import Testing
 @testable import Lyrics
 
@@ -152,6 +154,46 @@ struct BackdropTests {
             [0, 1], [0.5 - a, 1], [1, 1]
         ]
         #expect(MeshBackdrop.points(at: time) == expected)
+    }
+
+    /// The render server fades between exact snapshots, placed at the times they were drawn for.
+    @MainActor @Test func theMeshFadesBetweenSnapshotsOnTime() throws {
+        let drift = MeshDrift(layer: CALayer())
+        drift.update(colors: MeshBackdrop.night, isRunning: true)
+        #expect(drift.layer.contents == nil, "Nothing draws before the view is on screen")
+
+        func fade(at time: TimeInterval) throws -> CAKeyframeAnimation {
+            drift.advance(at: time, mediaTime: 1000 + time)
+            return try #require(drift.layer.animation(forKey: "drift") as? CAKeyframeAnimation)
+        }
+        let first = try fade(at: 12.25)
+        #expect(abs(first.beginTime - 1012) < 0.001)
+        #expect(first.calculationMode == .linear)
+        #expect(first.duration == 3 * MeshDrift.interval)
+        #expect(first.preferredFrameRateRange.preferred == Float(1 / MeshBackdrop.frameInterval))
+
+        // The next one starts from snapshots the last one already had, and draws only one.
+        let second = try fade(at: 13.25)
+        #expect(abs(second.beginTime - 1013) < 0.001)
+        let old = try #require(first.values), new = try #require(second.values)
+        #expect(new.count == 4)
+        for (a, b) in zip(old.dropFirst(), new) { #expect(a as AnyObject === b as AnyObject) }
+    }
+
+    @MainActor @Test func aPausedMeshHoldsOneSnapshot() {
+        let drift = MeshDrift(layer: CALayer())
+        drift.update(colors: MeshBackdrop.night, isRunning: true)
+        drift.isOnScreen = true
+        #expect(drift.layer.animation(forKey: "drift") != nil)
+        #expect(drift.isTicking)
+        drift.update(colors: MeshBackdrop.night, isRunning: false)
+        #expect(drift.layer.contents != nil)
+        #expect(drift.layer.animation(forKey: "drift") == nil)
+        #expect(!drift.isTicking)
+        drift.update(colors: MeshBackdrop.night, isRunning: true)
+        #expect(drift.isTicking)
+        drift.isOnScreen = false
+        #expect(!drift.isTicking)
     }
 
     @Test func theDotsHoldStillWhileThePlayerIsDown() {
