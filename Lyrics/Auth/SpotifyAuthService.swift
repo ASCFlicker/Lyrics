@@ -75,6 +75,13 @@ final class SpotifyAuthService: NSObject, ObservableObject {
     }
 
     override private convenience init() {
+        #if DEBUG
+        // The offline demo has its own player and never needs the listener's credentials.
+        if DemoSong.isActive {
+            self.init(storage: SignedOutStorage())
+            return
+        }
+        #endif
         // Views constructed in unit tests can initialize the singleton even without a root view.
         if LyricsApp.isHostingTests {
             self.init(storage: SignedOutStorage())

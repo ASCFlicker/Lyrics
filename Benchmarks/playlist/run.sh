@@ -1,6 +1,6 @@
 #!/bin/bash
 # Run from repo root. Pass a git revision to benchmark its PlaylistPageModel with the same fixtures.
-#   bash Benchmarks/playlist/run.sh HEAD^
+#   bash Benchmarks/playlist/run.sh c5d8621
 #   bash Benchmarks/playlist/run.sh
 set -eu
 work=$(mktemp -d)
