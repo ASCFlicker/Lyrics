@@ -172,12 +172,40 @@ final class LayerLookView: NSView {
         hosting.sceneBridgingOptions = []
         (hosting.view as? NSHostingView<AnyView>)?.safeAreaRegions = []
         wantsLayer = true
-        addSubview(hosting.view)
+        // `layout` has it in its place. The constraints it would get for that instead have SwiftUI take the line's
+        // size for another, and lay out the whole list again.
+        hosting.view.translatesAutoresizingMaskIntoConstraints = false
     }
 
     required init?(coder: NSCoder) { nil }
 
     override var isFlipped: Bool { true }
+
+    /// The content is in the window. That takes much of the time a song's lines need to come up, so the ones far
+    /// from what's on screen get theirs a moment later. See `LayerFiller`.
+    var isFilled: Bool { hosting.view.superview != nil }
+
+    func fill() {
+        guard !isFilled else { return }
+        addSubview(hosting.view)
+        needsLayout = true
+    }
+
+    /// How far it is from what's seen of the list, or was before the list went on by `way`, in screenfuls.
+    /// Nil outside of a list.
+    func distance(along way: CGFloat = 0) -> CGFloat? {
+        guard let clip = enclosingScrollView?.contentView else { return nil }
+        let frame = convert(bounds, to: clip), seen = clip.bounds.union(clip.bounds.offsetBy(dx: 0, dy: -way))
+        return max(seen.minY - frame.maxY, frame.minY - seen.maxY, 0) / max(clip.bounds.height, 1)
+    }
+
+    /// Whether it may be seen before `LayerFiller` gets to it.
+    func isNear(along way: CGFloat = 0) -> Bool { distance(along: way).map { $0 < 1 } ?? true }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if !isFilled { needsLayout = true }
+    }
 
     // The view around it hears of clicks, and tells VoiceOver what's here.
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
@@ -186,6 +214,8 @@ final class LayerLookView: NSView {
 
     override func layout() {
         super.layout()
+        // Only now does it have its place.
+        if !isFilled { isNear() ? fill() : LayerFiller.shared.add(self) }
         let old = hosting.view.frame.size, new = bounds.size
         guard old != new else { return }
         hosting.view.frame = bounds
@@ -244,6 +274,68 @@ final class LayerLookView: NSView {
         CATransaction.setDisableActions(true)
         change()
         CATransaction.commit()
+    }
+}
+
+/// Fills the lines that were too far off to be seen as the song came up: a few at a time, or at once where the
+/// list goes near them first.
+@MainActor
+final class LayerFiller {
+    static let shared = LayerFiller()
+
+    private struct Waiting { weak var view: LayerLookView? }
+
+    private var waiting: [Waiting] = []
+    private var scrolls: Any?
+    private var filling: Task<Void, Never>?
+
+    var isEmpty: Bool { waiting.isEmpty }
+
+    func add(_ view: LayerLookView) {
+        guard !waiting.contains(where: { $0.view === view }) else { return }
+        waiting.append(Waiting(view: view))
+        view.enclosingScrollView?.contentView.postsBoundsChangedNotifications = true
+        // Told of as the list goes there, before that's drawn.
+        scrolls = scrolls ?? NotificationCenter.default.addObserver(
+            forName: NSView.boundsDidChangeNotification, object: nil, queue: nil
+        ) { [weak self] note in
+            MainActor.assumeIsolated { self?.fillNear((note.object as? NSClipView)?.enclosingScrollView) }
+        }
+        filling = filling ?? Task { [weak self] in
+            while let self, !waiting.isEmpty {
+                try? await Task.sleep(for: .milliseconds(24))
+                fillNext()
+            }
+            self?.end()
+        }
+    }
+
+    /// The ones near what's seen of the list, or near `way`, which it glides along to get there.
+    func fillNear(_ list: NSScrollView?, along way: CGFloat = 0) {
+        guard !isEmpty, let list else { return }
+        fill { $0.enclosingScrollView === list && $0.isNear(along: way) }
+    }
+
+    /// The nearest ones, in much less than a frame's time.
+    private func fillNext() {
+        waiting.removeAll { $0.view?.window == nil || $0.view?.isFilled == true }
+        let next = waiting.compactMap(\.view).map { ($0, $0.distance() ?? 0) }.sorted { $0.1 < $1.1 }.prefix(3).map(\.0)
+        fill { view in next.contains { $0 === view } }
+    }
+
+    private func fill(_ isNext: (LayerLookView) -> Bool) {
+        waiting.removeAll { waiting in
+            guard let view = waiting.view else { return true }
+            guard isNext(view) else { return false }
+            view.fill()
+            return true
+        }
+    }
+
+    private func end() {
+        filling = nil
+        if let scrolls { NotificationCenter.default.removeObserver(scrolls) }
+        scrolls = nil
     }
 }
 #endif

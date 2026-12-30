@@ -108,6 +108,63 @@ struct LayerLookTests {
         #expect(scale.beginTime > 0)
     }
 
+    // MARK: In a list
+
+    /// Rows of 100 in a list that shows three of them.
+    private func makeList(rows: Int) -> (NSWindow, NSScrollView, [LayerLookView]) {
+        let size = CGSize(width: 200, height: 300)
+        let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let list = NSScrollView(frame: CGRect(origin: .zero, size: size)), content = Flipped(frame: CGRect(x: 0, y: 0, width: 200, height: rows * 100))
+        list.documentView = content
+        window.contentView?.wantsLayer = true
+        window.contentView?.addSubview(list)
+        let views = (0..<rows).map { row in
+            let view = LayerLookView(hosting: NSHostingController(rootView: AnyView(Text("Porch light \(row)"))))
+            view.frame = CGRect(x: 0, y: row * 100, width: 200, height: 100)
+            content.addSubview(view)
+            return view
+        }
+        window.contentView?.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+        return (window, list, views)
+    }
+
+    private final class Flipped: NSView { override var isFlipped: Bool { true } }
+
+    private func filled(_ views: [LayerLookView]) -> [Int] { views.indices.filter { views[$0].isFilled } }
+
+    @Test func linesFarOffAreFilledBeforeTheListGetsThere() {
+        let (window, list, views) = makeList(rows: 60)
+        defer { window.close() }
+        #expect(filled(views) == Array(0..<6))
+        // In the same pass, so that none is seen empty.
+        list.contentView.setBoundsOrigin(CGPoint(x: 0, y: 3000))
+        #expect(filled(views) == Array(0..<6) + Array(27..<36))
+        window.contentView?.layoutSubtreeIfNeeded()
+        #expect(views[30].hosting.view.frame == views[30].bounds)
+    }
+
+    /// The list is there at once, but is seen going past the lines on the way.
+    @Test func linesThatAGlidePassesAreFilled() throws {
+        let (window, list, views) = makeList(rows: 60)
+        defer { window.close() }
+        let glide = ScrollGlide()
+        glide.attach(to: list)
+        try #require(glide.isReady)
+        glide.jump(by: 3000, Spring(response: 0.6, dampingRatio: 0.9)) { list.contentView.setBoundsOrigin(CGPoint(x: 0, y: 3000)) }
+        #expect(filled(views) == Array(0..<36))
+    }
+
+    @Test func allTheLinesAreFilledInTheEnd() async throws {
+        let (window, _, views) = makeList(rows: 30)
+        defer { window.close() }
+        for _ in 0..<200 where filled(views).count < 30 { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(filled(views).count == 30)
+        window.contentView?.layoutSubtreeIfNeeded()
+        #expect(views.allSatisfy { $0.hosting.view.frame == $0.bounds })
+    }
+
     // MARK: In SwiftUI
 
     private final class Stage: ObservableObject {

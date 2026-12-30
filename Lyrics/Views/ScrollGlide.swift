@@ -141,6 +141,7 @@ final class ScrollGlide {
         guard let pending, let layer, change / pending.distance > 0.5 else { return }
         self.pending = nil
         guard .now < pending.deadline else { return }
+        LayerFiller.shared.fillNear(scroller, along: change)
         let key = "glide \(jumps)"
         keys = keys.filter { layer.animation(forKey: $0) != nil } + [key]
         layer.add(Self.animation(from: -change, spring: pending.spring), forKey: key)
