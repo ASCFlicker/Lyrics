@@ -191,9 +191,10 @@ struct ArtworkView<Placeholder: View>: View {
         cache ?? .shared
     }
 
-    init(image: PlatformImage?, cornerRadius: CGFloat = PlayerStyle.coverRadius) where Placeholder == ArtworkPlaceholder {
+    init(image: PlatformImage?, cornerRadius: CGFloat = PlayerStyle.coverRadius, hasShadow: Bool = true) where Placeholder == ArtworkPlaceholder {
         self.image = image
         self.cornerRadius = cornerRadius
+        self.hasShadow = hasShadow
         placeholder = { ArtworkPlaceholder(symbol: "music.note") }
     }
 

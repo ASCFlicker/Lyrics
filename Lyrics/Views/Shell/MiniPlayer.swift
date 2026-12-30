@@ -126,16 +126,7 @@ struct MiniPlayer: View {
     private func cover(_ track: Track) -> some View {
         switch Self.coverSource(for: track, artwork: artwork) {
         case .image(let image):
-            // Drawn directly rather than ArtworkView(image:) to avoid its default drop shadow.
-            Color.clear
-                .overlay {
-                    Image(platformImage: image)
-                        .resizable()
-                        .interpolation(.high)
-                        .scaledToFill()
-                }
-                .clipShape(.rect(cornerRadius: PlayerStyle.thumbnailRadius))
-                .accessibilityHidden(true)
+            ArtworkView(image: image, cornerRadius: PlayerStyle.thumbnailRadius, hasShadow: false)
         case .url(let url, let cache):
             ArtworkView(url: url, cornerRadius: PlayerStyle.thumbnailRadius, cache: cache, tries: .max) {
                 ArtworkPlaceholder(symbol: "music.note")

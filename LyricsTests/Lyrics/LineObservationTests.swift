@@ -77,6 +77,8 @@ struct LineObservationTests {
         var currentOnly = 0
         var breakOnly = 0
         var both = 0
+        var shownLine = 0
+        var shownPosition = 0
     }
 
     private struct UnrelatedView: View {
@@ -97,8 +99,53 @@ struct LineObservationTests {
         let counts: ViewCounts
         var body: some View {
             let _ = (counts.currentOnly += 1)
+            let _ = (counts.shownLine = coordinator.current.lowerBound)
             Text("\(coordinator.current.lowerBound)")
         }
+    }
+
+    private struct PositionView: View {
+        @ObservedObject var clock: PlaybackClock
+        let counts: ViewCounts
+
+        var body: some View {
+            let _ = (counts.shownPosition = clock.progressMs)
+            Text("\(clock.progressMs)")
+        }
+    }
+
+    @Test func hiddenSongAdvancesAndViewsCatchUpWithoutAnotherTick() async {
+        let counts = ViewCounts()
+        let clock = PlaybackClock()
+        let window = await HostedWindow(size: CGSize(width: 200, height: 120)) {
+            VStack {
+                CurrentView(coordinator: coordinator, counts: counts)
+                PositionView(clock: clock, counts: counts)
+            }
+        }
+        defer { window.close() }
+        let lines = (0..<12).map { LyricLine(id: $0, time: Double($0) * 3.5, text: "Line") }
+        let initial = counts.currentOnly
+        clock.setInSight(false)
+        coordinator.setInSight(false)
+        for tick in 1...105 {
+            clock.update(tick * 200)
+            let sung = PlaybackCoordinator.sungLines(at: clock.progressMs, in: lines)
+            coordinator.update(current: sung, instrumentalBreak: nil)
+        }
+        await window.settle()
+        #expect(clock.progressMs == 21_000)
+        #expect(coordinator.current == 6..<7)
+        #expect(counts.currentOnly == initial)
+        #expect(counts.shownLine == 0)
+        #expect(counts.shownPosition == 0)
+
+        coordinator.setInSight(true)
+        clock.setInSight(true)
+        await window.settle()
+        #expect(counts.currentOnly == initial + 1)
+        #expect(counts.shownLine == 6)
+        #expect(counts.shownPosition == 21_000)
     }
 
     private struct BreakView: View {

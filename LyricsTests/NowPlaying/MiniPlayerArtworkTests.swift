@@ -127,11 +127,7 @@ struct MiniPlayerArtworkTests {
 
     @Test func neverReusesPreviousTracksArtDuringGracePeriod() async throws {
         let oldArt = try makeImage(gray: 0.9)
-        let artwork = NowPlayingArtwork(fetch: { url in
-            url == largeURL ? oldArt : nil
-        }, sleep: { _ in
-            await withCheckedContinuation { (_: CheckedContinuation<Void, Never>) in }
-        })
+        let artwork = NowPlayingArtwork(fetch: { _ in oldArt })
         await artwork.load(largeURL)
         #expect(artwork.image === oldArt)
 
