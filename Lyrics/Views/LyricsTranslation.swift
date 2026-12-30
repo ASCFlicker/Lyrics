@@ -15,6 +15,15 @@ struct TranslatedLyrics: Equatable {
     var failed = false
     /// The exact input that produced the live lines shared with floating lyrics.
     var input: LyricsTranslation.Input?
+
+    /// Resolve every occurrence in one publication, even when the translation is hidden.
+    mutating func apply(_ translation: String, for text: String, to lineIDs: [Int]) {
+        let visible = translation.caseInsensitiveCompare(text) == .orderedSame ? nil : translation
+        for id in lineIDs {
+            pending.remove(id)
+            lines[id] = visible
+        }
+    }
 }
 
 enum LyricsTranslation {
@@ -222,6 +231,15 @@ enum LyricsTranslation {
         /// The distinct texts to translate, as `key(_:)` gives them.
         var texts: Set<String> {
             Set(lines.map { LyricsTranslation.key($0.text) })
+        }
+
+        /// One request can cover repeated lines, but only within this language.
+        var lineIDsByText: [String: [Int]] {
+            var ids: [String: [Int]] = [:]
+            for line in lines {
+                ids[LyricsTranslation.key(line.text), default: []].append(line.id)
+            }
+            return ids
         }
     }
 
@@ -524,9 +542,11 @@ struct LyricsTranslationModifier: ViewModifier {
         let group = groups[groupIndex]
         let key = LyricsTranslation.cacheKey(source: group.source, model: model)
         let generation = generation
-        let groupTexts = group.texts
+        let lineIDs = group.lineIDsByText
         // Start a line early, so the one just sung (still on screen) is included.
-        let texts = LyricsTranslation.texts(in: lines, from: currentIndex - 1).filter { groupTexts.contains($0) && translations[group.language]?[$0] == nil }
+        let texts = LyricsTranslation.texts(in: lines, from: currentIndex - 1).filter {
+            lineIDs[$0] != nil && translations[group.language]?[$0] == nil
+        }
         guard !texts.isEmpty else {
             startGroup(from: groupIndex + 1, model: model, trackID: trackID)
             return
@@ -547,9 +567,11 @@ struct LyricsTranslationModifier: ViewModifier {
             for try await response in session.translate(batch: requests) {
                 guard generation == self.generation else { break }
                 guard let index = response.clientIdentifier.flatMap(Int.init), texts.indices.contains(index) else { continue }
-                fresh[texts[index]] = response.targetText
-                translations[group.language, default: [:]][texts[index]] = response.targetText
-                show(trackID: trackID)
+                let text = texts[index]
+                guard let ids = lineIDs[text] else { continue }
+                fresh[text] = response.targetText
+                translations[group.language, default: [:]][text] = response.targetText
+                translated.apply(response.targetText, for: text, to: ids)
                 watchForStall(in: groupIndex, model: model, trackID: trackID)
             }
         } catch {
