@@ -949,7 +949,9 @@ private struct LyricLineView: View {
             }
         }
         .animation(.easeOut(duration: 0.35), value: translated)
-        .foregroundStyle(color.opacity(isPulled ? 1 : look.opacity))
+        .foregroundStyle(color)
+        // Of the whole line, not in its color, which would have its text drawn again for every frame of the change.
+        .opacity(isPulled ? 1 : look.opacity)
         // Bright at once under a finger on the progress bar, or the lines that a quick one passes never would be.
         .animation(isScrubbing && offset == 0 ? .linear(duration: 0.02) : Self.animation(isScrubbing: isScrubbing), value: offset)
         .animation(.easeOut(duration: 0.3), value: isKept)
