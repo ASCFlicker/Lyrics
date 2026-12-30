@@ -1001,13 +1001,17 @@ private struct LyricLineView: View {
         }
         // It glows on its own, and only while it's in sight, which the words' own view wouldn't hear of.
         .overlay(alignment: .bottomLeading) {
-            ZStack(alignment: .bottomLeading) {
-                if translated == nil, isTranslating { shimmer.transition(.opacity) }
+            ZStack {
+                if translated == nil, isTranslating {
+                    // Only here, as SwiftUI goes through every frame of an animation, even of nothing.
+                    shimmer
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                        .scaleEffect(scale, anchor: scaleAnchor)
+                        .animation(Self.animation(isScrubbing: isScrubbing), value: offset)
+                        .transition(.opacity)
+                }
             }
             .animation(.easeOut(duration: 0.35), value: translated)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
-            .scaleEffect(scale, anchor: scaleAnchor)
-            .animation(Self.animation(isScrubbing: isScrubbing), value: offset)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
