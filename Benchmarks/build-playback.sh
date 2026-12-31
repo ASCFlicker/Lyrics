@@ -38,6 +38,11 @@ insert("Lyrics/App/DemoSong.swift", "static let introMs = 6_000",
 insert("Lyrics/Spotify/SpotifyPlayerService.swift", "let progress = self.interpolatedProgressMs", r"""
     let progress = self.interpolatedProgressMs
     if progress >= 6000 {
+        // In front of other windows, without taking the keyboard from the app that has it.
+        if CommandLine.arguments.contains("-OnTop"), let window = NSApp.windows.first(where: { !($0 is NSPanel) && $0.canBecomeMain }), window.level != .floating {
+            window.level = .floating
+            window.orderFrontRegardless()
+        }
         // Always record actual occlusion, even when exercising the rendering code offscreen.
         let marker = MainWindow.isInSight(among: NSApp.windows) ? "demo-visible" : "demo-hidden"
         let line = PlaybackCoordinator.shared.current.lowerBound

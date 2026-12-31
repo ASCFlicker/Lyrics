@@ -69,7 +69,7 @@ struct Course {
 
 /// Has the render server fade and scale `content`, which the app would otherwise do again for every frame.
 /// `content` is built again only as `id` changes, or the environment that text goes by.
-struct LayerLook<Content: View, ID: Equatable, Moment: Equatable>: View {
+struct LayerLook<Content: View, ID: Equatable & Sendable, Moment: Equatable>: View {
     let look: StepBack
     let moment: Moment
     /// How another look that comes with another moment is moved to. Any other is there at once.
@@ -103,7 +103,7 @@ private final class LayerPlace {
 }
 
 /// The content of a `LayerLook`, which is the same however far it has stepped back.
-private struct LayeredContent<Content: View, ID: Equatable>: View, Equatable {
+private struct LayeredContent<Content: View, ID: Equatable & Sendable>: View, Equatable {
     let place: LayerPlace
     /// The look it comes with.
     let first: (look: StepBack, isMirrored: Bool)
@@ -118,7 +118,7 @@ private struct LayeredContent<Content: View, ID: Equatable>: View, Equatable {
     }
 }
 
-private struct LayerHost<Content: View, ID: Equatable>: NSViewRepresentable {
+private struct LayerHost<Content: View, ID: Equatable & Sendable>: NSViewRepresentable {
     let place: LayerPlace
     let first: (look: StepBack, isMirrored: Bool)
     let id: ID

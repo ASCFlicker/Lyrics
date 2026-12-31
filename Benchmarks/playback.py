@@ -40,6 +40,8 @@ def measure(app, wash=False, visibility=None, exercise=False):
     if wash and not visibility:
         visibility = "visible"
     args = [executable, "-DemoSong"] + (["-DemoWash"] if wash else []) + (["-ExerciseRenderer"] if exercise else [])
+    if visibility == "visible":
+        args.append("-OnTop")
     with tempfile.TemporaryFile() as log:
         process = subprocess.Popen(args, stderr=log if visibility else None)
         try:

@@ -89,7 +89,7 @@ final class ScrollGlide {
     func letClickThrough() {
         let remaining = remaining
         guard abs(remaining) > 0.5, let scroller, let layer else { return }
-        let going = keys.compactMap { key in layer.animation(forKey: key).map { (key, $0) } }
+        nonisolated(unsafe) let going = keys.compactMap { key in layer.animation(forKey: key).map { (key, $0) } }
         let end = y
         settle()
         let seen = y, turn = turn
@@ -98,9 +98,9 @@ final class ScrollGlide {
             root.needsLayout = true
             root.layoutSubtreeIfNeeded()
         }
-        RunLoop.main.perform(inModes: [.common]) { [weak self, weak layer] in
+        RunLoop.main.perform(inModes: [.common]) { [weak self] in
             MainActor.assumeIsolated {
-                guard let self, let layer, self.turn == turn, abs(self.y - seen) < 0.5 else { return }
+                guard let self, let layer = self.layer, self.turn == turn, abs(self.y - seen) < 0.5 else { return }
                 self.move(by: end - self.y)
                 for (key, animation) in going { layer.add(animation, forKey: key) }
                 self.keys = going.map(\.0)

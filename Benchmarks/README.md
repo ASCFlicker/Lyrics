@@ -1,8 +1,72 @@
 # Lyrics runtime measurements
 
-The starting revision is `c5d8621`. Each round identifies its control. The changes are on `perf/runtime`. Measurements used synthetic data on an Apple M2 Pro with Xcode 27.3. No requests went to music services. These workloads have different units and frequencies, so their speedups cannot be added or multiplied.
+The starting revision is `c5d8621`. Each round identifies its control. The changes are on `perf/runtime`, and the fourth pass's on `perf/visible-rows`. Measurements used synthetic data on an Apple M2 Pro with Xcode 27.3. No requests went to music services. These workloads have different units and frequencies, so their speedups cannot be added or multiplied.
 
 The combined macOS test run passed across 112 suites. Swift Testing reported 1,225 tests and marked the opt-in cover transition benchmark skipped. The benchmark was measured separately. Xcode could not acquire a system sleep assertion, so the macOS bundle was built with `build-for-testing` and run directly with Swift Testing. The arm64 iOS Simulator test build also succeeded. No iOS runtime measurements were taken.
+
+## Fourth pass on visible playback
+
+With its window **really visible**, the Mac app now needs about **a tenth of the CPU time** it did while a song plays over a still background. The control is `c5d8621`, the app before any of these passes. The updated build is `60f1bc8`. Later commits in this pass change tests, benchmarks and an injectable clock for tests.
+
+| Visible Mac window, median | Before | After | Ratio |
+|---|---:|---:|---:|
+| Still background, app CPU, % of one core | 26.5 | 2.5 | 10.8× |
+| Still background, cycles per second | 781 M | 62 M | 12.7× |
+| Still background, instructions per second | 2,507 M | 94 M | 26.7× |
+| Still background, app energy | 617 mW | 30 mW | 20.9× |
+| Moving background, app CPU, % of one core | 28.9 | 11.9 | 2.4× |
+| Moving background, cycles per second | 828 M | 273 M | 3.0× |
+| Moving background, instructions per second | 2,575 M | 337 M | 7.6× |
+| Moving background, app energy | 642 mW | 104 mW | 6.2× |
+
+Four pairs for the still background and two for the moving one, in AB, BA order, on an unlocked Mac with the display on. The window was visible at all 160 checks and hidden at none. Each sample skips the first 7 or 8 seconds and lasts 12 or 14. The app's work didn't move to the system: WindowServer went from about 44% to 29% of a core over the still background and from 44% to 41% over the moving one, against 22–25% without the app. GPU use went from 35% to 28% and from 40% to 36%, against 26–28% without it. The still background is a synthetic wash of the kind a loaded cover gives. The moving one is only there without a cover, and is drawn by the app at its original 30 frames per second.
+
+On an iPhone 18 Pro **simulator** with the app in front, over the moving background, process CPU went from 21.6 and 22.6% to 10.1 and 10.6% of a core (`Benchmarks/build-simulator.sh`, two pairs). There are no numbers from a real iPhone.
+
+### What changed
+
+- **Lyric rows (Mac).** Core Animation fades and scales the lines (`LayerLook`) and glides the list to the next one (`ScrollGlide`), so the app draws no frames in between. A line change no longer lays the list out again. Only lines within 1.5 screenfuls hold their text views.
+- **Progress bar, times (Mac) and instrumental dots.** Layers follow the playback clock themselves. A SwiftUI update of any of them would go through the whole window.
+- **Playing bars** move in Core Animation, in the original two waves.
+- **iPhone** scrolling, line changes and times are drawn as before. Its bar, dots and playing bars use layers.
+
+### What it looks like
+
+Nothing here is meant to be seen. Captures of the visible Mac window from both builds, once a line had settled, differ by at most 7 of 255 in the lyrics. The only other difference was how far along the progress bar was. Recordings of both on the simulator go through the same lines, fades and dots. Two experiments were dropped for looking or feeling different: a mesh moved as a snapshot, and gliding on the iPhone, where touches would land on lines where they were going to be.
+
+### What got slower
+
+A song's lyrics take slightly longer to change on the Mac. Medians with the window visible, both builds running at the same time:
+
+| Longest update, ms | Before | After |
+|---|---:|---:|
+| 33 lines go away | 18.0 | 21.2 |
+| 33 lines come up | 45.8 | 53.7 |
+| The update after that | 8.1 | 4.4 |
+| 99 lines go away | 28.5 | 30.5 |
+| 99 lines come up | 102.3 | 98.1 |
+
+That's about 7 ms more per song at 33 lines, from the AppKit view that SwiftUI puts around each line. Drawing distant lines without one until they're near avoided some of it, and cost more while playing.
+
+### Not covered
+
+Scrolling, tapping and scrubbing by touch in the simulator: the touch runner couldn't start. The unit tests cover scrubbing the bar. Streaming, artwork loading and Spotify requests aren't part of the demo.
+
+The Mac suite, 1,283 tests in 116 suites, passed six times out of six. Two tests that raced the clock were made deterministic. Another few gave up after two seconds, which a full run can keep the main thread busy for.
+
+### Repeat it
+
+```bash
+set -eo pipefail
+dir=$(mktemp -d)
+bash Benchmarks/build-playback.sh c5d8621 "$dir/before"
+bash Benchmarks/build-playback.sh HEAD "$dir/after"
+apps=("$dir"/{before,after}/build/Build/Products/Release/Lyrics.app)
+python3 Benchmarks/playback.py --visibility visible --wash "${apps[@]}"
+python3 Benchmarks/playback.py --visibility visible "${apps[@]}"
+```
+
+With `--visibility visible` the demo's window stays in front of the others. Keep the Mac unlocked and the display on.
 
 ## Third pass on hidden Mac playback and lyric updates
 
@@ -124,7 +188,7 @@ Short search lists had a small timing cost and unchanged request counts. The lon
 
 Run the paired model benchmarks with `bash Benchmarks/<name>/run.sh c5d8621` and then without the revision, for `paging`, `playlist`, `floating`, `kept-lines` and `netease`. Run `bash Benchmarks/pip-visibility/run.sh` for simulated scheduling. The shimmer harness accepts `REV=c5d8621` for the control. The progress harness reads the current checkout and accepts `mini` and `wide`. The opt-in tests in CoverFlightTests and SearchCategoryLikeTests describe their launch flags.
 
-`bash Benchmarks/mesh/run.sh` renders the production mesh offscreen over its whole drift and reports how much it changes from one frame to the next at several rates. Going from 30 to 15 frames a second takes the 99th percentile color step from 0.27 to 0.37 ΔE76 on the login palette and from 0.22 to 0.23 on the player's. It doesn't measure CPU or replace looking at the drift on a display.
+`bash Benchmarks/mesh/run.sh` renders the production mesh offscreen over its whole drift and reports how much it changes from one frame to the next at several rates. The app is back at 30 frames a second. Going from 30 to 15 would take the 99th percentile color step from 0.27 to 0.37 ΔE76 on the login palette and from 0.22 to 0.23 on the player's. It doesn't measure CPU or replace looking at the drift on a display.
 
 ## Change notifications from player polls
 
