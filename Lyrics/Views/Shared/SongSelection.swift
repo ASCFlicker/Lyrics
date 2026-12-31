@@ -264,42 +264,49 @@ struct SongCue: View {
 
 /// Geometry and precomputed seamless wave keyframes for `PlayingBars`.
 enum PlayingBarsModel {
+    /// One of a bar's two waves, over one turn (`keyframes.first == keyframes.last`), as fractions of the height.
+    struct Wave: Sendable {
+        let period: TimeInterval
+        let keyframes: [Double]
+
+        init(speed: Double, height: (TimeInterval) -> Double) {
+            let period = 2 * .pi / speed
+            self.period = period
+            let turn = (0..<stepsPerTurn).map { height(Double($0) / Double(stepsPerTurn) * period) }
+            keyframes = turn + [turn[0]]
+        }
+    }
+
     struct Spec: Sendable {
         let still: Double
         let speed: Double
-        let period: TimeInterval
-        /// Normalized height fractions over one seamless period (`keyframes.first == keyframes.last`).
-        let keyframes: [Double]
+        /// Around the middle height, and what's added to it. Together they come round only every few minutes.
+        let wave: Wave
+        let added: Wave
 
+        init(still: Double, speed: Double) {
+            self.still = still
+            self.speed = speed
+            wave = Wave(speed: speed) { middle + swing * 0.6 * sin($0 * speed + still * 9) }
+            added = Wave(speed: speed * secondaryRatio) { swing * 0.4 * sin($0 * speed * secondaryRatio + still * 4) }
+        }
+
+        /// Two waves out of step, so it doesn't look like a machine.
         func fraction(at time: TimeInterval) -> Double {
-            PlayingBarsModel.heightFraction(still: still, speed: speed, at: time)
+            let wave = sin(time * speed + still * 9) * 0.6 + sin(time * speed * secondaryRatio + still * 4) * 0.4
+            return middle + swing * wave
         }
     }
 
     static let spacingFraction: CGFloat = 0.12
     static let pausedFraction: Double = 0.22
+    static let middle: Double = 0.62
+    static let swing: Double = 0.38
     static let transitionDuration: CFTimeInterval = 0.25
-    /// Exact 2:5 ratio keeps the two-wave feel while giving each bar a seamless loop (3.8–5.9 s).
-    static let secondaryRatio: Double = 0.4
-    static let stepsPerLoop = 80
+    static let secondaryRatio: Double = 0.47
+    static let stepsPerTurn = 48
 
-    static let specs: [Spec] = [
-        (0.5, 7.1), (1.0, 5.3), (0.65, 8.3), (0.85, 6.2)
-    ].map { still, speed in
-        let period = (10.0 * .pi) / speed
-        var keyframes = (0..<stepsPerLoop).map { step in
-            let time = (Double(step) / Double(stepsPerLoop)) * period
-            return heightFraction(still: still, speed: speed, at: time)
-        }
-        keyframes.append(keyframes[0])
-        return Spec(still: still, speed: speed, period: period, keyframes: keyframes)
-    }
-
-    static func heightFraction(still: Double, speed: Double, at time: TimeInterval) -> Double {
-        // Two waves out of step, so it doesn't look like a machine.
-        let wave = sin(time * speed + still * 9) * 0.6 + sin(time * speed * secondaryRatio + still * 4) * 0.4
-        return 0.62 + 0.38 * wave
-    }
+    static let specs = [Spec(still: 0.5, speed: 7.1), Spec(still: 1, speed: 5.3), Spec(still: 0.65, speed: 8.3), Spec(still: 0.85, speed: 6.2)]
 
     static func heightFraction(bar index: Int, at time: TimeInterval, isPlaying: Bool, reduceMotion: Bool) -> Double {
         guard isPlaying else { return pausedFraction }
@@ -334,6 +341,7 @@ enum PlayingBarsModel {
 @MainActor
 final class PlayingBarsLayerController {
     static let waveKey = "wave"
+    static let addedKey = "added"
     static let transitionKey = "transition"
 
     let bars: [CALayer]
@@ -422,13 +430,13 @@ final class PlayingBarsLayerController {
         for (index, bar) in bars.enumerated() {
             let fromHeight = bar.presentation()?.bounds.height ?? bar.bounds.height
             bar.removeAnimation(forKey: Self.waveKey)
+            bar.removeAnimation(forKey: Self.addedKey)
             bar.removeAnimation(forKey: Self.transitionKey)
 
             if isPlaying && !reduceMotion {
                 let spec = PlayingBarsModel.specs[index]
                 let waveStart = animated ? now + duration : now
-                let offset = PlayingBarsModel.phaseOffset(at: waveStart, period: spec.period)
-                let targetHeight = containerHeight * CGFloat(spec.fraction(at: offset))
+                let targetHeight = containerHeight * CGFloat(spec.fraction(at: waveStart))
                 bar.bounds.size.height = targetHeight
 
                 if animated && abs(fromHeight - targetHeight) > 0.01 {
@@ -440,17 +448,20 @@ final class PlayingBarsLayerController {
                     bar.add(transition, forKey: Self.transitionKey)
                 }
 
-                let wave = CAKeyframeAnimation(keyPath: "bounds.size.height")
-                wave.values = spec.keyframes.map { containerHeight * CGFloat($0) }
-                wave.duration = spec.period
-                wave.repeatCount = .infinity
-                wave.isRemovedOnCompletion = false
-                wave.calculationMode = .linear
-                // Slow enough for no more, or a display that can would be kept at its fastest.
-                wave.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 30, preferred: 30)
-                wave.timeOffset = offset
-                wave.beginTime = animated ? mediaTime + duration : mediaTime
-                bar.add(wave, forKey: Self.waveKey)
+                for (key, wave) in [(Self.waveKey, spec.wave), (Self.addedKey, spec.added)] {
+                    let animation = CAKeyframeAnimation(keyPath: "bounds.size.height")
+                    animation.values = wave.keyframes.map { containerHeight * CGFloat($0) }
+                    animation.duration = wave.period
+                    animation.repeatCount = .infinity
+                    animation.isRemovedOnCompletion = false
+                    animation.calculationMode = .linear
+                    animation.isAdditive = key == Self.addedKey
+                    // Slow enough for no more, or a display that can would be kept at its fastest.
+                    animation.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 30, preferred: 30)
+                    animation.timeOffset = PlayingBarsModel.phaseOffset(at: waveStart, period: wave.period)
+                    animation.beginTime = animated ? mediaTime + duration : mediaTime
+                    bar.add(animation, forKey: key)
+                }
             } else {
                 let fraction = PlayingBarsModel.heightFraction(
                     bar: index, at: now, isPlaying: isPlaying, reduceMotion: reduceMotion

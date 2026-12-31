@@ -44,7 +44,7 @@ private struct CanvasBars: View {
             let barWidth = (size.width - spacing * 3) / 4
             for index in 0..<4 {
                 let spec = PlayingBarsModel.specs[index]
-                let fraction = PlayingBarsModel.heightFraction(still: spec.still, speed: spec.speed, at: time)
+                let fraction = spec.fraction(at: time)
                 let barHeight = size.height * CGFloat(fraction)
                 let rect = CGRect(
                     x: CGFloat(index) * (barWidth + spacing),
@@ -197,15 +197,15 @@ private func verifyControllerBehavior() {
     controller.layout(size: initial, now: 10, mediaTime: 100)
     for (index, bar) in controller.bars.enumerated() {
         let spec = PlayingBarsModel.specs[index]
-        precondition(spec.keyframes.first == spec.keyframes.last)
-        precondition(spec.keyframes.allSatisfy { $0 >= 0.23 && $0 <= 1.0 })
+        precondition(spec.wave.keyframes.first == spec.wave.keyframes.last)
+        precondition(spec.wave.keyframes.allSatisfy { $0 >= 0.23 && $0 <= 1.0 })
         let wave = bar.animation(forKey: PlayingBarsLayerController.waveKey) as! CAKeyframeAnimation
         precondition(wave.keyPath == "bounds.size.height")
         precondition(wave.repeatCount == .infinity)
         precondition(wave.isRemovedOnCompletion == false)
-        precondition(wave.duration == spec.period)
+        precondition(wave.duration == spec.wave.period)
         precondition(wave.beginTime == 100)
-        precondition(abs(wave.timeOffset - PlayingBarsModel.phaseOffset(at: 10, period: spec.period)) < 1e-9)
+        precondition(abs(wave.timeOffset - PlayingBarsModel.phaseOffset(at: 10, period: spec.wave.period)) < 1e-9)
         precondition(bar.animation(forKey: PlayingBarsLayerController.transitionKey) == nil)
         precondition(abs(bar.cornerRadius - bar.bounds.width * 0.5) < 1e-6)
     }
@@ -221,8 +221,9 @@ private func verifyControllerBehavior() {
     controller.update(isPlaying: true, reduceMotion: false, color: gray, now: 12, mediaTime: 102)
     for (index, bar) in controller.bars.enumerated() {
         let spec = PlayingBarsModel.specs[index]
-        let offset = PlayingBarsModel.phaseOffset(at: 12 + PlayingBarsModel.transitionDuration, period: spec.period)
-        let target = initial.height * CGFloat(spec.fraction(at: offset))
+        let start = 12 + PlayingBarsModel.transitionDuration
+        let offset = PlayingBarsModel.phaseOffset(at: start, period: spec.wave.period)
+        let target = initial.height * CGFloat(spec.fraction(at: start))
         precondition(bar.backgroundColor == gray)
         precondition(abs(bar.bounds.height - target) < 1e-6)
         let ease = bar.animation(forKey: PlayingBarsLayerController.transitionKey) as! CABasicAnimation

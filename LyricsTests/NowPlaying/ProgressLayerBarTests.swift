@@ -20,6 +20,27 @@ struct ProgressLayerBarTests {
     /// Where the played part ends.
     private func end(of view: ProgressLayerView) -> CGFloat { view.fill.frame.maxX }
 
+    #if os(macOS)
+    /// Down, and as soft as the one SwiftUI gives a circle.
+    @Test func theHandlesShadowIsSwiftUIs() async throws {
+        let window = await HostedWindow(size: CGSize(width: 320, height: 100)) {
+            VStack {
+                Circle().fill(.white).frame(width: 12, height: 12).shadow(color: .black.opacity(0.25), radius: 3, y: 1)
+                ProgressLayerBar(clock: clock, durationMs: 100_000, hasHandle: true).frame(height: 24)
+            }
+        }
+        defer { window.close() }
+        func all(in layer: CALayer) -> [CALayer] { [layer] + (layer.sublayers ?? []).flatMap(all) }
+        let view = try #require(window.views(ProgressLayerView.self).first)
+        let root = try #require(window.views(NSView.self).first?.layer)
+        let circle = try #require(all(in: root).first { $0.shadowOpacity > 0 && $0 !== view.handle })
+        #expect(circle.contentsAreFlipped() == view.handle.contentsAreFlipped() && circle.shadowOffset == view.handle.shadowOffset)
+        #expect(circle.shadowRadius == view.handle.shadowRadius)
+        let strength = Float(circle.shadowColor?.alpha ?? 0) * circle.shadowOpacity
+        #expect(abs(strength - view.handle.shadowOpacity) < 0.001)
+    }
+    #endif
+
     @Test func onlyStepsOfAPhysicalPixelGlide() {
         func glide(_ old: Double, _ new: Double, width: CGFloat, scale: CGFloat, isScrubbing: Bool = false) -> TimeInterval? {
             ProgressLayerView.glide(from: old, to: new, width: width, scale: scale, isScrubbing: isScrubbing)

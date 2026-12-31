@@ -306,16 +306,37 @@ struct SongSelectionTests {
                 #expect(abs((paused.minX - prev.maxX) - spacing) < 1e-6)
             }
             let spec = PlayingBarsModel.specs[index]
-            #expect(spec.keyframes.first == spec.keyframes.last)
-            for value in spec.keyframes {
-                #expect(value >= 0.23 && value <= 1.0)
-            }
+            #expect(spec.wave.keyframes.first == spec.wave.keyframes.last && spec.added.keyframes.first == spec.added.keyframes.last)
             #expect(PlayingBarsModel.heightFraction(bar: index, at: 12.3, isPlaying: false, reduceMotion: false) == 0.22)
             #expect(PlayingBarsModel.heightFraction(bar: index, at: 12.3, isPlaying: true, reduceMotion: true) == spec.still)
         }
         #expect(PlayingBarsModel.barFrame(in: .zero, index: 0, heightFraction: 0.5) == .zero)
         let negOffset = PlayingBarsModel.phaseOffset(at: -0.5, period: 4.0)
         #expect(abs(negOffset - 3.5) < 1e-9)
+    }
+
+    /// What the two animations add up to is the height the bars were drawn at when SwiftUI drew each frame of them.
+    @Test func playingBarsMoveAsTheyAlwaysHave() throws {
+        let root = CALayer(), controller = PlayingBarsLayerController(), now = 820_000_000.0
+        controller.attach(to: root)
+        controller.update(isPlaying: true, reduceMotion: false, color: CGColor(gray: 1, alpha: 1), now: now, mediaTime: 100)
+        controller.layout(size: CGSize(width: 20, height: 14), now: now, mediaTime: 100)
+        let bars: [(still: Double, speed: Double)] = [(0.5, 7.1), (1, 5.3), (0.65, 8.3), (0.85, 6.2)]
+        for (bar, layer) in zip(bars, controller.bars) {
+            func value(_ key: String, after seconds: TimeInterval) throws -> Double {
+                let animation = try #require(layer.animation(forKey: key) as? CAKeyframeAnimation)
+                let values = try #require(animation.values as? [CGFloat])
+                let steps = (animation.timeOffset + seconds).truncatingRemainder(dividingBy: animation.duration) / animation.duration * Double(values.count - 1)
+                let step = min(Int(steps), values.count - 2)
+                return values[step] + (values[step + 1] - values[step]) * (steps - Double(step))
+            }
+            for seconds in stride(from: 0, through: 120, by: 0.37) {
+                let time = now + seconds
+                let wave = sin(time * bar.speed + bar.still * 9) * 0.6 + sin(time * bar.speed * 0.47 + bar.still * 4) * 0.4
+                let height = try value(PlayingBarsLayerController.waveKey, after: seconds) + value(PlayingBarsLayerController.addedKey, after: seconds)
+                #expect(abs(height - 14 * (0.62 + 0.38 * wave)) < 0.02)
+            }
+        }
     }
 
     @Test func playingBarsControllerHandlesStatesTransitionsAndResize() throws {
@@ -339,10 +360,12 @@ struct SongSelectionTests {
             #expect(wave.keyPath == "bounds.size.height")
             #expect(wave.repeatCount == .infinity)
             #expect(wave.isRemovedOnCompletion == false)
-            #expect(wave.duration == spec.period)
+            #expect(wave.duration == spec.wave.period && !wave.isAdditive)
+            let added = try #require(bar.animation(forKey: PlayingBarsLayerController.addedKey) as? CAKeyframeAnimation)
+            #expect(added.duration == spec.added.period && added.isAdditive && added.repeatCount == .infinity)
             #expect(wave.preferredFrameRateRange.maximum == 30)
             #expect(wave.beginTime == 100)
-            #expect(abs(wave.timeOffset - PlayingBarsModel.phaseOffset(at: 10, period: spec.period)) < 1e-9)
+            #expect(abs(wave.timeOffset - PlayingBarsModel.phaseOffset(at: 10, period: spec.wave.period)) < 1e-9)
             #expect(bar.animation(forKey: PlayingBarsLayerController.transitionKey) == nil)
             #expect(abs(bar.cornerRadius - bar.bounds.width * 0.5) < 1e-6)
         }
@@ -351,6 +374,7 @@ struct SongSelectionTests {
         controller.update(isPlaying: false, reduceMotion: false, color: white, now: 11, mediaTime: 101)
         for bar in controller.bars {
             #expect(bar.animation(forKey: PlayingBarsLayerController.waveKey) == nil)
+            #expect(bar.animation(forKey: PlayingBarsLayerController.addedKey) == nil)
             #expect(abs(bar.bounds.height - initial.height * 0.22) < 1e-6)
             let ease = try #require(bar.animation(forKey: PlayingBarsLayerController.transitionKey) as? CABasicAnimation)
             #expect(ease.duration == PlayingBarsModel.transitionDuration)
@@ -360,8 +384,8 @@ struct SongSelectionTests {
         controller.update(isPlaying: true, reduceMotion: false, color: gray, now: 12, mediaTime: 102)
         for (index, bar) in controller.bars.enumerated() {
             let spec = PlayingBarsModel.specs[index]
-            let offset = PlayingBarsModel.phaseOffset(at: 12 + PlayingBarsModel.transitionDuration, period: spec.period)
-            let target = initial.height * CGFloat(spec.fraction(at: offset))
+            let start = 12 + PlayingBarsModel.transitionDuration
+            let target = initial.height * CGFloat(spec.fraction(at: start))
             #expect(bar.backgroundColor == gray)
             #expect(abs(bar.bounds.height - target) < 1e-6)
             let ease = try #require(bar.animation(forKey: PlayingBarsLayerController.transitionKey) as? CABasicAnimation)
@@ -369,7 +393,7 @@ struct SongSelectionTests {
             #expect(abs(((ease.toValue as? CGFloat) ?? -1) - target) < 1e-6)
             let wave = try #require(bar.animation(forKey: PlayingBarsLayerController.waveKey) as? CAKeyframeAnimation)
             #expect(wave.beginTime == 102 + PlayingBarsModel.transitionDuration)
-            #expect(abs(wave.timeOffset - offset) < 1e-9)
+            #expect(abs(wave.timeOffset - PlayingBarsModel.phaseOffset(at: start, period: spec.wave.period)) < 1e-9)
         }
 
         // Enabling Reduce Motion removes all animations immediately and rests at each bar's still height.
