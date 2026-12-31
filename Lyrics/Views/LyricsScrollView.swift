@@ -169,6 +169,7 @@ struct LyricsScrollView: View {
         // Looked up here, once, and not by every row for itself.
         let kept = keptRows, pulled = hold.pulled
         let _ = latest.update(anchorIndex: anchorIndex, hasControlsAway: hasControlsAway, bringControls: bringControls, onSelect: onSelect)
+        let _ = hold.song = lines
         // An unchanged row can keep these closures for the whole song. Capture only what they
         // use, so they don't also keep every earlier dictionary of translations alive.
         let actions = latest
@@ -572,7 +573,7 @@ struct LyricsScrollView: View {
 
     private func keepShown() {
         guard let track, let index = shown.first, lines.indices.contains(index) else { return }
-        KeepsLine.keep([lines[index]], of: track, look: artwork)
+        KeepsLine.keep(index...index, in: lines, of: track, look: artwork)
     }
 
     private func beginPull(at place: CGPoint) {
@@ -587,11 +588,10 @@ struct LyricsScrollView: View {
     /// Kept already, it's let go of.
     private func endPull(isDone: Bool) {
         if isDone, hold.isSet, let pulled = hold.pulled, let track, lines.indices.contains(pulled.upperBound) {
-            let lines = lines[pulled].filter { $0 != .instrumental }
-            if lines.count == 1, KeptLines.shared.isKept(lines[0].text, of: track) {
-                KeepsLine.remove(lines[0], of: track)
+            if pulled.count == 1, KeptLines.shared.isKept(lines[pulled.lowerBound].text, of: track) {
+                KeepsLine.remove(lines[pulled.lowerBound], of: track, in: lines)
             } else {
-                KeepsLine.keep(lines, of: track, look: artwork)
+                KeepsLine.keep(pulled, in: lines, of: track, look: artwork)
             }
         }
         if hold.pulled != nil { hold.end() }

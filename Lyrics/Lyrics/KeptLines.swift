@@ -3,9 +3,9 @@ import Foundation
 /// A line of a song that its listener wanted to keep, or a few that go together.
 struct KeptLine: Codable, Hashable, Identifiable {
     /// A row for each line.
-    let text: String
+    private(set) var text: String
     /// Where in the song it's sung, in seconds; nil in lyrics without times.
-    let time: TimeInterval?
+    private(set) var time: TimeInterval?
     let trackURI: String
     let title: String
     let artist: String
@@ -76,6 +76,45 @@ struct KeptLine: Codable, Hashable, Identifiable {
     /// The words of each line.
     var parts: [String] { text.split(separator: "\n").map(String.init) }
 
+    /// What's left without a line: what's before it, and what's after it. `song` says when that's sung.
+    func without(_ text: String, in song: [LyricLine]) -> [KeptLine] {
+        let parts = parts
+        let place = Self.places(of: parts, in: song).min {
+            abs(song[$0.lowerBound].time - (time ?? 0)) < abs(song[$1.lowerBound].time - (time ?? 0))
+        }
+        return parts.indices.split { parts[$0] == text }.map { rows in
+            var left = self
+            left.text = parts[rows].joined(separator: "\n")
+            if rows.startIndex > 0, let place, time != nil { left.time = song[place.lowerBound + rows.startIndex].time }
+            return left
+        }
+    }
+
+    /// Wherever in the song these are sung one after another.
+    private static func places(of parts: [String], in song: [LyricLine]) -> [ClosedRange<Int>] {
+        guard !parts.isEmpty, parts.count <= song.count else { return [] }
+        return (0...song.count - parts.count).filter { start in
+            parts.indices.allSatisfy { song[start + $0].text == parts[$0] }
+        }.map { $0...$0 + parts.count - 1 }
+    }
+
+    /// Longer than this, a passage would be a song.
+    static let most = 8
+
+    /// `lines` of a song with the kept ones right before and after them, which they go together with: a thought
+    /// often goes on for longer than a line.
+    static func joining(_ lines: ClosedRange<Int>, in song: [LyricLine], with kept: [KeptLine]) -> ClosedRange<Int> {
+        let places = kept.flatMap { Self.places(of: $0.parts, in: song) }
+        var joined = lines
+        // The ones next to it may have others next to them.
+        while let more = places.lazy.compactMap({ place -> ClosedRange<Int>? in
+            guard place.lowerBound <= joined.upperBound + 1, place.upperBound >= joined.lowerBound - 1 else { return nil }
+            let all = min(place.lowerBound, joined.lowerBound)...max(place.upperBound, joined.upperBound)
+            return all != joined && all.count <= most ? all : nil
+        }).first { joined = more }
+        return joined
+    }
+
     /// All of the other's lines are in it, in that order and with none between them.
     func contains(_ other: KeptLine) -> Bool { "\n\(text)\n".contains("\n\(other.text)\n") }
 
@@ -92,13 +131,13 @@ struct FoundLine: Identifiable {
 
 /// The Library's own words: one of the lines kept, another each day.
 enum TodaysLine {
-    /// Long ones would take the screen from the list.
+    /// Long ones would take the screen from the list, and so would more than two.
     static func of(_ lines: [KeptLine], on day: Date = .now) -> KeptLine? {
         let short = lines.indices.filter {
             let text = lines[$0].text
             guard !text.isEmpty, text.count <= 64 else { return false }
             // Most have no line breaks. For the rest, ignore empty rows just as parts does.
-            return !text.utf8.contains(UInt8(ascii: "\n")) || text.split(separator: "\n").count == 1
+            return !text.utf8.contains(UInt8(ascii: "\n")) || (1...2).contains(text.split(separator: "\n").count)
         }
         guard !short.isEmpty else { return nil }
         // `ordinality(of: .day, in: .era)` counts them by GMT, and would change the line in the afternoon.
@@ -117,6 +156,8 @@ final class KeptLines {
     static let shared = KeptLines()
 
     private(set) var lines: [KeptLine] { didSet { index() } }
+    /// How many lines that is, with every one of those that go together.
+    private(set) var count = 0
     /// Every line in them, the first ones and the last.
     private var ids: Set<String> = []
     private var firstIDs: Set<String> = []
@@ -184,6 +225,7 @@ final class KeptLines {
     private func index() {
         lastSearch = nil
         lastDay = nil
+        count = lines.reduce(0) { $0 + $1.parts.count }
         ids = Set(lines.flatMap { line in line.parts.map { KeptLine.id($0, trackURI: line.trackURI) } })
         firstIDs = Set(lines.compactMap { line in line.parts.first.map { KeptLine.id($0, trackURI: line.trackURI) } })
         lastIDs = Set(lines.compactMap { line in line.parts.last.map { KeptLine.id($0, trackURI: line.trackURI) } })
@@ -254,8 +296,23 @@ final class KeptLines {
         try save(lines.filter { $0.id != id })
     }
 
-    /// How many of what was kept this line is in.
-    func count(with text: String, of track: Track) -> Int { lines(of: track).count { $0.parts.contains(text) } }
+    /// What was kept that this line is in.
+    func passages(with text: String, of track: Track) -> [KeptLine] { lines(of: track).filter { $0.parts.contains(text) } }
+
+    /// Only this line, of whatever it's in.
+    func removeLine(_ text: String, of track: Track, in song: [LyricLine]) throws {
+        try readIfNeeded()
+        var staying = lines.filter { $0.trackURI == track.playURI && !$0.parts.contains(text) }
+        try save(lines.flatMap { line -> [KeptLine] in
+            guard line.trackURI == track.playURI, line.parts.contains(text) else { return [line] }
+            return line.without(text, in: song).filter { rest in
+                // The same words may be in what stays.
+                guard !staying.contains(where: { $0.contains(rest) }) else { return false }
+                staying.append(rest)
+                return true
+            }
+        })
+    }
 
     /// Whatever this line is in.
     func removeAll(with text: String, of track: Track) throws {

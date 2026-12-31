@@ -18,10 +18,12 @@ final class LyricHold {
     var offered: Int?
 
     private var isMenuUp = false
+    /// All of the song's lines.
+    @ObservationIgnored var song: [LyricLine] = []
     /// Where the lines are among each other.
     var frames: [Int: CGRect] = [:]
 
-    /// Longer than this, it's not a thought to keep but a verse.
+    /// At once: with those kept next to them, they can be more (`KeptLine.most`).
     private static let mostLines = 4
 
     var isBusy: Bool { isMenuUp || pulled != nil }
