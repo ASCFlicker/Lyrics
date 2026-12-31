@@ -6,20 +6,22 @@ The combined macOS test run passed across 112 suites. Swift Testing reported 1,2
 
 ## Fourth pass on visible playback
 
-With its window **really visible**, the Mac app now needs about **a tenth of the CPU time** it did while a song plays over a still background. The control is `c5d8621`, the app before any of these passes. The updated build is `60f1bc8`. Later commits in this pass change tests, benchmarks and an injectable clock for tests.
+With its window **really visible**, the Mac app now needs about **a nineteenth of the CPU time** it did while a song plays over a still background. The control is `c5d8621`, the app before any of these passes.
 
 | Visible Mac window, median | Before | After | Ratio |
 |---|---:|---:|---:|
-| Still background, app CPU, % of one core | 26.5 | 2.5 | 10.8× |
-| Still background, cycles per second | 781 M | 62 M | 12.7× |
-| Still background, instructions per second | 2,507 M | 94 M | 26.7× |
-| Still background, app energy | 617 mW | 30 mW | 20.9× |
-| Moving background, app CPU, % of one core | 28.9 | 11.9 | 2.4× |
-| Moving background, cycles per second | 828 M | 273 M | 3.0× |
-| Moving background, instructions per second | 2,575 M | 337 M | 7.6× |
-| Moving background, app energy | 642 mW | 104 mW | 6.2× |
+| Still background, app CPU, % of one core | 26.34 | 1.39 | 18.9× |
+| Still background, cycles per second | 807 M | 36 M | 22.6× |
+| Still background, instructions per second | 2,589 M | 40 M | 65× |
+| Still background, app energy | 661 mW | 15 mW | 44× |
+| Moving background, app CPU, % of one core | 28.76 | 9.74 | 3.0× |
+| Moving background, cycles per second | 881 M | 250 M | 3.5× |
+| Moving background, instructions per second | 2,667 M | 278 M | 9.6× |
+| Moving background, app energy | 703 mW | 110 mW | 6.4× |
 
-Four pairs for the still background and two for the moving one, in AB, BA order, on an unlocked Mac with the display on. The window was visible at all 160 checks and hidden at none. Each sample skips the first 7 or 8 seconds and lasts 12 or 14. The app's work didn't move to the system: WindowServer went from about 44% to 29% of a core over the still background and from 44% to 41% over the moving one, against 22–25% without the app. GPU use went from 35% to 28% and from 40% to 36%, against 26–28% without it. The still background is a synthetic wash of the kind a loaded cover gives. The moving one is only there without a cover, and is drawn by the app at its original 30 frames per second.
+Three pairs for each background with `Benchmarks/playback.py`, in AB, BA, AB order, on an unlocked M2 Pro with the display on. The window was visible at every check. The still background is a synthetic wash of the kind a loaded cover gives. The moving one is only there without a cover, and is drawn by the app at its original 30 frames per second, which is most of what's left.
+
+The work didn't move to the system. In shorter runs of an almost identical build, two pairs for each background, WindowServer went from about 44% to 29% of a core over the still background and from 44% to 41% over the moving one, against 22–25% without the app. GPU use went from 35% to 28% and from 40% to 36%, against 26–28% without it. Those runs took in more of the hint shown early in the demo, and had the app itself at 2.7% and 11.9%.
 
 On an iPhone 18 Pro **simulator** with the app in front, over the moving background, process CPU went from 21.6 and 22.6% to 10.1 and 10.6% of a core (`Benchmarks/build-simulator.sh`, two pairs). There are no numbers from a real iPhone.
 
