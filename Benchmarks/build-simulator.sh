@@ -56,7 +56,10 @@ def count(file, anchor, name):
     insert(file, anchor, f'let _ = PlaybackProbe.{name} += 1\n        ' + anchor)
 count('Views/Shell/AppShell.swift','let isPlayerUp = navigation.isNowPlayingExpanded','shell')
 count('Views/LyricsScrollView.swift','let verseStarts = Self.verseStarts(in: lines), verseGap:', 'scroll')
-count('Views/LyricsScrollView.swift','let color = isKept && contrast != .increased ?', 'row')
+# The start of a row's body, which has moved since the first revisions.
+rows = Path('Lyrics/Views/LyricsScrollView.swift').read_text()
+starts = ['let color = isKept && contrast != .increased ?', 'words(opacity: isPulled ? 1 : max(look.opacity, 0.002))']
+count('Views/LyricsScrollView.swift', next(s for s in starts if s in rows), 'row')
 count('Views/Shell/CoverFlight.swift','if copy != nil {', 'flight')
 PY
 xcodebuild build -project Lyrics.xcodeproj -scheme Lyrics -configuration Release \
