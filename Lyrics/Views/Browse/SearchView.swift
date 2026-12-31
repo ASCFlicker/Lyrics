@@ -319,12 +319,23 @@ struct SearchCategoryView: View {
         .contentMargins(.bottom, PlayerStyle.inset + miniPlayerHeight, for: .scrollContent)
         .fadesAboveMiniPlayer()
         .browseList()
+        // The page that just came, so that its likes are known by the time it's scrolled to.
+        .task(id: LikeCheck(signIn: signIn, pages: pages)) {
+            guard signIn == auth.currentSignIn else { return }
+            SpotifyAPI.$expectedSignIn.withValue(signIn) {
+                Self.checkLastPage(of: loader.items, using: likeChecks)
+            }
+        }
     }
 
     /// When a row asks about its song's like, unless that's known by then.
     private struct LikeCheck: Equatable {
         let signIn: Int?
         let pages: Int
+    }
+
+    static func checkLastPage(of items: [SearchItem], using batcher: LikeCheckBatcher) {
+        for case .track(let track) in items.suffix(10) { batcher.rowAppeared(track) }
     }
 
     static func checkLikes(at index: Int, in items: [SearchItem], using batcher: LikeCheckBatcher) {

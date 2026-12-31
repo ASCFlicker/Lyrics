@@ -41,6 +41,20 @@ struct SearchCategoryLikeTests {
         #expect(store.savedState(for: items[9].uri) == nil)
     }
 
+    /// Before any of its rows show, in one request with those that ask as they do.
+    @Test func aPageThatJustCameIsAskedAboutOnce() async {
+        let spotify = StubSpotify()
+        let store = LibraryStore(api: spotify.api, isDemo: false)
+        let batcher = LikeCheckBatcher(library: store, delay: .seconds(60))
+        let items = (0..<20).map(song)
+        store.remember(items.prefix(10).map(\.uri), saved: false)
+        SearchCategoryView.checkLikes(at: 9, in: items, using: batcher)
+        #expect(batcher.waiting.isEmpty)
+        SearchCategoryView.checkLastPage(of: items, using: batcher)
+        SearchCategoryView.checkLikes(at: 10, in: items, using: batcher)
+        #expect(batcher.waiting == items[10...].map(\.uri))
+    }
+
     @Test func accountChangeDropsWaitingRowsAndFailuresCanRetry() async {
         let spotify = StubSpotify()
         let store = LibraryStore(api: spotify.api, isDemo: false)
