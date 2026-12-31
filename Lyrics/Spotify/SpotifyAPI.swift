@@ -26,7 +26,7 @@ actor SpotifyAPI {
     private var quotaExceededUntil: [String: Date] = [:]
 
     /// Tests pass a stubbed session and token provider; the app uses the defaults.
-    init(session: URLSession = .shared, tokens: any SpotifyAccessTokenProvider = SpotifyAuthTokens()) {
+    init(session: URLSession = .spotify, tokens: any SpotifyAccessTokenProvider = SpotifyAuthTokens()) {
         self.session = session
         self.tokens = tokens
     }
@@ -159,6 +159,8 @@ actor SpotifyAPI {
     /// (access revoked, or the clock was off when it was saved). A 401 means nothing was done,
     /// so repeating even a POST is safe.
     private func perform(_ method: String, url: URL, body: Data?) async throws -> Data {
+        // The token is for Spotify alone, wherever a page says the next one is.
+        guard url.scheme == "https", url.host() == Self.baseURL.host() else { throw SpotifyAPIError.badResponse }
         try checkLimits(for: url)
         let (token, signIn) = try await credential()
         if let expected = Self.expectedSignIn, expected != signIn { throw CancellationError() }

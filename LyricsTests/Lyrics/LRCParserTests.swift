@@ -35,4 +35,30 @@ struct LRCParserTests {
             LyricLine(id: 1, time: 2, text: "[label]text"),
         ])
     }
+
+    // MARK: Lyrics nobody could sing
+
+    @Test func aFloodOfLinesIsCutOff() {
+        let flood = (0..<5_000).map { _ in "[00:01.00]a" }.joined(separator: "\n")
+        #expect(LRCParser.parse(flood).count == LRCParser.maxLines)
+        #expect(LRCParser.plainLines(String(repeating: "a\n", count: 5_000)).count == LRCParser.maxLines)
+        let tags = LRCParser.parse(String(repeating: "[00:01.00]", count: 5_000) + "a").count
+        #expect(tags > 0 && tags <= LRCParser.maxLines)
+    }
+
+    @Test func aLongLineIsCutShortAndSoIsWhatItsRepeatedTo() {
+        let long = String(repeating: "あ", count: 5_000)
+        #expect(LRCParser.parse("[00:01.00]\(long)").map(\.text.count) == [LRCParser.maxLineLength])
+        let lines = LRCParser.parse(String(repeating: "[00:01.00]", count: 1_500) + long)
+        #expect(lines.reduce(0) { $0 + $1.text.utf8.count } <= LRCParser.maxShownBytes)
+        #expect(!lines.isEmpty)
+        let far = String(repeating: "a", count: LRCParser.maxBytes + 1)
+        #expect(LRCParser.parse("[00:01.00]" + far).isEmpty && LRCParser.plainLines(far).isEmpty)
+    }
+
+    /// 1,000 lines is several times the longest there are.
+    @Test func realLyricsAreLeftAlone() {
+        let lines = (0..<1_000).map { LyricLine(id: $0, time: Double($0), text: "Leave the light on, I'll be home before the morning \($0)") }
+        #expect(LRCParser.limited(lines) == lines)
+    }
 }

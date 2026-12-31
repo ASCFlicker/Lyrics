@@ -98,7 +98,7 @@ final class SpotifyAuthService: NSObject, ObservableObject {
     }
 
     /// Tests pass their own storage, session and clock; the app uses `shared`.
-    init(storage: any TokenStorage, session: URLSession = .shared, now: @escaping () -> Date = Date.init) {
+    init(storage: any TokenStorage, session: URLSession = .spotify, now: @escaping () -> Date = Date.init) {
         self.storage = storage
         self.session = session
         self.now = now

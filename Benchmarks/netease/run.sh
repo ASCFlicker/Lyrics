@@ -13,5 +13,5 @@ fi > "$tmp/Service.swift"
 cat Benchmarks/netease/Benchmark.swift >> "$tmp/Service.swift"
 swiftc -O -j 3 -parse-as-library -module-cache-path "$tmp/modules" \
     "$tmp/Service.swift" Lyrics/Lyrics/{LyricLine,LRCParser,LyricsCache,LyricsService,Romanizer}.swift \
-    Lyrics/Spotify/{Models,Models+Catalog,Error+Cancellation}.swift -o "$tmp/bench"
+    Lyrics/App/Sessions.swift Lyrics/Spotify/{Models,Models+Catalog,Error+Cancellation}.swift -o "$tmp/bench"
 "$tmp/bench"

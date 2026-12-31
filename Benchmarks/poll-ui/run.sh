@@ -12,7 +12,7 @@ for src in Lyrics/Spotify/SpotifyPlayerService.swift Lyrics/Playback/UpNext.swif
     fi
 done
 sources=("$tmp"/*.swift Benchmarks/poll-ui/Shim.swift Lyrics/Auth/*.swift Lyrics/App/MainWindow.swift
-    Lyrics/Spotify/{Models,Models+Catalog,Models+Devices,Models+Library,Models+Player,Models+Playlists,Error+Cancellation}.swift
+    Lyrics/App/Sessions.swift Lyrics/Spotify/{Models,Models+Catalog,Models+Devices,Models+Library,Models+Player,Models+Playlists,Error+Cancellation}.swift
     Lyrics/Spotify/{SpotifyAPI,SpotifyAPI+Devices,SpotifyAPI+Library,SpotifyAPI+Player,SpotifyAPI+Playlists,SpotifyAPI+Catalog}.swift
     Lyrics/Playback/{CommandLedger,CommandLanes,MessageTimer,PlayerQueue,ConnectDeviceResolver,DeviceStore,PlayService}.swift)
 swiftc -O -whole-module-optimization -swift-version 5 -j 1 -enable-testing -parse-as-library \

@@ -17,6 +17,14 @@ struct LyricsCacheTests {
         }
     }
 
+    /// From before there was a limit.
+    @Test func aFloodOfLinesSavedEarlierIsCutOff() async {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let flood = (0..<5_000).map { LyricLine(id: $0, time: 1, text: "a") }
+        await LyricsCache(directory: directory).setLines(flood, for: "song")
+        #expect(await LyricsCache(directory: directory).savedLines(for: "song")?.lines.count == LRCParser.maxLines)
+    }
+
     @Test func firstWriteEvictsOldestIncludingLocalFilesAndClearsMemory() async throws {
         let fm = FileManager.default
         defer { try? fm.removeItem(at: directory) }

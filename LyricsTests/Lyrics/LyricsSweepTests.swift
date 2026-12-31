@@ -321,4 +321,10 @@ struct LyricsSweepTests {
         ]
         #expect(NetEaseLyricsService.romanize(key: "e\u{0301}", using: decomposed) == "two")
     }
+
+    @Test func aLengthNoSongHasIsNoMatch() {
+        let track = Track(id: "a", name: "A", durationMs: 200_000, artists: [Artist(name: "B")], album: Album(name: "C", images: []))
+        #expect(NetEaseLyricsService.matchesDuration(202_000, of: track))
+        for ms in [Int.min, -1, 0, 204_000, .max] { #expect(!NetEaseLyricsService.matchesDuration(ms, of: track)) }
+    }
 }

@@ -24,7 +24,7 @@ actor LyricsService {
     private let now: @Sendable () -> Date
 
     /// Tests pass a stubbed `session`, and a `store` and clock of their own.
-    init(session: URLSession = .shared, store: LyricsCache = .shared, now: @escaping @Sendable () -> Date = { Date() }) {
+    init(session: URLSession = .lyrics, store: LyricsCache = .shared, now: @escaping @Sendable () -> Date = { Date() }) {
         self.session = session
         self.store = store
         self.now = now

@@ -25,7 +25,7 @@ for version in baseline current; do
     swiftc -O -whole-module-optimization "$sourceDir"/{LyricLine,LRCParser}.swift \
         Benchmarks/lrc-parser/main.swift -o "$work/parser"
     "$work/parser"
-    swiftc -O "$sourceDir"/{LyricLine,LyricsCache}.swift Benchmarks/prune/Prune.swift -o "$work/prune"
+    swiftc -O "$sourceDir"/{LyricLine,LRCParser,LyricsCache}.swift Benchmarks/prune/Prune.swift -o "$work/prune"
     "$work/prune"
 done
 

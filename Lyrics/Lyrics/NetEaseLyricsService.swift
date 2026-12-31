@@ -129,13 +129,18 @@ actor NetEaseLyricsService {
         let response: SearchResponse = try await get(components.url!)
         // Require a matching length so remixes and live versions are skipped, and prefer a
         // matching title. A wrong pick is still caught later: its lines won't match the lyrics.
-        let candidates = (response.result?.songs ?? []).filter { abs($0.dt - track.durationMs) <= 3000 }
+        let candidates = (response.result?.songs ?? []).filter { Self.matchesDuration($0.dt, of: track) }
         let title = Self.matchKey(track.name)
         let titled = candidates.first { song in
             let name = Self.matchKey(song.name)
             return !name.isEmpty && (name.contains(title) || title.contains(name))
         }
         return (titled ?? candidates.first)?.id
+    }
+
+    static func matchesDuration(_ ms: Int, of track: Track) -> Bool {
+        // No song is longer than a day, and a number out of range would crash the subtraction.
+        (0...86_400_000).contains(ms) && abs(ms - track.durationMs) <= 3000
     }
 
     private func romanizedLines(songID: Int) async throws -> [RomanizedLine] {
@@ -175,7 +180,7 @@ actor NetEaseLyricsService {
         var request = URLRequest(url: url)
         // NetEase rejects requests without a browser-like user agent.
         request.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X)", forHTTPHeaderField: "User-Agent")
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await URLSession.lyrics.data(for: request)
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             throw URLError(.badServerResponse)
         }

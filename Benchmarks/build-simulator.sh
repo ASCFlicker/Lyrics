@@ -9,6 +9,7 @@ name=${3:?pass a short alphanumeric label}
 mkdir "$output"
 git archive "$revision" Lyrics LyricsWidget Lyrics.xcodeproj | tar -x -C "$output"
 cp Lyrics/Auth/SpotifyAuthService.swift "$output/Lyrics/Auth/"
+cp Lyrics/App/Sessions.swift "$output/Lyrics/App/"
 cd "$output"
 sed -i '' "s/PRODUCT_BUNDLE_IDENTIFIER = lyrics.app/PRODUCT_BUNDLE_IDENTIFIER = local.lyrics.playback.$name/g" Lyrics.xcodeproj/project.pbxproj
 grep -q "PRODUCT_BUNDLE_IDENTIFIER = local.lyrics.playback.$name;" Lyrics.xcodeproj/project.pbxproj

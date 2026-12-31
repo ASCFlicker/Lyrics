@@ -8,6 +8,7 @@ mkdir "$output"
 git archive "$revision" Lyrics Lyrics.xcodeproj | tar -x -C "$output"
 # Use the same signed-out storage for both demos, including the original control.
 cp Lyrics/Auth/SpotifyAuthService.swift "$output/Lyrics/Auth/"
+cp Lyrics/App/Sessions.swift "$output/Lyrics/App/"
 cd "$output"
 python3 - "${3:-}" <<'PY'
 import sys

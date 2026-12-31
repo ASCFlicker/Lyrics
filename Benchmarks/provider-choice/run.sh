@@ -12,7 +12,7 @@ fi
 swiftc -O -j 2 -parse-as-library -module-cache-path "$tmp/modules" \
     "$tmp/LyricsService.swift" \
     Lyrics/Lyrics/{LyricLine,LRCParser,LyricsCache,NetEaseLyricsService,Romanizer}.swift \
-    Lyrics/Spotify/{Models,Models+Catalog,Error+Cancellation}.swift \
+    Lyrics/App/Sessions.swift Lyrics/Spotify/{Models,Models+Catalog,Error+Cancellation}.swift \
     Benchmarks/provider-choice/Benchmark.swift \
     -o "$tmp/bench"
 "$tmp/bench"
