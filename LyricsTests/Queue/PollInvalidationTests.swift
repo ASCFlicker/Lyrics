@@ -18,7 +18,17 @@ struct PollInvalidationTests {
         }
     }
 
+    /// Goes on only when it's told to: by the real one, a poll that waits for a busy main thread would
+    /// find the song somewhere else.
+    final class Clock: @unchecked Sendable {
+        private let lock = NSLock()
+        private var current = Date()
+        func now() -> Date { lock.withLock { current } }
+        func advance(by seconds: TimeInterval) { lock.withLock { current = current.addingTimeInterval(seconds) } }
+    }
+
     let spotify = StubSpotify()
+    let clock = Clock()
 
     init() {
         spotify.stub("GET", "me", json: #"{"id": "me"}"#)
@@ -29,16 +39,17 @@ struct PollInvalidationTests {
             api: spotify.api,
             auth: SpotifyAuthService(storage: MemoryTokenStorage.signedIn(), session: spotify.session),
             followsAppVisibility: false,
-            resolveDevice: { _, _ in nil }
+            resolveDevice: { _, _ in nil },
+            now: { [clock] in clock.now() }
         )
     }
 
     /// Spotify playing on from `progressMs` as of now, so the position moves with every poll.
     func playOn(from progressMs: Int) {
-        let start = Date()
+        let start = clock.now()
         let body = String(decoding: SpotifyPlayerServiceTests.state(progressMs: 123_456).body, as: UTF8.self)
-        spotify.stub("GET", "me/player") { _ in
-            let now = progressMs + Int(Date().timeIntervalSince(start) * 1000)
+        spotify.stub("GET", "me/player") { [clock] _ in
+            let now = progressMs + Int(clock.now().timeIntervalSince(start) * 1000)
             return .json(body.replacingOccurrences(of: "123456", with: String(now)))
         }
     }
@@ -56,13 +67,13 @@ struct PollInvalidationTests {
         let count = Count(player)
 
         for _ in 0..<10 {
+            clock.advance(by: 1)
             await player.pollOnce()
-            try? await Task.sleep(for: .milliseconds(10))
         }
 
         #expect(count.changes == 0)
         #expect(count.polls == 10)
-        #expect(player.interpolatedProgressMs >= 60_100)
+        #expect(player.interpolatedProgressMs == 70_000)
     }
 
     @Test func pollsOfAPausedSongAnnounceNothingEvenOnceSpotifyDropsIt() async {
@@ -153,7 +164,7 @@ struct PollInvalidationTests {
         spotify.stub("GET", "me/player", SpotifyPlayerServiceTests.state(progressMs: 1000))
         let player = makePlayer()
         await player.pollOnce()
-        try? await Task.sleep(for: .milliseconds(700))
+        clock.advance(by: 0.7)
         let count = Count(player)
 
         await player.pollOnce()
@@ -164,28 +175,15 @@ struct PollInvalidationTests {
 
     /// Equal polls are all that tell `UpNext` the song has come near its end.
     @Test func upNextHandsOverOnAPollThatAnnouncesNothing() async {
-        final class Clock: @unchecked Sendable {
-            private let lock = NSLock()
-            private var current = Date()
-            func now() -> Date { lock.withLock { current } }
-            func advance(by seconds: TimeInterval) { lock.withLock { current = current.addingTimeInterval(seconds) } }
-        }
-        let clock = Clock()
         let start = clock.now()
         let body = String(decoding: SpotifyPlayerServiceTests.state(progressMs: 123_456).body, as: UTF8.self)
-        spotify.stub("GET", "me/player") { _ in
+        spotify.stub("GET", "me/player") { [clock] _ in
             let now = 179_600 + Int(clock.now().timeIntervalSince(start) * 1000)
             return .json(body.replacingOccurrences(of: "123456", with: String(now)))
         }
         spotify.stub("POST", "me/player/queue", .noContent)
-        let upNext = UpNext(api: spotify.api, defaults: nil, now: { clock.now() }, isDemo: false, report: { _ in })
-        let player = SpotifyPlayerService(
-            api: spotify.api,
-            auth: SpotifyAuthService(storage: MemoryTokenStorage.signedIn(), session: spotify.session),
-            followsAppVisibility: false,
-            resolveDevice: { _, _ in nil },
-            now: { clock.now() }
-        )
+        let upNext = UpNext(api: spotify.api, defaults: nil, now: { [clock] in clock.now() }, isDemo: false, report: { _ in })
+        let player = makePlayer()
         upNext.follow(player, queue: PlayerQueue(api: spotify.api))
         // Hand-off is due with 20 s of the 200 left; hold before crossing 180 s so the
         // initial poll cannot already trigger it under main-actor load.
