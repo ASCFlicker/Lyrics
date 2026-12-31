@@ -1006,6 +1006,7 @@ private struct LyricLineView: View {
     #if os(macOS)
     private struct Words: Equatable {
         let text: String, romanized: String?, translated: String?, isTranslating: Bool, isLarge: Bool, isKept: Bool, color: Color
+        let fontSize: CGFloat, contrast: ColorSchemeContrast
     }
 
     private struct Moment: Equatable {
@@ -1031,7 +1032,8 @@ private struct LyricLineView: View {
             motion: Moment.motion,
             id: Words(
                 text: text, romanized: romanized, translated: translated, isTranslating: isTranslating,
-                isLarge: isLarge, isKept: isKept, color: color
+                isLarge: isLarge, isKept: isKept, color: color,
+                fontSize: isLarge ? largeSize : size, contrast: contrast
             )
         ) {
             // Give the hosted copy the same width as the one SwiftUI used to balance the text.

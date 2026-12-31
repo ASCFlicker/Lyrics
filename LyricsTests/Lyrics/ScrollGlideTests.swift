@@ -150,7 +150,8 @@ struct ScrollGlideTests {
     }
 
     /// A click, or a menu, is for the line that's seen there. The list goes on after it.
-    @Test func aClickOnTheWayFindsWhatIsSeen() async throws {
+    @Test(arguments: [false, true])
+    func aClickOnTheWayFindsWhatIsSeen(isHeld: Bool) async throws {
         let glide = ScrollGlide()
         var clicked: [Int] = []
         let window = await HostedWindow(size: CGSize(width: 200, height: 300)) {
@@ -169,7 +170,7 @@ struct ScrollGlideTests {
         glide.jump(by: 200, Spring(response: 600, dampingRatio: 1)) { clip.setBoundsOrigin(CGPoint(x: 0, y: top + 200)) }
         CATransaction.flush()
         try #require(glide.remaining < -190)
-        await window.click(CGPoint(x: 100, y: 125)) {
+        await window.click(CGPoint(x: 100, y: 125), isHeld: isHeld) {
             glide.letClickThrough()
             #expect(abs(clip.bounds.origin.y - top) < 10)
         }

@@ -88,6 +88,7 @@ struct LayerLook<Content: View, ID: Equatable, Moment: Equatable>: View {
             // Straight to the layer: an update of the view would have all the lines measured and placed again,
             // as if its size could be another.
             .onChange(of: step) { old, new in
+                place.latest = (new.look, new.isMirrored)
                 place.view?.show(new.look, isMirrored: new.isMirrored, motion: old.moment == new.moment ? nil : motion(old.moment, new.moment))
             }
     }
@@ -97,6 +98,8 @@ struct LayerLook<Content: View, ID: Equatable, Moment: Equatable>: View {
 @MainActor
 private final class LayerPlace {
     weak var view: LayerLookView?
+    /// The look since the first one, for a view that's only made by then.
+    var latest: (look: StepBack, isMirrored: Bool)?
 }
 
 /// The content of a `LayerLook`, which is the same however far it has stepped back.
@@ -131,7 +134,8 @@ private struct LayerHost<Content: View, ID: Equatable>: NSViewRepresentable {
     func makeNSView(context: Context) -> LayerLookView {
         context.coordinator.shown = (id, TextEnvironment(context.environment))
         let view = LayerLookView(root(context.environment))
-        view.show(first.look, isMirrored: first.isMirrored, motion: nil)
+        let (look, isMirrored) = place.latest ?? first
+        view.show(look, isMirrored: isMirrored, motion: nil)
         place.view = view
         return view
     }

@@ -61,6 +61,46 @@ struct LyricRowTests {
         #expect(view.hosting?.frame.width == 224)
     }
 
+    private final class Contrast: ObservableObject {
+        @Published var value: ColorSchemeContrast
+        init(_ value: ColorSchemeContrast) { self.value = value }
+    }
+
+    private struct InContrast: View {
+        @ObservedObject var contrast: Contrast
+        let row: LyricRow
+
+        var body: some View {
+            row.coordinateSpace(LyricRowTests.space).environment(\._colorSchemeContrast, contrast.value)
+        }
+    }
+
+    private func picture(of window: HostedWindow) throws -> Data {
+        let hosting = try #require(window.views(LayerLookView.self).first?.hosting)
+        let picture = try #require(hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds))
+        hosting.cacheDisplay(in: hosting.bounds, to: picture)
+        return try #require(picture.tiffRepresentation)
+    }
+
+    /// The reading is brighter then, in a line that has nothing else about it changed.
+    @Test func aRowFollowsIncreasedContrast() async throws {
+        var values = values
+        values.offset = 0
+        values.romanized = "Reading"
+        let contrast = Contrast(.standard), row = row(values), size = CGSize(width: 400, height: 200)
+        let window = await HostedWindow(size: size) { InContrast(contrast: contrast, row: row) }
+        let standard = await HostedWindow(size: size) { InContrast(contrast: Contrast(.standard), row: row) }
+        let increased = await HostedWindow(size: size) { InContrast(contrast: Contrast(.increased), row: row) }
+        defer { for window in [window, standard, increased] { window.close() } }
+        try #require(try picture(of: standard) != picture(of: increased))
+        // SwiftUI compares views of a kind only from the second time on.
+        for value in [ColorSchemeContrast.increased, .standard, .increased] {
+            contrast.value = value
+            await window.settle()
+            #expect(try picture(of: window) == picture(of: value == .increased ? increased : standard))
+        }
+    }
+
     /// Out of sight, a line sung a while ago is still there for VoiceOver to read and play from.
     @Test func aLineSungAWhileAgoCanStillBeRead() async {
         var sung = values, picked = 0
