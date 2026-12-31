@@ -368,7 +368,7 @@ struct PlaylistSongsHiddenView: View {
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
             OpenInSpotifyButton(playlist: playlist)
-                .buttonStyle(.glass)
+                .clearGlassButton()
                 .font(.body.weight(.semibold))
                 .controlSize(.large)
         }

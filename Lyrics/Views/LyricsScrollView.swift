@@ -1492,7 +1492,7 @@ struct LyricsStatusView: View {
                     Text(action.title)
                         .font(.subheadline.weight(.semibold))
                 }
-                .buttonStyle(.glass)
+                .clearGlassButton()
             }
         }
         .padding(.horizontal, 28)
@@ -1513,7 +1513,7 @@ struct LyricsStatusView: View {
                 Button(action: action.perform) {
                     Text(action.title)
                 }
-                .buttonStyle(.glass)
+                .clearGlassButton()
             } else if symbol == nil {
                 ProgressView()
                     .controlSize(.small)

@@ -128,7 +128,7 @@ private struct AlbumContent: View {
                             Task { await model.retryRemainingTracks() }
                         }
                         .font(.footnote.weight(.semibold))
-                        .buttonStyle(.glass)
+                        .clearGlassButton()
                     }
                     .browseRow()
                 }

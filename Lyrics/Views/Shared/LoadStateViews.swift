@@ -87,7 +87,7 @@ struct ErrorStateView: View {
         } actions: {
             if let retry {
                 Button("Try Again", action: retry)
-                    .buttonStyle(.glass)
+                    .clearGlassButton()
             }
         }
         .fillsPage()

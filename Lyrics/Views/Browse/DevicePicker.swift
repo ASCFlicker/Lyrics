@@ -249,7 +249,7 @@ private struct NoDevicesView: View {
         } actions: {
             OpenSpotifyButton()
             Button("Try Again") { Task { await refresh() } }
-                .buttonStyle(.glass)
+                .clearGlassButton()
         }
         .fillsPage()
     }
@@ -380,7 +380,7 @@ struct DeviceButton: View {
             button.buttonStyle(.plain)
         case .glass:
             button
-                .buttonStyle(.glass)
+                .clearGlassButton()
                 .buttonBorderShape(hasName ? .capsule : .circle)
                 .controlSize(.large)
         }

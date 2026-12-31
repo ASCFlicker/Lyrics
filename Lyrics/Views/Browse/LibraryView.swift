@@ -532,14 +532,14 @@ struct LibraryPagingRow: View {
                     .font(.subheadline)
                     .foregroundStyle(.paleInk)
                 Button("Try Again", action: retry)
-                    .buttonStyle(.glass)
+                    .clearGlassButton()
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 8)
             .browseRow()
         } else if hasPaused {
             Button("Load More", action: retry)
-                .buttonStyle(.glass)
+                .clearGlassButton()
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 8)
                 .browseRow()
