@@ -54,10 +54,11 @@ struct KeepsLine: ViewModifier {
 
     /// With the ones next to them that are kept already.
     static func keep(_ lines: ClosedRange<Int>, in song: [LyricLine], of track: Track, look: NowPlayingArtwork?) {
-        let lines = song[KeptLine.joining(lines, in: song, with: KeptLines.shared.lines(of: track))].filter { $0 != .instrumental }
+        let kept = KeptLines.shared.lines(of: track)
+        let lines = song[KeptLine.joining(lines, in: song, with: kept)].filter { $0 != .instrumental }
         guard !lines.isEmpty else { return }
         let look = look?.isOf(track) == true ? look : nil
-        let line = KeptLine(lines, of: track, ink: look?.ink, wash: look?.wash)
+        let line = KeptLine(lines, of: track, ink: look?.ink, wash: look?.wash, like: kept)
         save("Kept in your Library", of: line) { try KeptLines.shared.keep(line) }
     }
 
@@ -418,7 +419,7 @@ struct KeptCard: View {
                     ForEach(fonts, id: \.self) { style in
                         EvenLines {
                             words(style)
-                            Text(line.text.typeset.wordRows).font(PlayerStyle.sung(style)).hidden()
+                            Text(String(line.text[start...]).typeset.wordRows).font(PlayerStyle.sung(style)).hidden()
                         }
                         .fixedSize(horizontal: false, vertical: true)
                     }
@@ -517,6 +518,9 @@ struct KeptCard: View {
             .minimumScaleFactor(0.85)
     }
 
+    /// What was searched for would be past the end of a long passage.
+    private var start: String.Index { line.start(showing: found ?? []) }
+
     private func words(_ style: Font.TextStyle) -> Text {
         guard let found else { return Text(line.text.typeset).font(PlayerStyle.sung(style)).foregroundStyle(ink) }
         var text = AttributedString(line.text)
@@ -526,6 +530,9 @@ struct KeptCard: View {
                 text[range].foregroundColor = ink
                 text[range].font = PlayerStyle.sung(style, .heavy)
             }
+        }
+        if start > line.text.startIndex, let start = AttributedString.Index(start, within: text) {
+            text.removeSubrange(text.startIndex..<start)
         }
         return Text(text).font(PlayerStyle.sung(style))
     }

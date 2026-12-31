@@ -22,8 +22,9 @@ struct KeptLine: Codable, Hashable, Identifiable {
 
     static func id(_ text: String, trackURI: String) -> String { "\(trackURI) \(text)" }
 
-    /// `lines` is one at least.
-    init(_ lines: [LyricLine], of track: Track, ink: CoverInk?, wash: CoverWash? = nil, at date: Date = .now) {
+    /// `lines` is one at least. Before the cover is in, its colors are those of `others`, kept of the song before.
+    init(_ lines: [LyricLine], of track: Track, ink: CoverInk?, wash: CoverWash? = nil, like others: [KeptLine] = [], at date: Date = .now) {
+        let other = ink == nil && wash == nil ? others.first { $0.ink != nil || $0.wash != nil } : nil
         text = lines.map(\.text).joined(separator: "\n")
         time = lines[0].isSynced ? lines[0].time : nil
         trackURI = track.playURI
@@ -31,8 +32,8 @@ struct KeptLine: Codable, Hashable, Identifiable {
         artist = track.artistNames
         albumID = track.album.id
         artworkURL = track.artworkURL(fitting: 160)?.absoluteString
-        self.ink = ink
-        self.wash = wash
+        self.ink = ink ?? other?.ink
+        self.wash = wash ?? other?.wash
         keptAt = date
     }
 
@@ -70,6 +71,14 @@ struct KeptLine: Codable, Hashable, Identifiable {
         return ranges
     }
 
+    /// Where the words on a card start, which has room for about four lines: at the first, or a line before
+    /// the first of `found`, if that's further on.
+    func start(showing found: [Range<String.Index>]) -> String.Index {
+        guard let first = found.map(\.lowerBound).min() else { return text.startIndex }
+        let breaks = text[..<first].indices.filter { text[$0] == "\n" }
+        return breaks.count < 3 ? text.startIndex : text.index(after: breaks[breaks.count - 2])
+    }
+
     /// What it's written on, from edge to edge.
     var ground: CoverWash { wash ?? CoverWash((ink ?? .paper).card) }
 
@@ -104,13 +113,17 @@ struct KeptLine: Codable, Hashable, Identifiable {
     /// `lines` of a song with the kept ones right before and after them, which they go together with: a thought
     /// often goes on for longer than a line.
     static func joining(_ lines: ClosedRange<Int>, in song: [LyricLine], with kept: [KeptLine]) -> ClosedRange<Int> {
-        let places = kept.flatMap { Self.places(of: $0.parts, in: song) }
+        let kept = kept.map { Self.places(of: $0.parts, in: song) }
         var joined = lines
         // The ones next to it may have others next to them.
-        while let more = places.lazy.compactMap({ place -> ClosedRange<Int>? in
-            guard place.lowerBound <= joined.upperBound + 1, place.upperBound >= joined.lowerBound - 1 else { return nil }
-            let all = min(place.lowerBound, joined.lowerBound)...max(place.upperBound, joined.upperBound)
-            return all != joined && all.count <= most ? all : nil
+        while let more = kept.lazy.compactMap({ places -> ClosedRange<Int>? in
+            // One that's sung over and over goes in once.
+            guard !places.contains(where: { $0.clamped(to: joined) == $0 }) else { return nil }
+            return places.lazy.compactMap { place in
+                guard place.lowerBound <= joined.upperBound + 1, place.upperBound >= joined.lowerBound - 1 else { return nil }
+                let all = min(place.lowerBound, joined.lowerBound)...max(place.upperBound, joined.upperBound)
+                return all.count <= most ? all : nil
+            }.first
         }).first { joined = more }
         return joined
     }

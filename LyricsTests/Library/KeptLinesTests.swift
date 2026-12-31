@@ -184,6 +184,35 @@ struct KeptLinesTests {
         #expect(lines.lines.first?.time == 15)
     }
 
+    @Test func aLineSungOverAndOverJoinsOnce() throws {
+        let song = song("A", "Na na", "Na na", "Na na", "Na na", "B"), lines = KeptLines(file: file)
+        try keep(2...2, in: song, lines)
+        try keep(0...0, in: song, lines)
+        #expect(lines.lines.map(\.text) == ["A\nNa na"])
+        try keep(5...5, in: song, lines)
+        #expect(lines.lines.map(\.text) == ["B", "A\nNa na"])
+    }
+
+    /// Its cover may not be in yet.
+    @Test func aJoinedLineKeepsTheSongsColors() {
+        let song = song("A", "B"), color = CoverInk(red: 0.9, green: 0.8, blue: 0.7), other = CoverInk(red: 0.1, green: 0.2, blue: 0.3)
+        let first = KeptLine([song[0]], of: track(), ink: color, wash: CoverWash(color.card))
+        let joined = KeptLine(song, of: track(), ink: nil, like: [kept("C"), first])
+        #expect(joined.ink == color && joined.wash == first.wash)
+        #expect(KeptLine(song, of: track(), ink: other, like: [first]).ink == other)
+        #expect(KeptLine(song, of: track(), ink: nil).ink == nil)
+    }
+
+    @Test func aCardStartsWhereTheWordsSearchedForAre() throws {
+        let line = kept("One", "Two", "Three", "Four", "Five", "Six")
+        func shown(_ query: String) throws -> Substring { line.text[line.start(showing: try #require(line.ranges(of: query)))...] }
+        #expect(try shown("one").hasPrefix("One"))
+        #expect(try shown("three").hasPrefix("One"))
+        #expect(try shown("four") == "Three\nFour\nFive\nSix")
+        #expect(try shown("six") == "Five\nSix")
+        #expect(line.start(showing: []) == line.text.startIndex)
+    }
+
     @Test func aPassageGetsOnlySoLong() throws {
         let song = (0..<20).map { LyricLine(id: $0, time: Double($0), text: "Line \($0)") }, lines = KeptLines(file: file)
         for index in song.indices { try keep(index...index, in: song, lines) }
