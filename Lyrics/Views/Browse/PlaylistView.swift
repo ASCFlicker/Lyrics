@@ -163,7 +163,9 @@ struct PlaylistView: View {
                     .browseRow()
             case .visible where isReady:
                 Section {
-                    ForEach(Array(model.entries.enumerated()), id: \.element.id) { index, entry in
+                    ForEach(LibraryRows(items: model.entries, id: \.id)) { rowEntry in
+                        let entry = rowEntry.item
+                        let index = rowEntry.index
                         row(entry)
                             .browseRow(isRuled: true)
                             .onAppear {
@@ -366,7 +368,7 @@ struct PlaylistSongsHiddenView: View {
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
             OpenInSpotifyButton(playlist: playlist)
-                .buttonStyle(.glass)
+                .clearGlassButton()
                 .font(.body.weight(.semibold))
                 .controlSize(.large)
         }

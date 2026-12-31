@@ -42,8 +42,7 @@ struct PlaybackPanel<Tools: View>: View {
                 controls
                     .modifier(RestsWithControls())
             }
-            // A tick for each line that goes by under the finger.
-            .sensoryFeedback(.selection, trigger: coordinator.current.lowerBound) { _, _ in coordinator.isScrubbing }
+            .modifier(ScrubTicks(coordinator: coordinator))
         }
     }
 
@@ -102,6 +101,15 @@ struct PlaybackPanel<Tools: View>: View {
         #endif
         // Its symbol ends where the rows above do, not the room around it.
         .padding(.trailing, -PlayerIcon.margin)
+    }
+}
+
+/// A tick for each line that goes by under the finger. Apart, so the controls aren't built again for each line sung.
+private struct ScrubTicks: ViewModifier {
+    let coordinator: PlaybackCoordinator
+
+    func body(content: Content) -> some View {
+        content.sensoryFeedback(.selection, trigger: coordinator.current.lowerBound) { _, _ in coordinator.isScrubbing }
     }
 }
 
@@ -284,12 +292,11 @@ enum NowPlayingLinks {
     }
 }
 
-/// The song's position or the volume: a thin bar that thickens under the finger.
+#if !os(macOS)
+/// The volume: a thin bar that thickens under the finger, as the song's position does.
 private struct PlayerBar: View {
     let fraction: Double
     let isDragging: Bool
-    /// To take hold of it by.
-    var hasHandle = false
 
     var body: some View {
         GeometryReader { geo in
@@ -304,20 +311,11 @@ private struct PlayerBar: View {
                 .clipShape(.capsule)
                 .frame(height: isDragging ? 11 : 6)
                 .frame(maxHeight: .infinity)
-                .overlay {
-                    if hasHandle {
-                        let side: CGFloat = isDragging ? 20 : 12
-                        Circle()
-                            .fill(.white)
-                            .frame(width: side, height: side)
-                            .shadow(color: .black.opacity(0.25), radius: 3, y: 1)
-                            .position(x: min(max(geo.size.width * fraction, 6), max(geo.size.width - 6, 6)), y: geo.size.height / 2)
-                    }
-                }
-            .animation(.easeOut(duration: 0.15), value: isDragging)
+                .animation(.easeOut(duration: 0.15), value: isDragging)
         }
     }
 }
+#endif
 
 /// A volume bar that spans the row, shown dimmed for devices that don't let apps set the
 /// volume. A drag sends a few requests a second rather than one per frame.
@@ -525,8 +523,8 @@ struct PlaybackControls: View {
 }
 
 struct PlaybackProgressView: View {
-    /// Observed here alone, so the rest of the screen doesn't redraw as the position ticks.
-    @ObservedObject var clock: PlaybackClock
+    /// Not observed: the bar's layers follow it, and the times and VoiceOver's value its seconds.
+    let clock: PlaybackClock
     let trackID: String
     let durationMs: Int
     let isPlaying: Bool
@@ -546,6 +544,8 @@ struct PlaybackProgressView: View {
     struct Scrub: Equatable {
         let trackID: String
         var fraction: Double
+        /// Where the song was as it started.
+        var startMs = 0
 
         /// Where letting go seeks; `nil` when another song has started since the drag did.
         func seekTarget(trackID: String, durationMs: Int) -> Int? {
@@ -572,16 +572,11 @@ struct PlaybackProgressView: View {
     /// How far each VoiceOver swipe up or down seeks.
     private static let adjustmentMs = 10_000
 
-    private var playedFraction: Double {
-        guard durationMs > 0 else { return 0 }
-        return min(max(Double(clock.progressMs) / Double(durationMs), 0), 1)
-    }
+    /// Where the finger is, if it's on the bar.
+    private var scrubbedMs: Int? { scrubFraction.map { Int($0 * Double(durationMs)) } }
 
-    private var shownFraction: Double { scrubFraction ?? playedFraction }
-
-    private var shownMs: Int {
-        scrubFraction.map { Int($0 * Double(durationMs)) } ?? clock.progressMs
-    }
+    /// The text's under the bar, except while a finger is on it.
+    private var restingOpacity: Double { BackdropShade.textOpacity(0.6, increasedContrast: contrast == .increased) }
 
     var body: some View {
         // VoiceOver only calls the position adjustable when it can be changed.
@@ -600,8 +595,7 @@ struct PlaybackProgressView: View {
     private var position: some View {
         VStack(spacing: 4) {
             GeometryReader { geo in
-                PlayerBar(fraction: shownFraction, isDragging: scrubFraction != nil, hasHandle: onSeek != nil)
-                    .animation(scrubFraction == nil ? .linear(duration: 0.2) : nil, value: shownFraction)
+                ProgressLayerBar(clock: clock, durationMs: durationMs, scrubFraction: scrubFraction, hasHandle: onSeek != nil)
                     .overlay {
                         if scrubFraction != nil {
                             ForEach(marks.filter { $0 < durationMs }, id: \.self) { mark in
@@ -621,29 +615,25 @@ struct PlaybackProgressView: View {
             }
             .frame(height: 24)
 
-            HStack {
-                Text(formatTime(shownMs))
-                Spacer()
-                Text("-" + formatTime(durationMs - shownMs))
-            }
+            PlaybackTimes(
+                clock: clock, durationMs: durationMs, scrubbedMs: scrubbedMs,
+                scrubStartMs: scrub?.startMs ?? 0, opacity: restingOpacity
+            )
             .overlay {
                 if showsPaused, !isPlaying {
                     Label("Paused", systemImage: "pause.fill")
                 }
             }
-            .font(.caption2.weight(.semibold).monospacedDigit())
-            .foregroundStyle(.white.opacity(scrubFraction != nil ? 1 : BackdropShade.textOpacity(0.6, increasedContrast: contrast == .increased)))
-            .animation(.easeOut(duration: 0.15), value: scrubFraction != nil)
+            .font(PlaybackTimes.font)
+            .foregroundStyle(.white.opacity(scrubFraction != nil ? 1 : restingOpacity))
+            .animation(PlaybackTimes.fade, value: scrubFraction != nil)
             .modifier(RestsWithControls())
         }
         .onChange(of: isScrubbing) { _, isScrubbing in
             if !isScrubbing { endScrub() }
         }
         .onDisappear { endScrub() }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Playback position")
-        .accessibilityValue("\(formatTime(shownMs)) of \(formatTime(durationMs))")
-        .accessibilityAddTraits(.updatesFrequently)
+        .modifier(SpokenPosition(clock: clock, durationMs: durationMs, scrubbedMs: scrubbedMs))
     }
 
     /// Drag or tap anywhere on the bar to seek there.
@@ -661,7 +651,7 @@ struct PlaybackProgressView: View {
                     isReachedFor = false
                 }
                 let fraction = fraction(at: value.location.x, width: width)
-                scrub = Scrub(trackID: scrub?.trackID ?? trackID, fraction: fraction)
+                scrub = Scrub(trackID: scrub?.trackID ?? trackID, fraction: fraction, startMs: scrub?.startMs ?? clock.progressMs)
                 if let target = scrub?.seekTarget(trackID: trackID, durationMs: durationMs) { onScrub?(target) }
             }
             .onEnded { value in
@@ -688,12 +678,35 @@ struct PlaybackProgressView: View {
         let nearest = kept.min { abs($0 - fraction) < abs($1 - fraction) }
         return nearest.flatMap { abs($0 - fraction) * width < 7 ? $0 : nil } ?? fraction
     }
+}
 
-    private func formatTime(_ ms: Int) -> String {
-        let total = max(0, ms / 1000)
-        if total >= 3600 {
-            return String(format: "%d:%02d:%02d", total / 3600, total / 60 % 60, total % 60)
-        }
-        return String(format: "%d:%02d", total / 60, total % 60)
+/// The bar and times as VoiceOver reads them.
+private struct SpokenPosition: ViewModifier {
+    let clock: PlaybackClock
+    let durationMs: Int
+    let scrubbedMs: Int?
+    /// SwiftUI describes its views only while something like VoiceOver asks about them, and the value has
+    /// no other reader. Changing it goes over the views of the whole window.
+    #if os(macOS)
+    @Environment(\.accessibilityEnabled) private var isRead
+    #else
+    private let isRead = true
+    #endif
+    @State private var playedMs: Int
+
+    init(clock: PlaybackClock, durationMs: Int, scrubbedMs: Int?) {
+        (self.clock, self.durationMs, self.scrubbedMs) = (clock, durationMs, scrubbedMs)
+        _playedMs = State(initialValue: clock.progressMs)
+    }
+
+    func body(content: Content) -> some View {
+        // `playedMs` may be from before it was read.
+        let played = PlaybackSeconds(ms: scrubbedMs ?? (isRead ? clock.progressMs : playedMs), durationMs: durationMs).played
+        content
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Playback position")
+            .accessibilityValue("\(PlaybackSeconds.format(played)) of \(PlaybackSeconds.format(max(0, durationMs / 1000)))")
+            .accessibilityAddTraits(.updatesFrequently)
+            .followsSeconds(of: clock, durationMs: durationMs, in: $playedMs, isOn: isRead)
     }
 }

@@ -282,6 +282,35 @@ struct SearchCategoryLoaderTests {
         return page
     }
 
+    @Test func refreshForgetsOldIDsAndKeepsServerOffsets() async {
+        let song = SearchItem.track(UpNextTests.song("tr11"))
+        let first = SearchPage(items: [song, song], offset: 0, limit: 10, total: 25, hasMore: true)
+        let loader = SearchCategoryLoader(query: "night", type: .track, firstPage: first, api: spotify.api)
+        #expect(loader.items == [song])
+        spotify.stub("GET", "search", .fixture("search_all"), .failure(.cancelled), .fixture("search_tracks_page2"))
+        await loader.reload()
+        await loader.loadMore()
+        await loader.loadMore()
+        #expect(spotify.requests.map { $0.query["offset"] } == ["0", "10", "10"])
+        #expect(loader.items.map(\.id) == ["spotify:track:tr1", "spotify:track:tr9", song.id])
+    }
+
+    /// Rows ask again about likes that couldn't be found out with every page, also one with nothing new.
+    @Test func everyPageCounts() async throws {
+        let first = try await overviewTracks()
+        let loader = SearchCategoryLoader(query: "night", type: .track, firstPage: first, api: spotify.api)
+        #expect(loader.pages == 1)
+        spotify.stub("GET", "search", .failure(.notConnectedToInternet), .fixture("search_tracks_page2"), .fixture("search_all"))
+        await loader.loadMore()
+        #expect(loader.pages == 1)
+        await loader.loadMore()
+        #expect(loader.pages == 2)
+        let items = loader.items
+        await loader.reload()
+        #expect(loader.pages == 3)
+        #expect(loader.items != items)
+    }
+
     @Test func reloadWhilePagingAllowsFurtherPages() async throws {
         let first = try await overviewTracks()
         let loader = SearchCategoryLoader(query: "night", type: .track, firstPage: first, api: spotify.api)

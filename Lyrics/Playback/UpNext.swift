@@ -106,8 +106,15 @@ protocol UpNextPlayer: ObservableObject where ObjectWillChangePublisher == Obser
     var interpolatedProgressMs: Int { get }
     /// Whether the app is keeping up with Spotify (polling).
     var isLive: Bool { get }
+    /// Sends for every poll, for a player that doesn't announce the ones that change nothing.
+    var polled: PassthroughSubject<Void, Never> { get }
     /// Set while Up Next needs the Mac app to keep polling with its window out of sight.
     var keepsPollingForUpNext: Bool { get set }
+}
+
+extension UpNextPlayer {
+    /// Never sends, for a player whose `objectWillChange` tells of every poll.
+    var polled: PassthroughSubject<Void, Never> { PassthroughSubject() }
 }
 
 extension SpotifyPlayerService: UpNextPlayer {}
@@ -749,7 +756,9 @@ final class UpNext {
         // A poll sets the song, its position and whether it plays one after another; waiting
         // a moment sees them together, not a new song with the old position. On the main
         // queue, which keeps running while a drag or scroll holds the run loop.
+        // A poll that finds everything as expected changes nothing, but moves the song on.
         player.objectWillChange
+            .merge(with: player.polled)
             .debounce(for: .milliseconds(50), scheduler: DispatchQueue.main)
             .sink { [weak self, weak player] _ in
                 guard let self, let player else { return }

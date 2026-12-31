@@ -35,6 +35,16 @@ struct SpotifyAPITransportTests {
         #expect(try await spotify.api.nextPage(after: second) == nil)
     }
 
+    /// The sign-in goes along with every request.
+    @Test(arguments: ["https://example.com/v1/me/playlists?offset=2", "http://api.spotify.com/v1/me/playlists?offset=2"])
+    func onlySpotifyIsAskedForTheNextPage(next: String) async throws {
+        let url = try #require(URL(string: next))
+        await #expect(throws: SpotifyAPIError.self) {
+            let _: Page<SimplifiedPlaylist>? = try await spotify.api.get(url: url)
+        }
+        #expect(spotify.requests.isEmpty)
+    }
+
     @Test func emptyBodyDecodesToNil() async throws {
         spotify.stub("GET", "me/player/currently-playing", .noContent)
         let playing = try await spotify.api.currentlyPlaying()

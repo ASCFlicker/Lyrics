@@ -25,6 +25,17 @@ struct LyricsPiPTranslationsTests {
         #expect(LyricsPiPTranslations.shown(enabled: true, trackID: "t1", live: live, saved: saved) == [0: "uno", 1: "two (live)", 2: "tres"])
     }
 
+    @Test func liveOnlyLinesStillRequireTheExactInput() {
+        let request = LyricsPiPTranslations.Request(
+            trackID: "t1", lines: [LyricLine(id: 0, time: 1, text: "un")], languages: [0: .french], preferred: .fast
+        )
+        var live = TranslatedLyrics(trackID: "t1", lines: [0: "one"], input: request)
+        #expect(LyricsPiPTranslations.shown(enabled: true, trackID: "t1", live: live, saved: [:]).isEmpty)
+        #expect(LyricsPiPTranslations.shown(enabled: true, trackID: "t1", live: live, saved: [:], request: request) == live.lines)
+        live.lines = [:]
+        #expect(LyricsPiPTranslations.shown(enabled: true, trackID: "t1", live: live, saved: saved, request: request) == saved)
+    }
+
     @Test func anotherSongsLiveTranslationsAreIgnored() {
         // Now Playing last showed the previous song (the main window closed since, say).
         let live = TranslatedLyrics(trackID: "previous", lines: [0: "wrong", 5: "wrong"])

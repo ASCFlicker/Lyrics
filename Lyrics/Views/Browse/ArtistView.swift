@@ -99,7 +99,7 @@ private struct ArtistContent: View {
                             .font(.subheadline)
                             .foregroundStyle(.paleInk)
                         Button("Try Again") { Task { await model.load() } }
-                            .buttonStyle(.glass)
+                            .clearGlassButton()
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.horizontal, inset)
@@ -261,7 +261,7 @@ private struct FollowButton: View {
                     .foregroundStyle(.ink)
                     .contentTransition(.symbolEffect(.replace))
                 }
-                .buttonStyle(.glass)
+                .clearGlassButton()
                 .disabled(model.isUpdatingFollow)
                 .accessibilityLabel(isFollowing ? "Following \(artistName)" : "Follow \(artistName)")
                 .accessibilityHint(isFollowing ? "Unfollows the artist" : "")
@@ -392,7 +392,7 @@ private struct AlbumShelf: View {
                                 .foregroundStyle(.paleInk)
                                 .multilineTextAlignment(.center)
                             Button("Try Again") { Task { await model.loadMore(group) } }
-                                .buttonStyle(.glass)
+                                .clearGlassButton()
                         }
                         .frame(minWidth: ArtistAlbumTile.side, minHeight: ArtistAlbumTile.side)
                     }

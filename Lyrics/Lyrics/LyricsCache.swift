@@ -86,10 +86,11 @@ actor LyricsCache {
         guard
             let url = fileURL(for: trackID),
             let data = try? Data(contentsOf: url),
-            let entry = try? JSONDecoder().decode(Entry.self, from: data)
+            var entry = try? JSONDecoder().decode(Entry.self, from: data)
         else {
             return nil
         }
+        entry.lines = entry.lines.map(LRCParser.limited)
         entries[trackID] = entry
         // Mark it recently used, so pruning keeps songs that are played often.
         try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
@@ -105,7 +106,9 @@ actor LyricsCache {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             try JSONEncoder().encode(entry).write(to: url, options: .atomic)
         } catch {
-            logger.error("Couldn't save \(trackID, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            // One of the user's own files has its tags in its id, and the description a path.
+            let error = error as NSError
+            logger.error("Couldn't save \(trackID, privacy: .private(mask: .hash)): \(error.domain, privacy: .public) \(error.code)")
         }
         pruneOnce()
     }
@@ -130,8 +133,9 @@ actor LyricsCache {
             includingPropertiesForKeys: [.contentModificationDateKey]
         )) ?? []
         guard files.count > Self.maxEntries else { return }
-        let byAge = files.sorted { lastUsed($0) < lastUsed($1) }
-        for url in byAge.prefix(files.count - Self.maxEntries) {
+        let byAge = files.map { (url: $0, date: lastUsed($0)) }
+            .sorted { $0.date < $1.date }
+        for (url, _) in byAge.prefix(files.count - Self.maxEntries) {
             try? FileManager.default.removeItem(at: url)
         }
         entries.removeAll()

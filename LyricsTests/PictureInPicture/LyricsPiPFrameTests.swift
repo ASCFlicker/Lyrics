@@ -462,3 +462,51 @@ struct LyricsPiPTimelineTests {
         #expect(LyricsPiPTimeline.needsResync(clockSeconds: 10, clockRate: 0, progressMs: 10_000, isPlaying: true))
     }
 }
+
+@Suite("Floating lyrics sources")
+struct LyricsPiPSourcesTests {
+    @Test func loweringThePlayerStopsOnlyFrameWork() {
+        var sources = LyricsPiPSources()
+        let player = UUID()
+        sources.appeared(player, visible: true)
+        #expect(sources.needsFrames(isStarting: false, isActive: false))
+
+        sources.setVisible(false, for: player)
+        #expect(!sources.isEmpty)
+        #expect(!sources.needsFrames(isStarting: false, isActive: false))
+        #expect(sources.needsFrames(isStarting: true, isActive: false))
+        #expect(sources.needsFrames(isStarting: false, isActive: true))
+
+        // Restoring Now Playing keeps priming after the window finishes closing.
+        sources.setVisible(true, for: player)
+        #expect(sources.needsFrames(isStarting: false, isActive: false))
+    }
+
+    @Test func aWindowOutlivesItsLastHostUntilStoppedOrFailed() {
+        var sources = LyricsPiPSources()
+        let player = UUID()
+        sources.appeared(player, visible: true)
+        sources.disappeared(player)
+        #expect(sources.isEmpty)
+        #expect(sources.needsFrames(isStarting: true, isActive: false))
+        // An automatic start has no pending button tap.
+        #expect(sources.needsFrames(isStarting: false, isActive: true))
+        #expect(!sources.needsFrames(isStarting: false, isActive: false))
+    }
+
+    @Test func overlappingHostsKeepTheirOwnVisibility() {
+        var sources = LyricsPiPSources()
+        let button = UUID(), toolbar = UUID()
+        sources.appeared(button, visible: false)
+        #expect(!sources.needsFrames(isStarting: false, isActive: false))
+        sources.appeared(toolbar, visible: true)
+        sources.appeared(toolbar, visible: true)
+        sources.setVisible(false, for: button)
+        #expect(sources.needsFrames(isStarting: false, isActive: false))
+        sources.disappeared(toolbar)
+        sources.setVisible(true, for: toolbar)
+        #expect(!sources.needsFrames(isStarting: false, isActive: false))
+        sources.disappeared(button)
+        #expect(sources.isEmpty)
+    }
+}

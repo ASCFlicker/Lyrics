@@ -168,5 +168,7 @@ The app only changes playback, your library or your playlists when you tap a con
 Third parties that receive data:
 
 - **LRCLIB** gets the title, artist, album, and length of every song you play, and of the next song in your queue, to find their lyrics.
-- **NetEase Cloud Music** gets the title and first artist of songs (playing or next in the queue) whose lyrics aren't in Latin script, to find romanization. English songs are never sent. NetEase's endpoints are public but undocumented, so this can stop working, and the app then falls back to on-device romanization.
+- **NetEase Cloud Music** gets the title and first artist of songs (playing or next in the queue) with a lyric line that isn't in Latin script, to find romanization. Songs all in Latin script are never sent. NetEase's endpoints are public but undocumented, so this can stop working, and the app then falls back to on-device romanization.
 - Translation runs entirely on device, with either model.
+
+Kept lines, recent searches and saved lyrics are only on the device. They stay there when you log out, and whoever signs in next sees the kept lines and searches.

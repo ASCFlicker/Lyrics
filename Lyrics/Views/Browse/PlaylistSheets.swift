@@ -328,6 +328,10 @@ struct PlaylistDetailsForm: View {
                 }
             }
             .formStyle(.grouped)
+            #if os(macOS)
+            // Selected text would be on the page's white.
+            .tint(nil as Color?)
+            #endif
             .scrollContentBackground(.hidden)
             .browseSurface()
             // Only the fields, before the toolbar: Cancel has to work while a save hangs.

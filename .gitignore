@@ -10,3 +10,12 @@ xcuserdata/
 *.dSYM.zip
 *.dSYM
 *.profraw
+*.trace
+*.xcresult
+*.xcarchive
+*.mobileprovision
+*.p8
+*.p12
+*.cer
+.env*
+.claude/settings.local.json

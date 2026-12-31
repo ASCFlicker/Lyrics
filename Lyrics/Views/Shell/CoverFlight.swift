@@ -45,6 +45,38 @@ final class CoverFlight {
         }
     }
 
+    /// The words of a line and how wide they are, to put in one row or in several.
+    struct Words {
+        private(set) var texts: [String] = []
+        private var widths: [CGFloat] = []
+        /// After each.
+        private var spaces: [CGFloat] = []
+
+        init(_ line: CoverFlight.Place.Line) {
+            let font = PlayerStyle.sungPlatformFont(size: line.size)
+            func width(_ text: String) -> CGFloat { (text as NSString).size(withAttributes: [.font: font]).width }
+            let space = width(" ")
+            for word in line.text.split(separator: " ") {
+                // Japanese and Chinese go on in the next row after any character.
+                let parts = word.unicodeScalars.contains { (0x3040...0x9FFF).contains($0.value) } ? word.map(String.init) : [String(word)]
+                texts += parts
+                widths += parts.map(width)
+                spaces += parts.indices.map { $0 == parts.count - 1 ? space : 0 }
+            }
+        }
+
+        /// Where each starts, and in which row, broken as text is at `width`. `scale` is for larger type.
+        func places(within width: CGFloat, scale: CGFloat) -> [(x: CGFloat, end: CGFloat, row: Int)] {
+            var x: CGFloat = 0, row = 0
+            return zip(widths, spaces).map { own, space in
+                let own = own * scale
+                if x > 0, x + own > width { (x, row) = (0, row + 1) }
+                defer { x += own + space * scale }
+                return (x, x + own, row)
+            }
+        }
+    }
+
     private struct Key: Hashable {
         let piece: Piece
         let end: End
@@ -64,7 +96,9 @@ final class CoverFlight {
     /// Those that are on the screen.
     @ObservationIgnored var quotes: [KeptLine.ID: Quote] = [:]
     /// Its song was just played from there: the words go up with the player, to their place in the song.
-    private(set) var quote: Quote?
+    private(set) var quote: Quote? {
+        didSet { catchUpWithLine() }
+    }
 
     /// Takes the words of `line` along with the player, once that sets off.
     func carry(_ line: KeptLine) {
@@ -77,7 +111,7 @@ final class CoverFlight {
 
     /// Its place in the player, once the lyrics are at that line.
     var quoteEnd: Place? {
-        guard let quote, let end = linePlaces[.player], end.line?.text == quote.text else { return nil }
+        guard let quote, let end = linePlace(at: .player), end.line?.text == quote.text else { return nil }
         return end
     }
 
@@ -87,17 +121,72 @@ final class CoverFlight {
     var isBringingQuote: Bool { quote != nil && landed != .player }
 
     private var places: [Key: Place] = [:]
-    /// The lyric's, apart, as it moves with every frame while the lyrics scroll.
-    private var linePlaces: [End: Place] = [:]
+    /// The lyric's, apart, as it moves with every frame while the lyrics scroll. Always the latest, but at rest
+    /// a move alone isn't announced: nothing shows it, and setting off reads where the line is by then.
+    @ObservationIgnored private var linePlaces: [End: Place] = [:]
+    /// Announces `linePlaces`.
+    private var lineChanges = 0
+    /// It has moved since that was last announced.
+    @ObservationIgnored private var hasQuietMove = false
+
+    private func linePlace(at end: End) -> Place? {
+        _ = lineChanges
+        return linePlaces[end]
+    }
+
+    /// The flying lyric follows every move of the line.
+    private var followsLine: Bool { landed == nil || isMoving || quote != nil }
+
+    private func setLine(_ place: Place?, at end: End) {
+        let old = linePlaces[end]
+        guard old != place else { return }
+        let couldFly = ends(of: .line) != nil
+        linePlaces[end] = place
+        if followsLine || old?.line != place?.line || couldFly != (ends(of: .line) != nil) {
+            announceLine()
+        } else {
+            hasQuietMove = true
+        }
+    }
+
+    private func announceLine() {
+        hasQuietMove = false
+        lineChanges += 1
+    }
+
+    /// Something sets off: whatever read the line's place before its last quiet move reads it again.
+    private func catchUpWithLine() {
+        if hasQuietMove, followsLine { announceLine() }
+    }
+
+    /// Keep only the moving line’s unscaled measurements.
+    /// Wrapping and Dynamic Type still follow the current width and scale in FlyingLine.
+    @ObservationIgnored private var measured: (line: Place.Line, words: Words)?
+
+    func words(for line: Place.Line) -> Words {
+        if let measured, measured.line.size == line.size, measured.line.style == line.style,
+           measured.line.weight == line.weight, measured.line.text.utf8.elementsEqual(line.text.utf8) {
+            return measured.words
+        }
+        let words = Words(line)
+        measured = (line, words)
+        return words
+    }
+
     /// Where they are, once they're there: nil while they're on their way. The two ends go by this,
     /// as each animates on a clock of its own and could come back after the flying one is gone.
-    fileprivate(set) var landed: End?
+    /// Internal for tests, as is `isMoving`: only `FlyingSong` sets them.
+    var landed: End? {
+        didSet { catchUpWithLine() }
+    }
     /// The player is off the mini player, whose glass would be left empty behind it.
     fileprivate(set) var isAway = false
     /// The player is all but up: what the flying lyric would cross on its way can be there.
     fileprivate(set) var isNearPlayer = false
     /// The player is on its way up or down, or under a finger: the lyrics stay as they are meanwhile.
-    fileprivate(set) var isMoving = false
+    var isMoving = false {
+        didSet { catchUpWithLine() }
+    }
     /// A finger is pulling the player down: what the flying lyric will cross goes already.
     fileprivate(set) var isPulled = false
     /// The mini player itself, which the player grows out of.
@@ -111,7 +200,7 @@ final class CoverFlight {
         guard place != nil || placeOwners[key] == owner else { return }
         placeOwners[key] = owner
         if piece == .line {
-            if linePlaces[end] != place { linePlaces[end] = place }
+            setLine(place, at: end)
         } else if places[key] != place {
             places[key] = place
         }
@@ -128,7 +217,7 @@ final class CoverFlight {
     func ends(of piece: Piece) -> (miniPlayer: Place, player: Place)? {
         if piece == .line {
             if let quote, let player = quoteEnd, origin != nil { return (Place(frame: quote.frame, line: player.line), player) }
-            guard let origin, let miniPlayer = linePlaces[.miniPlayer], let player = linePlaces[.player],
+            guard let origin, let miniPlayer = linePlace(at: .miniPlayer), let player = linePlace(at: .player),
                   // Scrolled away, it has nowhere to fly to.
                   player.frame.minX >= 0, player.frame.minY > 0, player.frame.maxY < origin.minY
             else { return nil }
@@ -407,7 +496,7 @@ struct FlyingSong<Bar: View>: View {
     }
 
     /// A view of its own, so that only it follows the lyrics as they scroll.
-    private struct FlyingLyric: View {
+    struct FlyingLyric: View {
         let flight: CoverFlight
         let bar: CGRect
         let isUp: Bool
@@ -421,7 +510,8 @@ struct FlyingSong<Bar: View>: View {
             } else if let ends = flight.ends(of: .line), let small = ends.miniPlayer.line, let large = ends.player.line {
                 FlyingLine(
                     from: ends.miniPlayer.frame, bar: bar, to: ends.player.frame, small: small, large: large,
-                    rowBottom: flight.rowBottom, screenHeight: screenHeight, isUp: isUp, progress: isUp ? 1 : 0, playerY: playerY
+                    words: flight.words(for: large), rowBottom: flight.rowBottom, screenHeight: screenHeight,
+                    isUp: isUp, progress: isUp ? 1 : 0, playerY: playerY
                 )
             }
         }
@@ -441,7 +531,7 @@ struct FlyingSong<Bar: View>: View {
         let isUp: Bool
         var progress: CGFloat
         var playerY: CGFloat
-        private let words: Words
+        private let words: CoverFlight.Words
         @ScaledMetric private var smallSize: CGFloat
         @ScaledMetric private var largeSize: CGFloat
 
@@ -452,12 +542,12 @@ struct FlyingSong<Bar: View>: View {
 
         init(
             from: CGRect, bar: CGRect, to: CGRect, small: CoverFlight.Place.Line, large: CoverFlight.Place.Line,
-            rowBottom: CGFloat?, screenHeight: CGFloat, isUp: Bool, progress: CGFloat, playerY: CGFloat
+            words: CoverFlight.Words, rowBottom: CGFloat?, screenHeight: CGFloat, isUp: Bool, progress: CGFloat, playerY: CGFloat
         ) {
             (self.from, self.bar, self.to, self.small, self.large) = (from, bar, to, small, large)
             (self.rowBottom, self.screenHeight) = (rowBottom, screenHeight)
             (self.isUp, self.progress, self.playerY) = (isUp, progress, playerY)
-            words = Words(large)
+            self.words = words
             _smallSize = ScaledMetric(wrappedValue: small.size, relativeTo: small.style)
             _largeSize = ScaledMetric(wrappedValue: large.size, relativeTo: large.style)
         }
@@ -583,38 +673,6 @@ struct FlyingSong<Bar: View>: View {
             }
             .font(PlayerStyle.sung(size: size))
             .foregroundStyle(quote.color)
-        }
-    }
-
-    /// The words of a line and how wide they are, to put in one row or in several.
-    private struct Words {
-        private(set) var texts: [String] = []
-        private var widths: [CGFloat] = []
-        /// After each.
-        private var spaces: [CGFloat] = []
-
-        init(_ line: CoverFlight.Place.Line) {
-            let font = PlayerStyle.sungPlatformFont(size: line.size)
-            func width(_ text: String) -> CGFloat { (text as NSString).size(withAttributes: [.font: font]).width }
-            let space = width(" ")
-            for word in line.text.split(separator: " ") {
-                // Japanese and Chinese go on in the next row after any character.
-                let parts = word.unicodeScalars.contains { (0x3040...0x9FFF).contains($0.value) } ? word.map(String.init) : [String(word)]
-                texts += parts
-                widths += parts.map(width)
-                spaces += parts.indices.map { $0 == parts.count - 1 ? space : 0 }
-            }
-        }
-
-        /// Where each starts, and in which row, broken as text is at `width`. `scale` is for larger type.
-        func places(within width: CGFloat, scale: CGFloat) -> [(x: CGFloat, end: CGFloat, row: Int)] {
-            var x: CGFloat = 0, row = 0
-            return zip(widths, spaces).map { own, space in
-                let own = own * scale
-                if x > 0, x + own > width { (x, row) = (0, row + 1) }
-                defer { x += own + space * scale }
-                return (x, x + own, row)
-            }
         }
     }
 

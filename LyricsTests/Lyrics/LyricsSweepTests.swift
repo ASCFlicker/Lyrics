@@ -265,6 +265,35 @@ struct LyricsSweepTests {
         #expect(lines.map(\.time) == [10, 20])
     }
 
+    @Test func netEaseRepeatedLinesUseTheFirstExactReadingBeforeFallbacks() {
+        let source: [NetEaseLyricsService.RomanizedLine] = [
+            .init(key: "音乐", romanized: "yin yue"),
+            .init(key: "a", romanized: "a"),
+            .init(key: "音乐a", romanized: "first"),
+            .init(key: "音乐a", romanized: "second"),
+            .init(key: "", romanized: "noise")
+        ]
+        let lines = LRCParser.plainLines("音樂， A\n音乐a\n…\n音樂， A\n未知\n未知")
+        #expect(NetEaseLyricsService.romanizations(for: lines, using: source) == [
+            0: "first", 1: "first", 3: "first"
+        ])
+        #expect(NetEaseLyricsService.romanizations(for: lines, using: []).isEmpty)
+    }
+
+    @Test func netEaseRepeatedFallbacksKeepSongOrderAndLineIDs() {
+        let source: [NetEaseLyricsService.RomanizedLine] = [
+            .init(key: "你好世界", romanized: "ni hao shi jie"),
+            .init(key: "好", romanized: "first"),
+            .init(key: "世", romanized: "pair"),
+            .init(key: "好", romanized: "second"),
+            .init(key: "世", romanized: "pair")
+        ]
+        let lines = LRCParser.plainLines("好世\n世界\n好世\n世界")
+        #expect(NetEaseLyricsService.romanizations(for: lines, using: source) == [
+            0: "first pair", 1: "shi jie", 2: "first pair", 3: "shi jie"
+        ])
+    }
+
     @Test func netEaseMatchingIgnoresEmptyKeys() {
         let lines = [
             NetEaseLyricsService.RomanizedLine(key: "", romanized: "noise"),
@@ -291,5 +320,11 @@ struct LyricsSweepTests {
             NetEaseLyricsService.RomanizedLine(key: "a\u{00E9}b", romanized: "one two three")
         ]
         #expect(NetEaseLyricsService.romanize(key: "e\u{0301}", using: decomposed) == "two")
+    }
+
+    @Test func aLengthNoSongHasIsNoMatch() {
+        let track = Track(id: "a", name: "A", durationMs: 200_000, artists: [Artist(name: "B")], album: Album(name: "C", images: []))
+        #expect(NetEaseLyricsService.matchesDuration(202_000, of: track))
+        for ms in [Int.min, -1, 0, 204_000, .max] { #expect(!NetEaseLyricsService.matchesDuration(ms, of: track)) }
     }
 }

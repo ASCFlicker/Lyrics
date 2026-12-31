@@ -186,6 +186,138 @@ struct LyricsServiceTests {
         #expect(LyricsService.bestLines(in: Array(records.prefix(2)))?.map(\.text) == ["First", "Second"])
     }
 
+    @Test func bestLinesMatchesEagerSelectionAcrossEdgeCases() {
+        func referenceBestLines(in records: [LRCLIBRecord], isNonLatin: Bool) -> [LyricLine]? {
+            let usable: [[LyricLine]] = records.compactMap { record in
+                if record.instrumental == true { return [.instrumental] }
+                if let synced = record.syncedLyrics, !synced.isEmpty {
+                    let parsed = LRCParser.parse(synced)
+                    if !LRCParser.markingNoteBreaks(parsed).isEmpty { return parsed }
+                }
+                if let plain = record.plainLyrics {
+                    let plainLines = LRCParser.plainLines(plain)
+                    if !plainLines.isEmpty { return plainLines }
+                }
+                return nil
+            }
+            func firstInUsualScript(_ copies: [[LyricLine]]) -> [LyricLine]? {
+                let flags = copies.map(Romanizer.isInNonLatinScript)
+                let nonLatinCount = flags.filter { $0 }.count
+                guard nonLatinCount * 2 != copies.count else { return copies.first }
+                return flags.firstIndex(of: nonLatinCount * 2 > copies.count).map { copies[$0] }
+            }
+            let synced = usable.filter { $0.first?.isSynced == true }
+            if isNonLatin, let copy = synced.first(where: Romanizer.isInNonLatinScript) { return copy }
+            if !synced.isEmpty { return firstInUsualScript(synced) }
+            if usable.first == [.instrumental] { return usable.first }
+            return firstInUsualScript(usable.filter { $0 != [.instrumental] })
+        }
+
+        let noteOnly = "[00:05.00]♪\n[00:10.00]♫ ♬"
+        let mixedNote = "[00:05.00]♪\n[00:10.00]First sung line"
+        let malformed = "[ar:Artist]\nnot a lyric\n[00:10.00]   "
+        let altEnglish = "[00:10.00]Second English copy"
+        let altHangul = "[00:10.00]두 번째 한국어"
+        let pool: [LRCLIBRecord] = [
+            record(instrumental: true, plain: "Ignored plain", synced: hangul),
+            record(plain: "Instrumental"),
+            record(plain: "   \n\t  "),
+            record(plain: "First\nSecond"),
+            record(plain: "비가 내리는 밤"),
+            record(plain: "  Instrumental  ", synced: malformed),
+            record(plain: "Fallback words", synced: noteOnly),
+            record(plain: "Fallback Korean", synced: malformed),
+            record(synced: ""),
+            record(synced: noteOnly),
+            record(synced: malformed),
+            record(synced: mixedNote),
+            record(synced: english),
+            record(synced: altEnglish),
+            record(synced: hangul),
+            record(synced: altHangul),
+            record(synced: romanized),
+            record(synced: bilingual),
+        ]
+
+        // Deterministic PRNG (xorshift64) so failures are reproducible.
+        var state: UInt64 = 0x5EED_CAFE_1234_5678
+        func nextInt(_ upperBound: Int) -> Int {
+            state ^= state << 13
+            state ^= state >> 7
+            state ^= state << 17
+            return Int(state % UInt64(upperBound))
+        }
+
+        for count in [0, 1, 2, 3, 4, 5, 10, 12] {
+            let trials = count <= 1 ? pool.count : 80
+            for trial in 0..<trials {
+                let sample: [LRCLIBRecord] = if count == 0 {
+                    []
+                } else if count == 1 {
+                    [pool[trial]]
+                } else {
+                    (0..<count).map { _ in pool[nextInt(pool.count)] }
+                }
+                for isNonLatin in [false, true] {
+                    #expect(
+                        LyricsService.bestLines(in: sample, isNonLatin: isNonLatin)
+                            == referenceBestLines(in: sample, isNonLatin: isNonLatin)
+                    )
+                }
+            }
+        }
+    }
+
+    @Test func bestLinesPreservesTieOrderDuplicatesAndFallbackRules() {
+        let noteOnly = "[00:05.00]♪"
+        let mixedNote = "[00:05.00]♪\n[00:10.00]Keep note line"
+        let malformed = "no timestamps here"
+        let english2 = "[00:10.00]Another English line"
+        let hangul2 = "[00:10.00]또 다른 한국어"
+
+        // Known non-Latin song picks the first non-Latin synced copy even when Latin leads in count.
+        let nonLatinRecords = [
+            record(synced: malformed),
+            record(synced: noteOnly),
+            record(instrumental: true, synced: hangul2),
+            record(synced: english),
+            record(synced: english2),
+            record(synced: hangul),
+            record(synced: hangul2),
+        ]
+        #expect(LyricsService.bestLines(in: nonLatinRecords, isNonLatin: true)?.first?.text == "비가 내리는 밤")
+
+        // When no non-Latin synced copy exists, a known non-Latin song still falls back to the first synced copy.
+        #expect(
+            LyricsService.bestLines(in: [record(synced: english), record(synced: english2)], isNonLatin: true)?.first?.text
+                == "I left the porch light burning"
+        )
+
+        // Duplicate copies count toward majority and preserve the first copy on ties or wins.
+        #expect(
+            LyricsService.bestLines(in: [record(synced: english), record(synced: hangul), record(synced: hangul)])?.first?.text
+                == "비가 내리는 밤"
+        )
+        #expect(
+            LyricsService.bestLines(in: [record(synced: english), record(synced: hangul), record(synced: english2), record(synced: hangul2)])?.first?.text
+                == "I left the porch light burning"
+        )
+
+        // Note-only synced falls through to plain when no other synced exists, while mixed note lines stay raw.
+        #expect(
+            LyricsService.bestLines(in: [record(plain: "Plain fallback", synced: noteOnly)])?.map(\.text)
+                == ["Plain fallback"]
+        )
+        #expect(
+            LyricsService.bestLines(in: [record(synced: mixedNote)])?.map(\.text)
+                == ["♪", "Keep note line"]
+        )
+
+        // Plain "Instrumental" behaves like an instrumental mark when first, and is skipped after words.
+        #expect(LyricsService.bestLines(in: [record(plain: "   "), record(plain: "  Instrumental  "), record(plain: "Words")]) == [.instrumental])
+        #expect(LyricsService.bestLines(in: [record(plain: "Words"), record(plain: "Instrumental"), record(plain: "비가")])?.map(\.text) == ["Words"])
+    }
+
     // MARK: How long lyrics are kept
 
     @Test func lyricsFoundWhileTheExactLookupFailedAreCheckedSooner() {

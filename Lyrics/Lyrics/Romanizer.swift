@@ -5,6 +5,42 @@ import NaturalLanguage
 /// Korean, BGN for Russian/Ukrainian, and ASCII transliteration for other non-Latin scripts.
 /// Each line is read in its own language, so a Korean song's Chinese verse gets pinyin.
 enum Romanizer {
+    typealias Reading = (languages: [Int: NLLanguage], romanized: [Int: String])
+
+    /// One completed on-device reading, handed off to playback only after it fetches its own lyrics.
+    @MainActor
+    final class ReadingPrefetch {
+        private var next: (trackID: String, lines: [LyricLine], reading: Reading)?
+
+        func prepare(for trackID: String, lines: [LyricLine]) async -> Reading? {
+            guard !Task.isCancelled else { return nil }
+            let reading = await Romanizer.reading(of: lines)
+            guard !Task.isCancelled else { return nil }
+            next = (trackID, lines, reading)
+            return reading
+        }
+
+        func clear() {
+            next = nil
+        }
+
+        func take(for trackID: String, lines: [LyricLine]) -> Reading? {
+            guard let next, next.trackID == trackID else { return nil }
+            self.next = nil
+            // String equality treats composed Hangul and its decomposed form as equal,
+            // but the romanizer reads individual scalars. Check the original bytes too.
+            guard next.lines.elementsEqual(lines, by: {
+                $0 == $1 && $0.text.utf8.elementsEqual($1.text.utf8)
+            }) else { return nil }
+            return next.reading
+        }
+
+        func reading(for trackID: String, lines: [LyricLine]) async -> Reading {
+            if let reading = take(for: trackID, lines: lines) { return reading }
+            return await Romanizer.reading(of: lines)
+        }
+    }
+
     /// Language of each line, keyed by line id. Lines are grouped by script and each group is
     /// judged as a whole, since a short line alone is easy to misjudge. Lines without letters,
     /// and lines whose language can't be told, are left out.
@@ -53,7 +89,7 @@ enum Romanizer {
 
     /// `lineLanguages(of:)` and the romanization that goes with it, worked out off the main
     /// actor: a long song takes long enough (around 100 ms) to hold up the screen.
-    static func reading(of lines: [LyricLine]) async -> (languages: [Int: NLLanguage], romanized: [Int: String]) {
+    static func reading(of lines: [LyricLine]) async -> Reading {
         await Task.detached(priority: .userInitiated) {
             let languages = lineLanguages(of: lines)
             return (languages, romanize(lines, languages: languages))
@@ -65,13 +101,50 @@ enum Romanizer {
     /// similar) songs.
     static func romanize(_ lines: [LyricLine], languages: [Int: NLLanguage]) -> [Int: String] {
         var result: [Int: String] = [:]
-        for line in lines where containsNonLatinLetters(line.text) {
-            let latin = romanize(line.text, language: languages[line.id])
-            if !latin.isEmpty, latin != line.text {
-                result[line.id] = latin
+        var seen: [RomanizeKey: String?] = [:]
+        for index in lines.indices {
+            let line = lines[index]
+            guard containsNonLatinLetters(line.text) else { continue }
+            let key = RomanizeKey(text: line.text, language: languages[line.id])
+            if !seen.isEmpty, let cached = seen[key] {
+                if let cached {
+                    result[line.id] = cached
+                }
+                continue
+            }
+            let latin = romanize(line.text, language: key.language)
+            let value = !latin.isEmpty && latin != line.text ? latin : nil
+            if index + 1 < lines.endIndex {
+                if seen.isEmpty {
+                    seen.reserveCapacity(lines.endIndex - index)
+                }
+                seen[key] = .some(value)
+            }
+            if let value {
+                result[line.id] = value
             }
         }
         return result
+    }
+
+    /// Keyed by raw UTF-8 bytes so canonically equivalent forms (such as composed vs. decomposed
+    /// Hangul) never collide, paired with the line's assigned language.
+    private struct RomanizeKey: Hashable {
+        let text: String
+        let language: NLLanguage?
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.language == rhs.language && lhs.text.utf8.elementsEqual(rhs.text.utf8)
+        }
+
+        func hash(into hasher: inout Hasher) {
+            hasher.combine(language)
+            var copy = text
+            copy.withUTF8 { buffer in
+                hasher.combine(buffer.count)
+                hasher.combine(bytes: UnsafeRawBufferPointer(buffer))
+            }
+        }
     }
 
     /// Whether lyrics are written in a script other than Latin, English hooks and all. One line in

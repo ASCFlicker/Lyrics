@@ -56,7 +56,7 @@ struct SignInAgainPrompt: View {
             )
             .font(.subheadline.weight(.semibold))
         }
-        .buttonStyle(.glass)
+        .clearGlassButton()
         .accessibilityIdentifier(style == .banner ? "BrowseSignIn" : "PlayerSignIn")
         .disabled(auth.isAuthenticating)
     }

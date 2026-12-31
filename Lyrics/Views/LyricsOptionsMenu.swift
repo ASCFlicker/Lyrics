@@ -102,7 +102,7 @@ private struct LyricsToolLook: ViewModifier {
         switch style {
         case .glass:
             content
-                .buttonStyle(.glass)
+                .clearGlassButton()
                 .buttonBorderShape(.circle)
                 .controlSize(.large)
         case .plain:

@@ -1,6 +1,10 @@
 import Combine
 import Foundation
 import NaturalLanguage
+import Observation
+#if os(macOS)
+import AppKit
+#endif
 
 /// Where the shown romanization came from.
 enum RomanizationSource: Equatable {
@@ -25,10 +29,85 @@ private struct PlayingOrder: Equatable {
     let contextURI: String?
 }
 
-/// The playback position, published on its own so only the progress bar redraws as it ticks.
+/// The position remains available to floating lyrics even while the main window is hidden.
 @MainActor
 final class PlaybackClock: ObservableObject {
-    @Published fileprivate(set) var progressMs = 0
+    nonisolated let objectWillChange = ObservableObjectPublisher()
+    private var isInSight = true
+    private var missedTick = false
+    private(set) var progressMs = 0
+
+    func update(_ ms: Int) {
+        guard ms != progressMs else { return }
+        // First, as the layers of the progress bar read it as soon as they're told.
+        progressMs = ms
+        if isInSight { objectWillChange.send() } else { missedTick = true }
+    }
+
+    func setInSight(_ visible: Bool) {
+        isInSight = visible
+        if visible, missedTick {
+            missedTick = false
+            objectWillChange.send()
+        }
+    }
+}
+
+/// Only the views reading these fields follow a lyric change. Floating lyrics read the
+/// latest values on their own timer, even while the main window has no use for redraws.
+@Observable
+@MainActor
+final class SungLineState {
+    @ObservationIgnored private var range = 0..<0
+    @ObservationIgnored private var pause: InstrumentalBreak?
+    @ObservationIgnored private var isInSight = true
+    @ObservationIgnored private var missedLine = false
+    @ObservationIgnored private var missedBreak = false
+
+    var current: Range<Int> {
+        access(keyPath: \.current)
+        return range
+    }
+
+    var instrumentalBreak: InstrumentalBreak? {
+        access(keyPath: \.instrumentalBreak)
+        return pause
+    }
+
+    func update(current: Range<Int>, instrumentalBreak: InstrumentalBreak?) {
+        if range != current {
+            if isInSight {
+                withMutation(keyPath: \.current) { range = current }
+            } else {
+                range = current
+                missedLine = true
+            }
+        }
+        if pause != instrumentalBreak {
+            // The end of a break must stop the dots animating even out of sight.
+            if isInSight || pause != nil {
+                missedBreak = false
+                withMutation(keyPath: \.instrumentalBreak) { pause = instrumentalBreak }
+            } else {
+                pause = instrumentalBreak
+                missedBreak = true
+            }
+        }
+    }
+
+    func setInSight(_ visible: Bool) {
+        isInSight = visible
+        guard visible else { return }
+        // Notify readers even if playback paused while the window was covered.
+        if missedLine {
+            missedLine = false
+            withMutation(keyPath: \.current) {}
+        }
+        if missedBreak {
+            missedBreak = false
+            withMutation(keyPath: \.instrumentalBreak) {}
+        }
+    }
 }
 
 @MainActor
@@ -42,10 +121,10 @@ final class PlaybackCoordinator: ObservableObject {
     /// Lines being sung now: one, or several that share a timestamp. Between lines (the intro, an
     /// instrumental break, the outro) it's empty, positioned at the next line to be sung
     /// (`lines.count` once the last line has ended). Always `0..<0` for plain (unsynced) lyrics.
-    @Published private(set) var current: Range<Int> = 0..<0
-    /// The break being played through, if it's long enough to show dots; `nil` otherwise, the
-    /// outro included, which has no line to count down to.
-    @Published private(set) var instrumentalBreak: InstrumentalBreak?
+    /// Always up to date, but announced only while the app's own window is in sight; the floating
+    /// lyrics read it on their own ticks.
+    var current: Range<Int> { lineState.current }
+    var instrumentalBreak: InstrumentalBreak? { lineState.instrumentalBreak }
     /// Someone's finger is on the progress bar: the clock and the lyrics are where it is, not where
     /// the song is.
     @Published private(set) var isScrubbing = false
@@ -70,10 +149,11 @@ final class PlaybackCoordinator: ObservableObject {
     @Published private(set) var track: Track?
     @Published private(set) var isPlaying: Bool = false
     let clock = PlaybackClock()
+    private let lineState = SungLineState()
 
     private let player = SpotifyPlayerService.shared
     private var cancellables = Set<AnyCancellable>()
-    private var tickTask: Task<Void, Never>?
+    private var ticker: Timer?
     /// The lyrics load in flight, retries included.
     private var loadTask: Task<Void, Never>?
     /// Bumped for every load, so one still in flight can't overwrite a newer one, even for the
@@ -81,8 +161,18 @@ final class PlaybackCoordinator: ObservableObject {
     private var loadGeneration = 0
     /// Gets the next song in the queue ready while this one plays.
     private var upNextTask: Task<Void, Never>?
+    private let readingPrefetch = Romanizer.ReadingPrefetch()
 
     private init() {
+        #if os(macOS)
+        // Covers every window, as the main one can be closed and opened again.
+        NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification)
+            .sink { [weak self] _ in
+                MainActor.assumeIsolated { self?.updateSight() }
+            }
+            .store(in: &cancellables)
+        #endif
+
         // Songs queued in the app go to Spotify one at a time as songs end.
         UpNext.shared.follow(player, queue: .shared)
 
@@ -174,24 +264,25 @@ final class PlaybackCoordinator: ObservableObject {
 
     func start() {
         player.start()
-        guard tickTask == nil else { return }
+        guard ticker == nil else { return }
         if SpotifyAuthService.shared.isAuthenticated {
             Self.checkUpNextAccount()
         }
-        tickTask = Task { [weak self] in
-            while !Task.isCancelled {
-                self?.tick()
-                try? await Task.sleep(nanoseconds: 200_000_000)
-            }
+        // On the main run loop itself: a sleeping task wakes another thread each time, only to come back here.
+        let ticker = Timer(fire: .now, interval: 0.2, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.tick() }
         }
+        // Also while a menu is open or something is being scrolled.
+        RunLoop.main.add(ticker, forMode: .common)
+        self.ticker = ticker
     }
 
     /// Stops following Spotify and forgets the account's things. `keepingUpNext` when the session
     /// ended by itself: the songs queued in the app then wait to see who signs in next, and stay
     /// if it's the same account.
     func stop(keepingUpNext: Bool = false) {
-        tickTask?.cancel()
-        tickTask = nil
+        ticker?.invalidate()
+        ticker = nil
         upNextTask?.cancel()
         upNextTask = nil
         loadTask?.cancel()
@@ -301,12 +392,9 @@ final class PlaybackCoordinator: ObservableObject {
         scrubbedMs = nil
         isScrubbing = false
         let progress = player.progressMs(clampedTo: track?.durationMs)
-        if clock.progressMs != progress {
-            clock.progressMs = progress
-        }
+        clock.update(progress)
         lines = []
-        current = 0..<0
-        instrumentalBreak = nil
+        lineState.update(current: 0..<0, instrumentalBreak: nil)
         lineLanguages = [:]
         lyricsLanguage = nil
         romanizedLines = [:]
@@ -322,6 +410,7 @@ final class PlaybackCoordinator: ObservableObject {
         loadTask?.cancel()
         loadGeneration += 1
         guard let track else {
+            readingPrefetch.clear()
             loadTask = nil
             return
         }
@@ -338,8 +427,9 @@ final class PlaybackCoordinator: ObservableObject {
             do {
                 // Done here rather than when parsing, so lyrics saved before it get it too.
                 let fetched = try await LRCParser.markingNoteBreaks(LyricsService.shared.lyrics(for: track))
-                let (languages, romanized) = await Romanizer.reading(of: fetched)
-                guard generation == loadGeneration else { return }
+                guard generation == loadGeneration, !Task.isCancelled else { return }
+                let (languages, romanized) = await readingPrefetch.reading(for: track.id, lines: fetched)
+                guard generation == loadGeneration, !Task.isCancelled else { return }
                 lines = fetched
                 lineLanguages = languages
                 romanizedLines = romanized
@@ -414,15 +504,17 @@ final class PlaybackCoordinator: ObservableObject {
             let spotify = try? await PlayerQueue.shared.upcoming(after: track.id, maxAge: 30),
             let next = QueueOrder.next(spotify: spotify, upNext: .shared),
             next.id != track.id,
-            let lines = try? await LyricsService.shared.lyrics(for: next),
-            !lines.isEmpty,
+            let fetched = try? await LyricsService.shared.lyrics(for: next),
             !Task.isCancelled
         else {
             return
         }
 
-        let (languages, romanized) = await Romanizer.reading(of: lines)
-        guard !Task.isCancelled else { return }
+        // Note breaks renumber the lines. Use the same IDs here as when the song starts.
+        let lines = LRCParser.markingNoteBreaks(fetched)
+        guard !lines.isEmpty,
+              let (languages, romanized) = await readingPrefetch.prepare(for: next.id, lines: lines),
+              !Task.isCancelled else { return }
         // Like the playing song, Latin-script titles aren't sent to NetEase.
         if !romanized.isEmpty {
             _ = await NetEaseLyricsService.shared.romanization(for: next, lines: lines)
@@ -434,12 +526,22 @@ final class PlaybackCoordinator: ObservableObject {
 
     // MARK: Position
 
+    #if os(macOS)
+    /// Looked up rather than remembered, as an app opened hidden is never told it can't be seen.
+    private func updateSight() {
+        let isInSight = MainWindow.isInSight
+        clock.setInSight(isInSight)
+        lineState.setInSight(isInSight)
+    }
+    #endif
+
     private func tick() {
+        #if os(macOS)
+        updateSight()
+        #endif
         let progressMs = scrubbedMs ?? player.interpolatedProgressMs
         // Only changes are published, so a paused or idle screen doesn't redraw five times a second.
-        if clock.progressMs != progressMs {
-            clock.progressMs = progressMs
-        }
+        clock.update(progressMs)
         if isPlaying != player.isPlaying {
             isPlaying = player.isPlaying
         }
@@ -447,14 +549,8 @@ final class PlaybackCoordinator: ObservableObject {
             track = player.track
         }
 
-        let sung = sungLines(at: progressMs)
-        if sung != current {
-            current = sung
-        }
-        let pause = breakBefore(sung)
-        if pause != instrumentalBreak {
-            instrumentalBreak = pause
-        }
+        let sung = Self.sungLines(at: progressMs, in: lines)
+        lineState.update(current: sung, instrumentalBreak: breakBefore(sung))
     }
 
     /// The break before line `sung.lowerBound` when nothing is being sung, if it's long enough
@@ -470,19 +566,36 @@ final class PlaybackCoordinator: ObservableObject {
         return InstrumentalBreak(nextIndex: next, start: start, end: end)
     }
 
-    /// The lines sung at `progressMs`, as `current` describes them.
-    private func sungLines(at progressMs: Int) -> Range<Int> {
+    /// The lines sung at `progressMs`, as `current` describes them. Lines are sorted by time.
+    nonisolated static func sungLines(at progressMs: Int, in lines: [LyricLine]) -> Range<Int> {
         // Plain lyrics' times are evenly spaced placeholders, so there's no sung line to follow.
         guard lines.first?.isSynced == true else { return 0..<0 }
+
+        // Find the first matching timestamp, or the end index if none match.
+        func firstIndex(where matches: (TimeInterval) -> Bool) -> Int {
+            var low = 0
+            var high = lines.count
+            while low < high {
+                let mid = low + (high - low) / 2
+                if matches(lines[mid].time) {
+                    high = mid
+                } else {
+                    low = mid + 1
+                }
+            }
+            return low
+        }
+
         let seconds = Double(progressMs) / 1000
-        // Lines are sorted by time; before the first one starts, it's the intro.
-        guard let last = lines.lastIndex(where: { $0.time <= seconds }) else { return 0..<0 }
-        if let end = lines[last].endTime, seconds >= end {
+        let next = firstIndex { $0 > seconds }
+        guard next > 0 else { return 0..<0 } // Intro
+        let last = lines[next - 1]
+        if let end = last.endTime, seconds >= end {
             // An instrumental break, or the outro after the last line.
-            return (last + 1)..<(last + 1)
+            return next..<next
         }
         // Lines that share a timestamp are sung together, like a line and its translation.
-        let start = lines.firstIndex { $0.time == lines[last].time } ?? last
-        return start..<(last + 1)
+        let start = firstIndex { $0 >= last.time }
+        return start..<next
     }
 }

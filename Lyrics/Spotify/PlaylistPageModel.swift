@@ -420,6 +420,13 @@ final class PlaylistPageModel: ObservableObject {
                 // A short, empty response with a non-empty remainder cannot locate
                 // the next row. Leave a retry instead of looping or truncating the list.
                 if page.items.isEmpty, let total = page.total, offset < total { throw SpotifyAPIError.badResponse }
+                // At the end of the only possible list, there's no overlap to compare.
+                // Avoid reading every loaded row's URI again for each ordinary page.
+                if pastEdits.isEmpty, offset == entries.count {
+                    entries += page.items.map { PlaylistEntry(item: $0) }
+                    total = page.items.isEmpty ? entries.count : page.total ?? total
+                    return
+                }
                 let lists = pastEdits.map(\.list) + [entries.map { $0.item.item?.uri }]
                 let answer = page.items.map { $0.item?.uri }
                 let match = Self.listAnswered(by: answer, at: offset, among: lists)

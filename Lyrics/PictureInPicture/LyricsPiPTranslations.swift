@@ -18,11 +18,17 @@ final class LyricsPiPTranslations {
 
     private let coordinator = PlaybackCoordinator.shared
     /// Now Playing's translations, for whichever song it last showed.
-    private var live = TranslatedLyrics()
+    private var live = TranslatedLyrics() {
+        didSet { cachedLines = nil }
+    }
     /// The Now Playing views on screen, which translate the song themselves.
     private var nowPlaying = NowPlayingPresence()
     /// What's saved or was translated here, for `loaded`.
-    private var saved: [Int: String] = [:]
+    private var saved: [Int: String] = [:] {
+        didSet { cachedLines = nil }
+    }
+    /// Reuse the merge between updates. A new request and reset both clear `saved`.
+    private var cachedLines: [Int: String]?
     private var loaded: Request?
     private var needsReload = false
     private var loading: Task<Void, Never>?
@@ -53,10 +59,14 @@ final class LyricsPiPTranslations {
         }
         let preferred = UserDefaults.standard.string(forKey: "translationModel").flatMap(LyricsTranslation.Model.init) ?? .fast
         let request = Request(trackID: trackID, lines: coordinator.lines, languages: coordinator.lineLanguages, preferred: preferred)
-        if request != loaded || needsReload {
-            load(request, keepingSaved: request == loaded)
+        let sameRequest = request == loaded
+        if !sameRequest || needsReload {
+            load(request, keepingSaved: sameRequest)
         }
-        return Self.shown(enabled: enabled, trackID: trackID, live: live, saved: saved, request: request)
+        if let cachedLines { return cachedLines }
+        let result = Self.shown(enabled: enabled, trackID: trackID, live: live, saved: saved, request: request)
+        cachedLines = result
+        return result
     }
 
     private func reset() {
@@ -74,6 +84,8 @@ final class LyricsPiPTranslations {
     nonisolated static func shown(enabled: Bool, trackID: String?, live: TranslatedLyrics, saved: [Int: String], request: Request? = nil) -> [Int: String] {
         guard enabled, let trackID else { return [:] }
         guard live.trackID == trackID, live.input == request else { return saved }
+        if saved.isEmpty { return live.lines }
+        if live.lines.isEmpty { return saved }
         return saved.merging(live.lines) { _, live in live }
     }
 

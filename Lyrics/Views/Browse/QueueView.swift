@@ -196,7 +196,7 @@ struct QueueView: View {
                             .foregroundStyle(.paleInk)
                         Button("Try Again") { Task { await load(maxAge: 0) } }
                             .font(.footnote.weight(.semibold))
-                            .buttonStyle(.glass)
+                            .clearGlassButton()
                     }
                     .padding(.top, 12)
                 }

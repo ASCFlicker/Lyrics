@@ -211,6 +211,33 @@ struct LyricsPiPAnimator {
     }
 }
 
+/// On iPhone the player stays mounted below Library and Search. Its layer and audio
+/// session can stay in place, but only a visible host needs a primed frame. Hosts can
+/// overlap as the button moves between the header, controls and toolbar.
+struct LyricsPiPSources {
+    private var visibility: [UUID: Bool] = [:]
+
+    var isEmpty: Bool { visibility.isEmpty }
+
+    mutating func appeared(_ id: UUID, visible: Bool) {
+        visibility[id] = visible
+    }
+
+    mutating func setVisible(_ visible: Bool, for id: UUID) {
+        // A late change after disappearance mustn't bring the host back.
+        guard visibility[id] != nil else { return }
+        visibility[id] = visible
+    }
+
+    mutating func disappeared(_ id: UUID) {
+        visibility[id] = nil
+    }
+
+    func needsFrames(isStarting: Bool, isActive: Bool) -> Bool {
+        isStarting || isActive || visibility.values.contains(true)
+    }
+}
+
 /// How much the iPhone's floating window does at a time, by whether anyone can see it. Drawing
 /// a frame takes the main thread and battery, and the window's loop runs without the window too,
 /// to have a current frame ready for it to start from.

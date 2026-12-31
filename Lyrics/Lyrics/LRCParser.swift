@@ -1,13 +1,31 @@
 import Foundation
 
 enum LRCParser {
+    private static let timestamp = try? NSRegularExpression(pattern: #"\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]"#)
+
+    /// Anyone can add lyrics to LRCLIB. These are far more than any song has, and little enough to show.
+    static let maxBytes = 1_000_000, maxLines = 2_000, maxLineLength = 1_000, maxShownBytes = 300_000
+
+    static func limited(_ lines: [LyricLine]) -> [LyricLine] {
+        var bytes = 0
+        return lines.prefix(maxLines).map { line in
+            guard line.text.utf8.count > maxLineLength else { return line }
+            return LyricLine(
+                id: line.id, time: line.time, text: String(line.text.prefix(maxLineLength)),
+                isSynced: line.isSynced, endTime: line.endTime
+            )
+        }.prefix {
+            bytes += $0.text.utf8.count
+            return bytes <= maxShownBytes
+        }.map { $0 }
+    }
+
     /// Parses LRC lines like `[mm:ss.xx]text` (or `.xxx`, or `:xx`), including lines sung at
     /// several times, written `[00:12.00][01:30.00]text`. An empty timestamped line marks when
     /// the line before it ends, an `[offset:+500]` header shifts every time, and enhanced LRC's
     /// word timings (`<00:12.34>`) are left out of the text.
     static func parse(_ syncedLyrics: String) -> [LyricLine] {
-        let pattern = #"\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]"#
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+        guard let timestamp, syncedLyrics.utf8.count <= maxBytes else { return [] }
 
         /// A timestamp and the text sung from then; empty text is an end marker.
         struct Entry {
@@ -29,13 +47,19 @@ enum LRCParser {
         // A byte order mark would keep the first line's timestamp from being at its start.
         let trimmable = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{FEFF}"))
         for raw in syncedLyrics.components(separatedBy: .newlines) {
+            guard entries.count < maxLines else { break }
             let trimmed = raw.trimmingCharacters(in: trimmable)
             guard !trimmed.isEmpty else { continue }
+
+            if let (time, text) = singleTimestamp(in: trimmed) {
+                entries.append(Entry(time: time, text: cleanText(text), order: entries.count))
+                continue
+            }
 
             // Every timestamp at the start of the line; the text follows the last one.
             var times: [TimeInterval] = []
             var textStart = trimmed.startIndex
-            while let match = regex.firstMatch(
+            while times.count < maxLines, let match = timestamp.firstMatch(
                 in: trimmed,
                 options: .anchored,
                 range: NSRange(textStart..., in: trimmed)
@@ -73,7 +97,7 @@ enum LRCParser {
             }
             lines.append(LyricLine(id: lines.count, time: entry.time, text: entry.text, endTime: endTime))
         }
-        return lines
+        return limited(lines)
     }
 
     /// LRC files often mark an instrumental with a line of just "♪". Such a line ends the one
@@ -108,12 +132,39 @@ enum LRCParser {
     }
 
     static func plainLines(_ plainLyrics: String) -> [LyricLine] {
-        plainLyrics
+        guard plainLyrics.utf8.count <= maxBytes else { return [] }
+        return limited(plainLyrics
             .components(separatedBy: .newlines)
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
             .enumerated()
-            .map { LyricLine(id: $0.offset, time: Double($0.offset) * 5, text: $0.element, isSynced: false) }
+            .map { LyricLine(id: $0.offset, time: Double($0.offset) * 5, text: $0.element, isSynced: false) })
+    }
+
+    /// Fast path for a single [mm:ss.xx] or [mm:ss.xxx]. Leave other forms, repeated
+    /// tags and non-character boundaries to the full matcher.
+    private static func singleTimestamp(in line: String) -> (TimeInterval, Substring)? {
+        var bytes = line[...].utf8
+        func digit() -> Int? {
+            guard let byte = bytes.popFirst(), (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(byte) else { return nil }
+            return Int(byte - UInt8(ascii: "0"))
+        }
+        func pair() -> Int? {
+            guard let tens = digit(), let units = digit() else { return nil }
+            return tens * 10 + units
+        }
+
+        guard bytes.popFirst() == UInt8(ascii: "["), let minutes = pair(),
+              bytes.popFirst() == UInt8(ascii: ":"), let seconds = pair(),
+              bytes.popFirst() == UInt8(ascii: "."), let fraction = pair() else { return nil }
+        var ms = fraction * 10
+        if bytes.first != UInt8(ascii: "]") {
+            guard let last = digit() else { return nil }
+            ms += last
+        }
+        guard bytes.popFirst() == UInt8(ascii: "]"), bytes.first != UInt8(ascii: "["),
+              let start = String.Index(bytes.startIndex, within: line) else { return nil }
+        return (Double(minutes * 60 + seconds) + Double(ms) / 1000, line[start...])
     }
 
     /// Seconds for a matched `[mm:ss.xx]` tag.
@@ -142,6 +193,19 @@ enum LRCParser {
     /// A line's text without enhanced LRC's word timings (`<00:12.34>`, `<00:12:34>`), and
     /// without the extra spaces they leave behind.
     private static func cleanText(_ text: Substring) -> String {
+        // Ordinary lyrics have neither word timings nor runs of whitespace.
+        var previousSpace = false
+        for scalar in text.unicodeScalars {
+            let space = scalar.properties.isWhitespace
+            if scalar == "<" || (previousSpace && space) {
+                return cleanWordTimingsAndSpaces(text)
+            }
+            previousSpace = space
+        }
+        return text.trimmingCharacters(in: .whitespaces)
+    }
+
+    private static func cleanWordTimingsAndSpaces(_ text: Substring) -> String {
         text
             .replacingOccurrences(of: #"<\d{1,3}:\d{2}(?:[.:]\d{1,3})?>"#, with: "", options: .regularExpression)
             // A run keeps its first character, so a lone ideographic space in CJK lyrics stays as written.

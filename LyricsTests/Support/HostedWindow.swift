@@ -80,9 +80,16 @@ final class HostedWindow {
 
     /// Presses and lets go without a pause, as other tests could keep the main thread busy in
     /// one, and a tap held for most of a second doesn't count.
-    func click(_ point: CGPoint) async {
+    /// `first` is done right before, as by what the app has look at events on their way.
+    /// With `isHeld`, the app gets to whatever it left for right after the press before the release.
+    func click(_ point: CGPoint, isHeld: Bool = false, first: @escaping @MainActor () -> Void = {}) async {
         await inTurn { [self] in
+            first()
             send(.leftMouseDown, at: point)
+            if isHeld {
+                await withCheckedContinuation { held in RunLoop.main.perform(inModes: [.common]) { held.resume() } }
+                await settle(.milliseconds(30))
+            }
             send(.leftMouseUp, at: point)
         }
     }
@@ -127,6 +134,7 @@ final class HostedWindow {
             let frame = window.convertFromScreen((Self.read("accessibilityFrame", of: object) as? CGRect) ?? .zero)
             return Element(
                 label: label,
+                value: Self.read("accessibilityValueDescription", of: object) as? String,
                 frame: CGRect(x: frame.minX, y: size.height - frame.maxY, width: frame.width, height: frame.height),
                 object: object
             )
@@ -145,6 +153,7 @@ final class HostedWindow {
 
     struct Element {
         let label: String
+        let value: String?
         let frame: CGRect
         fileprivate let object: NSObject
     }

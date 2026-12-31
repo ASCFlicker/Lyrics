@@ -1,3 +1,9 @@
+import Foundation
+#if os(macOS)
+import AppKit
+#endif
+import QuartzCore
+import SwiftUI
 import Testing
 @testable import Lyrics
 
@@ -28,6 +34,126 @@ struct BackdropTests {
         #expect(!MeshBackdrop.isPaused(reduceMotion: false, isShowing: true))
         #expect(MeshBackdrop.isPaused(reduceMotion: false, isShowing: false))
         #expect(MeshBackdrop.isPaused(reduceMotion: true, isShowing: true))
+        #expect(!MeshBackdrop.isPaused(reduceMotion: false, isShowing: true, isWindowInSight: true))
+        #expect(MeshBackdrop.isPaused(reduceMotion: false, isShowing: true, isWindowInSight: false))
+    }
+
+    #if os(macOS)
+    private final class StubWindow: NSWindow {
+        var isOpen = true
+        var isSeen = true
+        override var isVisible: Bool { isOpen }
+        override var canBecomeMain: Bool { true }
+        override var occlusionState: NSWindow.OcclusionState { isSeen ? .visible : [] }
+    }
+
+    private final class StubPanel: NSPanel {
+        override var isVisible: Bool { true }
+        override var canBecomeMain: Bool { true }
+        override var occlusionState: NSWindow.OcclusionState { .visible }
+    }
+
+    @MainActor
+    private static func drainMainQueue() async {
+        await withCheckedContinuation { continuation in
+            OperationQueue.main.addOperation {
+                continuation.resume()
+            }
+        }
+    }
+
+    @MainActor
+    @Test func macMeshTracksMainWindowVisibilityThroughNotifications() async {
+        let center = NotificationCenter()
+        let window = StubWindow()
+        window.isReleasedWhenClosed = false
+        let panel = StubPanel()
+        panel.isReleasedWhenClosed = false
+        var checks = 0
+
+        // Launch before the window is visible, then show it before onAppear runs.
+        window.isOpen = false
+        let visibility = MeshBackdrop.WindowVisibility(center: center) {
+            checks += 1
+            return MainWindow.isInSight(among: [panel, window])
+        }
+        #expect(!visibility.isInSight)
+        #expect(MeshBackdrop.isPaused(reduceMotion: false, isShowing: true, isWindowInSight: visibility.isInSight))
+        #expect(checks == 1)
+
+        window.isOpen = true
+        visibility.start()
+        #expect(visibility.isInSight)
+        #expect(!MeshBackdrop.isPaused(reduceMotion: false, isShowing: true, isWindowInSight: visibility.isInSight))
+        #expect(checks == 2)
+
+        // Covered while the floating panel remains visible.
+        window.isSeen = false
+        center.post(name: NSWindow.didChangeOcclusionStateNotification, object: window)
+        await Self.drainMainQueue()
+        #expect(!visibility.isInSight)
+        #expect(MeshBackdrop.isPaused(reduceMotion: false, isShowing: true, isWindowInSight: visibility.isInSight))
+        #expect(checks == 3)
+
+        // Uncovered again.
+        window.isSeen = true
+        center.post(name: NSWindow.didChangeOcclusionStateNotification, object: window)
+        await Self.drainMainQueue()
+        #expect(visibility.isInSight)
+        #expect(checks == 4)
+
+        // Minimized and restored.
+        window.isOpen = false
+        center.post(name: NSWindow.didMiniaturizeNotification, object: window)
+        await Self.drainMainQueue()
+        #expect(!visibility.isInSight)
+        #expect(checks == 5)
+
+        window.isOpen = true
+        center.post(name: NSWindow.didDeminiaturizeNotification, object: window)
+        await Self.drainMainQueue()
+        #expect(visibility.isInSight)
+        #expect(checks == 6)
+
+        // Stopped view unregisters observers and does not react to later notifications.
+        visibility.stop()
+        window.isSeen = false
+        center.post(name: NSWindow.didChangeOcclusionStateNotification, object: window)
+        await Self.drainMainQueue()
+        #expect(visibility.isInSight)
+        #expect(checks == 6)
+
+        // Restarting refreshes missed notifications immediately.
+        visibility.start()
+        #expect(!visibility.isInSight)
+        #expect(checks == 7)
+        visibility.stop()
+    }
+    #endif
+
+    // MARK: Drift
+
+    /// Drawing less often must not turn the drift into visible steps.
+    @Test func theMeshMovesInSmallSteps() {
+        let step = MeshBackdrop.frameInterval
+        // Both waves come back together after 2π / 0.01 seconds.
+        for time in stride(from: 0, to: 2 * Double.pi / 0.01, by: 0.5) {
+            for (from, to) in zip(MeshBackdrop.points(at: time), MeshBackdrop.points(at: time + step)) {
+                #expect(max(abs(to.x - from.x), abs(to.y - from.y)) < 0.003)
+            }
+        }
+    }
+
+    @Test func theMeshKeepsItsPath() {
+        let time = 12.5
+        let a = Float(sin(time * 0.35)) * 0.12
+        let b = Float(cos(time * 0.27)) * 0.12
+        let expected: [SIMD2<Float>] = [
+            [0, 0], [0.5 + b, 0], [1, 0],
+            [0, 0.5 + a], [0.5 + b, 0.5 - a], [1, 0.5 - b],
+            [0, 1], [0.5 - a, 1], [1, 1]
+        ]
+        #expect(MeshBackdrop.points(at: time) == expected)
     }
 
     @Test func theDotsHoldStillWhileThePlayerIsDown() {

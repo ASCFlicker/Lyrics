@@ -28,12 +28,15 @@ final class SearchCategoryLoader {
 
     private(set) var stoppedShort: Stop?
     private(set) var total: Int?
+    /// How many pages have come. With each one, rows whose songs' likes couldn't be found out ask again.
+    private(set) var pages = 0
 
     @ObservationIgnored private let api: SpotifyAPI
     /// The list outlives signing in again, but a load doesn't: one started under an earlier
     /// sign-in mustn't ask for its search with the next one's.
     @ObservationIgnored private let currentSignIn: @MainActor () -> Int?
     @ObservationIgnored private var nextOffset: Int? = 0
+    @ObservationIgnored private var knownIDs = Set<String>()
     /// Bumped by `reload`, so a page still loading for the old list is dropped.
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var isRefreshing = false
@@ -152,11 +155,16 @@ final class SearchCategoryLoader {
 
     private func apply(_ page: SearchPage, replacing: Bool) {
         // Spotify's results can shift between pages (and repeat within one); show each once.
-        var known = replacing ? [] : Set(items.map(\.id))
-        let fresh = page.items.filter { known.insert($0.id).inserted }
-        items = replacing ? fresh : items + fresh
+        if replacing { knownIDs.removeAll() }
+        let fresh = page.items.filter { knownIDs.insert($0.id).inserted }
+        if replacing {
+            items = fresh
+        } else {
+            items.append(contentsOf: fresh)
+        }
         total = replacing ? page.total : (page.total ?? total)
         nextOffset = page.nextOffset
+        pages += 1
     }
 }
 

@@ -22,7 +22,7 @@ private struct Host: View {
         Color.black
             .modifier(LyricsTranslationModifier(lines: song.lines, trackID: song.trackID, languages: song.languages,
                                                 model: song.model, preferred: song.model ?? .fast,
-                                                currentIndex: 0, translated: $song.translated))
+                                                currentIndex: { 0 }, translated: $song.translated))
     }
 }
 

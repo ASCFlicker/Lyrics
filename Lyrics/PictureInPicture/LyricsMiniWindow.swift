@@ -459,7 +459,7 @@ struct LyricsMiniWindowButton: View {
                 .font(.body.weight(.semibold))
                 .frame(width: 24, height: 24)
         }
-        .buttonStyle(.glass)
+        .clearGlassButton()
         .buttonBorderShape(.circle)
         .controlSize(.large)
         .help(controller.isShown ? "Close Floating Lyrics (⌥⌘L)" : "Float Lyrics over Other Apps (⌥⌘L)")

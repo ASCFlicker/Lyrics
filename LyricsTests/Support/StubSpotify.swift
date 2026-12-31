@@ -273,8 +273,9 @@ final class StubURLProtocol: URLProtocol {
 
 /// Waits until `condition` holds, checking every few milliseconds, for up to `timeout`.
 /// Returns whether it ever did.
+/// In a full run, over a thousand tests take turns on the main thread, which can keep one waiting for seconds.
 @MainActor
-func waitUntil(timeout: Duration = .seconds(2), _ condition: () async -> Bool) async -> Bool {
+func waitUntil(timeout: Duration = .seconds(15), _ condition: () async -> Bool) async -> Bool {
     let clock = ContinuousClock()
     let deadline = clock.now.advanced(by: timeout)
     while clock.now < deadline {

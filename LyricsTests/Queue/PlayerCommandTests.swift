@@ -108,28 +108,35 @@ struct PlayerCommandTests {
         spotify.stub("PUT", "me/player/play") { request in
             request.query["device_id"] == nil ? .error(404, reason: "NO_ACTIVE_DEVICE") : .noContent
         }
-        let store = DeviceStore(api: spotify.api, isThisDevice: { _ in false }, refreshAfterTransfer: nil, onPlaybackChanged: {})
+        // Hold only DeviceStore's requests so a post-command poll after tap 1 cannot steal a pass.
+        let deviceTokens = StubTokens()
+        let deviceAPI = SpotifyAPI(session: spotify.session, tokens: deviceTokens)
+        let store = DeviceStore(api: deviceAPI, isThisDevice: { _ in false }, refreshAfterTransfer: nil, onPlaybackChanged: {})
         let resolver = ConnectDeviceResolver(store: store, chooser: ConnectDeviceResolverTests.FakeChooser { _ in nil })
+        var resolveCalls = 0
         let player = SpotifyPlayerService(
             api: spotify.api,
             auth: SpotifyAuthService(storage: MemoryTokenStorage.signedIn(), session: spotify.session),
             followsAppVisibility: false,
-            resolveDevice: { await resolver.resolveNoActiveDevice(canAsk: $0, isWanted: $1) }
+            resolveDevice: {
+                resolveCalls += 1
+                return await resolver.resolveNoActiveDevice(canAsk: $0, isWanted: $1)
+            }
         )
         await player.pollOnce()
         // Play goes out and is refused; the list of devices waits.
-        await spotify.tokens.hold(after: 1)
+        await deviceTokens.hold()
         player.togglePlayPause()
-        #expect(await waitUntil { await spotify.tokens.waiting == 1 })
+        #expect(await waitUntil { await deviceTokens.waiting == 1 })
         #expect(!player.isPlaying)
-        await spotify.tokens.hold(after: 1)
         player.togglePlayPause()
-        #expect(await waitUntil { spotify.requests("PUT", "me/player/play").count == 2 })
-        try? await Task.sleep(for: .milliseconds(50))
-        await spotify.tokens.releaseAll()
+        #expect(await waitUntil { resolveCalls == 2 })
+        #expect(spotify.requests("PUT", "me/player/play").count == 2)
+        await deviceTokens.releaseAll()
 
         #expect(await waitUntil { spotify.requests("PUT", "me/player/play").count == 3 })
         #expect(spotify.requests("PUT", "me/player/play").last?.query["device_id"] == "only")
+        #expect(spotify.requests("GET", "me/player/devices").count == 1)
         #expect(player.commandError == nil)
         #expect(await settled())
         // Once, though it was tapped twice.

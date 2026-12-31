@@ -6,20 +6,25 @@ struct KeepsLine: ViewModifier {
     /// `nil` where lines can't be kept.
     let track: Track?
     let hold: LyricHold
+    /// See `LineRoom`.
+    var isThere = true
     @Environment(NowPlayingArtwork.self) private var artwork: NowPlayingArtwork?
 
     func body(content: Content) -> some View {
         if let track, line != .instrumental {
             let isKept = KeptLines.shared.isKept(line.text, of: track)
-            // Two passages can have it in both.
-            let count = isKept ? KeptLines.shared.count(with: line.text, of: track) : 0
-            let action = !isKept ? "Add to Kept Lines" : count > 1 ? "Remove \(count) Kept Lines" : "Remove from Kept Lines"
+            let action = isKept ? "Remove from Kept Lines" : "Add to Kept Lines"
+            // With the ones it goes together with.
+            let count = isKept ? KeptLines.shared.passages(with: line.text, of: track).reduce(0) { $0 + $1.parts.count } : 0
             // With its quotation mark, or the menu's own picture of the line would have a piece missing until
             // it has closed.
             // And with half the space to the lines around it, where a finger is as likely to be.
-            content.padding(.leading, Self.margin).padding(.vertical, Self.gap).contentShape(.rect).contextMenu {
+            content.padding(Self.menuInsets(1)).contentShape(LineRoom(isThere: isThere)).contextMenu {
                 Button(action, systemImage: isKept ? "minus.circle" : "quote.opening") {
                     toggle(line, of: track, isKept: isKept)
+                }
+                if count > 1 {
+                    Button("Remove All \(count) Lines", systemImage: "text.badge.minus") { Self.removeAll(with: line, of: track) }
                 }
                 Button("Copy", systemImage: "document.on.document") { Pasteboard.copy(line.text) }
             } preview: {
@@ -27,33 +32,42 @@ struct KeepsLine: ViewModifier {
                     .onAppear { hold.menu(isUp: true) }
                     .onDisappear { hold.menu(isUp: false) }
             }
-            .padding(.vertical, -Self.gap)
-            .padding(.leading, -Self.margin)
+            .padding(Self.menuInsets(-1))
             .accessibilityAction(named: action) { toggle(line, of: track, isKept: isKept) }
         } else {
             content
         }
     }
 
-    private static let margin: CGFloat = 24
-    private static let gap: CGFloat = 8
-
-    private func toggle(_ line: LyricLine, of track: Track, isKept: Bool) {
-        if isKept { Self.remove(line, of: track) } else { Self.keep([line], of: track, look: artwork) }
+    private static func menuInsets(_ sign: CGFloat) -> EdgeInsets {
+        EdgeInsets(top: sign * 8, leading: sign * 24, bottom: sign * 8, trailing: 0)
     }
 
-    static func keep(_ lines: [LyricLine], of track: Track, look: NowPlayingArtwork?) {
+    private func toggle(_ line: LyricLine, of track: Track, isKept: Bool) {
+        if isKept {
+            Self.remove(line, of: track, in: hold.song)
+        } else {
+            let index = hold.song.firstIndex(of: line)
+            Self.keep(index.map { $0...$0 } ?? 0...0, in: index == nil ? [line] : hold.song, of: track, look: artwork)
+        }
+    }
+
+    /// With the ones next to them that are kept already.
+    static func keep(_ lines: ClosedRange<Int>, in song: [LyricLine], of track: Track, look: NowPlayingArtwork?) {
+        let kept = KeptLines.shared.lines(of: track)
+        let lines = song[KeptLine.joining(lines, in: song, with: kept)].filter { $0 != .instrumental }
         guard !lines.isEmpty else { return }
         let look = look?.isOf(track) == true ? look : nil
-        let line = KeptLine(lines, of: track, ink: look?.ink, wash: look?.wash)
+        let line = KeptLine(lines, of: track, ink: look?.ink, wash: look?.wash, like: kept)
         save("Kept in your Library", of: line) { try KeptLines.shared.keep(line) }
     }
 
-    static func remove(_ line: LyricLine, of track: Track) {
-        let count = KeptLines.shared.count(with: line.text, of: track)
-        save(count > 1 ? "Removed \(count) Kept Lines" : "Removed from Kept Lines") {
-            try KeptLines.shared.removeAll(with: line.text, of: track)
-        }
+    static func remove(_ line: LyricLine, of track: Track, in song: [LyricLine]) {
+        save("Removed from Kept Lines") { try KeptLines.shared.removeLine(line.text, of: track, in: song) }
+    }
+
+    private static func removeAll(with line: LyricLine, of track: Track) {
+        save("Removed from Kept Lines") { try KeptLines.shared.removeAll(with: line.text, of: track) }
     }
 
     /// `line` is what was kept, to go to from the message.
@@ -282,9 +296,9 @@ struct KeptLinesView: View {
     }
 
     #if os(iOS)
-    private static let howTo = "While a song plays, slide one of its lyrics to the right to keep it."
+    private static let howTo = "While a song plays, slide one of its lyrics to the right to keep it, and on down to keep the next ones with it."
     #else
-    private static let howTo = "While a song plays, Control-click one of its lyrics to keep it."
+    private static let howTo = "While a song plays, Control-click one of its lyrics to keep it. Those next to each other go together."
     #endif
 
     static func subtitle(count: Int) -> String {
@@ -294,7 +308,7 @@ struct KeptLinesView: View {
     /// "7 lines · 5 songs", which are what Play plays.
     static func summary(of lines: [KeptLine]) -> String {
         let songs = songs(of: lines).count
-        let lines = subtitle(count: lines.count)
+        let lines = subtitle(count: lines.reduce(0) { $0 + $1.parts.count })
         return songs == 0 ? lines : "\(lines) · \(songs == 1 ? "1 song" : "\(songs.formatted()) songs")"
     }
 
@@ -360,21 +374,6 @@ private struct KeptLinesHeading: View {
     }
 }
 
-/// The Library's own words: one of the lines kept, another each day.
-enum TodaysLine {
-    /// Long ones would take the screen from the list.
-    static func of(_ lines: [KeptLine], on day: Date = .now) -> KeptLine? {
-        let short = lines.filter { $0.text.count <= 64 && $0.parts.count == 1 }
-        guard !short.isEmpty else { return nil }
-        // `ordinality(of: .day, in: .era)` counts them by GMT, and would change the line in the afternoon.
-        let calendar = Calendar.current
-        let days = calendar.dateComponents(
-            [.day], from: calendar.startOfDay(for: .distantPast), to: calendar.startOfDay(for: day)
-        ).day ?? 0
-        return short[abs(days) % short.count]
-    }
-}
-
 /// A kept line on a card, the same wherever there are lines to choose from: the cover, the words, and
 /// whose they are, on the song's color, as the bar at the foot of the screen has the one that's playing. A
 /// tap opens it, and its time plays the song from there.
@@ -420,7 +419,7 @@ struct KeptCard: View {
                     ForEach(fonts, id: \.self) { style in
                         EvenLines {
                             words(style)
-                            Text(line.text.typeset.wordRows).font(PlayerStyle.sung(style)).hidden()
+                            Text(String(line.text[start...]).typeset.wordRows).font(PlayerStyle.sung(style)).hidden()
                         }
                         .fixedSize(horizontal: false, vertical: true)
                     }
@@ -519,6 +518,9 @@ struct KeptCard: View {
             .minimumScaleFactor(0.85)
     }
 
+    /// What was searched for would be past the end of a long passage.
+    private var start: String.Index { line.start(showing: found ?? []) }
+
     private func words(_ style: Font.TextStyle) -> Text {
         guard let found else { return Text(line.text.typeset).font(PlayerStyle.sung(style)).foregroundStyle(ink) }
         var text = AttributedString(line.text)
@@ -528,6 +530,9 @@ struct KeptCard: View {
                 text[range].foregroundColor = ink
                 text[range].font = PlayerStyle.sung(style, .heavy)
             }
+        }
+        if start > line.text.startIndex, let start = AttributedString.Index(start, within: text) {
+            text.removeSubrange(text.startIndex..<start)
         }
         return Text(text).font(PlayerStyle.sung(style))
     }

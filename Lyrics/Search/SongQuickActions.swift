@@ -141,6 +141,7 @@ final class LikeCheckBatcher {
 
     private let library: LibraryStore
     private let delay: Duration
+    private var generation: Int
     /// Songs waiting to be asked about, in the order their rows showed.
     private(set) var waiting: [String] = []
     /// Songs whose question has gone out and not come back.
@@ -149,17 +150,26 @@ final class LikeCheckBatcher {
 
     init(library: LibraryStore? = nil, delay: Duration = .milliseconds(250)) {
         self.library = library ?? .shared
+        self.generation = self.library.generation
         self.delay = delay
     }
 
     /// Notes that `track`'s row is showing. If its song isn't known or being asked about, it's
     /// asked about along with the unknown songs among `nearby` (in that order, up to
     /// `lookahead` in all), with the others that show within `delay`.
-    func rowAppeared(_ track: Track, nearby: [Track] = []) {
+    func rowAppeared(_ track: Track, nearby: @autoclosure () -> [Track] = []) {
+        // A list can survive a change of account. Old requests mustn't hide a new miss.
+        if generation != library.generation {
+            generation = library.generation
+            timer?.cancel()
+            timer = nil
+            waiting = []
+            asking = []
+        }
         guard needsAsking(track) else { return }
         waiting.append(track.playURI)
         var taken = 1
-        for song in nearby where taken < Self.lookahead && needsAsking(song) {
+        for song in nearby() where taken < Self.lookahead && needsAsking(song) {
             waiting.append(song.playURI)
             taken += 1
         }
@@ -187,9 +197,12 @@ final class LikeCheckBatcher {
         timer = nil
         let uris = waiting
         waiting = []
-        guard !uris.isEmpty else { return }
+        let generation = generation
+        guard generation == library.generation, !uris.isEmpty else { return }
         asking.formUnion(uris)
-        defer { asking.subtract(uris) }
+        defer {
+            if generation == self.generation { asking.subtract(uris) }
+        }
         try? await library.refresh(uris)
     }
 }

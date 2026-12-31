@@ -80,7 +80,7 @@ struct LibraryPagedRows<Item: Decodable & Sendable & Equatable, ID: Hashable, Ro
                     LibraryLikedSongsRow(pager: likedSongs)
                 }
                 PageLink(.keptLines) {
-                    LibraryKeptLinesRow(count: KeptLines.shared.lines.count)
+                    LibraryKeptLinesRow(count: KeptLines.shared.count)
                 }
             }
             switch pager.state {

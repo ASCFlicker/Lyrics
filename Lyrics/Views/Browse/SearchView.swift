@@ -62,13 +62,15 @@ struct SearchView: View {
 
     @ViewBuilder
     private var content: some View {
-        if model.trimmedQuery.isEmpty {
+        let query = model.trimmedQuery
+        if query.isEmpty {
             SearchStart(history: model.history, artists: library.artists, albums: library.albums) { model.searchAgain($0) }
                 .task(id: model.history.queries.isEmpty) {
                     await library.load(.artists, sort: .recents)
                     await library.load(.albums, sort: .recents)
                 }
         } else {
+            let kept = KeptLines.shared.search(query)
             switch model.state {
             case .idle, .loading:
                 SearchPlaceholders(kept: kept)
@@ -84,7 +86,7 @@ struct SearchView: View {
                     if model.isSearching {
                         SearchPlaceholders(kept: [])
                     } else {
-                        ContentUnavailableView.search(text: model.resultsQuery ?? model.trimmedQuery)
+                        ContentUnavailableView.search(text: model.resultsQuery ?? query)
                             .fillsPage()
                             .browseSurface()
                     }
@@ -94,19 +96,6 @@ struct SearchView: View {
             }
         }
     }
-
-    /// The lines with what's been typed, which needn't wait for Spotify.
-    private var kept: [FoundLine] {
-        KeptLines.shared.lines.lazy
-            .compactMap { line in line.ranges(of: model.trimmedQuery).map { FoundLine(line: line, ranges: $0) } }
-            .prefix(3).map(\.self)
-    }
-}
-
-private struct FoundLine: Identifiable {
-    let line: KeptLine
-    let ranges: [Range<String.Index>]
-    var id: KeptLine.ID { line.id }
 }
 
 /// Over what Spotify found, the listener's own.
@@ -281,6 +270,9 @@ private struct SearchResultsList: View {
 struct SearchCategoryView: View {
     let loader: SearchCategoryLoader
     @Environment(\.miniPlayerHeight) private var miniPlayerHeight
+    @ObservedObject private var auth = SpotifyAuthService.shared
+    // One search page fits in a single check. Start it without waiting for more rows.
+    @State private var likeChecks = LikeCheckBatcher(delay: .zero)
 
     var body: some View {
         Group {
@@ -303,18 +295,22 @@ struct SearchCategoryView: View {
         }
         .navigationTitle(loader.type.title)
         .task { await loader.loadIfNeeded() }
-        .task(id: SongQuickActions.urisToCheck(in: loader.items)) {
-            await SongQuickActions.checkLikes(SongQuickActions.urisToCheck(in: loader.items))
-        }
     }
 
     private var list: some View {
-        List {
-            ForEach(Array(loader.items.enumerated()), id: \.element.id) { index, item in
-                SearchResultRow(item: item) { SearchHistory.shared.add(loader.query) }
+        let signIn = auth.currentSignIn, pages = loader.pages
+        return List {
+            ForEach(LibraryRows(items: loader.items, id: \.id)) { entry in
+                SearchResultRow(item: entry.item) { SearchHistory.shared.add(loader.query) }
                     .browseRow()
                     // Keep the page request running when the row scrolls out of view.
-                    .onAppear { Task { await loader.loadMore(after: index) } }
+                    .onAppear { Task { await loader.loadMore(after: entry.index) } }
+                    .task(id: LikeCheck(signIn: signIn, pages: pages)) {
+                        guard signIn == auth.currentSignIn else { return }
+                        SpotifyAPI.$expectedSignIn.withValue(signIn) {
+                            Self.checkLikes(at: entry.index, in: loader.items, using: likeChecks)
+                        }
+                    }
             }
             LibraryPagingRow(isLoading: loader.isLoadingMore, hasFailed: loader.stoppedShort == .failed, hasPaused: loader.stoppedShort == .nothingNew) {
                 Task { await loader.loadMore() }
@@ -323,6 +319,31 @@ struct SearchCategoryView: View {
         .contentMargins(.bottom, PlayerStyle.inset + miniPlayerHeight, for: .scrollContent)
         .fadesAboveMiniPlayer()
         .browseList()
+        // The page that just came, so that its likes are known by the time it's scrolled to.
+        .task(id: LikeCheck(signIn: signIn, pages: pages)) {
+            guard signIn == auth.currentSignIn else { return }
+            SpotifyAPI.$expectedSignIn.withValue(signIn) {
+                Self.checkLastPage(of: loader.items, using: likeChecks)
+            }
+        }
+    }
+
+    /// When a row asks about its song's like, unless that's known by then.
+    private struct LikeCheck: Equatable {
+        let signIn: Int?
+        let pages: Int
+    }
+
+    static func checkLastPage(of items: [SearchItem], using batcher: LikeCheckBatcher) {
+        for case .track(let track) in items.suffix(10) { batcher.rowAppeared(track) }
+    }
+
+    static func checkLikes(at index: Int, in items: [SearchItem], using batcher: LikeCheckBatcher) {
+        guard items.indices.contains(index), case .track(let track) = items[index] else { return }
+        batcher.rowAppeared(track, nearby: LikeCheckBatcher.songs(around: index, count: items.count) {
+            guard case .track(let song) = items[$0] else { return nil }
+            return song
+        })
     }
 }
 
