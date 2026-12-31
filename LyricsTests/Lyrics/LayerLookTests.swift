@@ -185,13 +185,35 @@ struct LayerLookTests {
         #expect(filled(views) == Array(0..<35))
     }
 
-    @Test func allTheLinesAreFilledInTheEnd() async throws {
-        let (window, _, views) = makeList(rows: 30)
+    /// Around what's seen, and not the rest, which would only take longer to go away with the song.
+    @Test func linesAroundTheOnesSeenAreFilledInTheEnd() async throws {
+        let (window, list, views) = makeList(rows: 60)
         defer { window.close() }
-        for _ in 0..<200 where filled(views).count < 30 { try await Task.sleep(for: .milliseconds(20)) }
-        #expect(filled(views).count == 30)
-        window.contentView?.layoutSubtreeIfNeeded()
-        #expect(views.allSatisfy { $0.hosting?.frame == $0.bounds })
+        func settle(at expected: [Int]) async throws {
+            for _ in 0..<200 where filled(views) != expected { try await Task.sleep(for: .milliseconds(20)) }
+            window.contentView?.layoutSubtreeIfNeeded()
+            #expect(filled(views) == expected)
+            #expect(expected.allSatisfy { views[$0].hosting?.frame == views[$0].bounds })
+        }
+        try await settle(at: Array(0..<8))
+        // Those far behind are emptied, and filled again on the way back before they're seen.
+        list.contentView.setBoundsOrigin(CGPoint(x: 0, y: 3000))
+        try await settle(at: Array(25..<38))
+        list.contentView.setBoundsOrigin(.zero)
+        #expect(filled(views).starts(with: 0..<4))
+        try await settle(at: Array(0..<8))
+    }
+
+    @Test func linesThatAreGoneAreLetGoOf() async throws {
+        weak var line: LayerLookView?
+        try autoreleasepool {
+            let (window, list, views) = makeList(rows: 20)
+            line = try #require(views.first)
+            list.documentView = nil
+            window.close()
+        }
+        for _ in 0..<200 where line != nil { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(line == nil)
     }
 
     // MARK: In SwiftUI

@@ -209,6 +209,14 @@ final class LayerLookView: NSView {
         hosting.frame = bounds
         self.hosting = hosting
         addSubview(hosting)
+        LayerFiller.shared.hasFilled(self)
+    }
+
+    /// Out of reach again. It's still sized, and filled as before once the list comes near.
+    func empty() {
+        hosting?.removeFromSuperview()
+        hosting = nil
+        needsLayout = true
     }
 
     /// How far it is from what's seen of the list, or was before the list went on by `way`, in screenfuls.
@@ -224,7 +232,11 @@ final class LayerLookView: NSView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if !isFilled { needsLayout = true }
+        if window == nil {
+            LayerFiller.shared.letGo(of: superview ?? self)
+        } else if !isFilled {
+            needsLayout = true
+        }
     }
 
     /// SwiftUI can move the view around us without a scroll or a change to our own bounds, for
@@ -332,26 +344,45 @@ final class LayerLookView: NSView {
     }
 }
 
-/// Fills the lines that were too far off to be seen as the song came up: a few at a time, or at once where the
-/// list goes near them first.
+/// Fills the lines around what's seen of a list, a few at a time, or at once where the list goes further first.
+/// The ones left far behind are emptied again: a song's lines take longer to go away the more of them are filled.
 @MainActor
 final class LayerFiller {
     static let shared = LayerFiller()
+    /// How many screenfuls around what's seen are filled, and from how many on they're emptied.
+    static let reach: CGFloat = 1.5, limit: CGFloat = 3
 
-    private struct Waiting { weak var view: LayerLookView? }
+    private struct Row { weak var view: LayerLookView? }
 
-    private var waiting: [Waiting] = []
+    /// Lines without content, and lines with.
+    private var waiting: [Row] = []
+    private var filled: [Row] = []
     private var scrolls: Any?
-    private var filling: Task<Void, Never>?
+    private var work: Task<Void, Never>?
+    /// Lines that are gone already. All of a song's at once would take AppKit longer than a frame to take apart.
+    private var gone: [NSView] = []
+    private var clearing: Task<Void, Never>?
 
-    var isEmpty: Bool { waiting.isEmpty }
+    /// Holds on to a view that has left its window for a little longer.
+    func letGo(of view: NSView) {
+        gone.append(view)
+        clearing = clearing ?? Task { [weak self] in
+            repeat { try? await Task.sleep(for: .milliseconds(24)) } while self?.clear() == true
+            self?.clearing = nil
+        }
+    }
+
+    private func clear() -> Bool {
+        autoreleasepool { gone.removeFirst(min(6, gone.count)) }
+        return !gone.isEmpty
+    }
 
     func add(_ view: LayerLookView) {
         // Each far-off row registers during layout. Scanning the earlier rows for every one
         // of them would make bringing up a long song quadratic.
         guard !view.isWaiting else { return }
         view.isWaiting = true
-        waiting.append(Waiting(view: view))
+        waiting.append(Row(view: view))
         view.enclosingScrollView?.contentView.postsBoundsChangedNotifications = true
         // Told of as the list goes there, before that's drawn.
         scrolls = scrolls ?? NotificationCenter.default.addObserver(
@@ -359,51 +390,52 @@ final class LayerFiller {
         ) { [weak self] note in
             MainActor.assumeIsolated { self?.fillNear((note.object as? NSClipView)?.enclosingScrollView) }
         }
-        filling = filling ?? Task { [weak self] in
-            while let self, !waiting.isEmpty {
-                try? await Task.sleep(for: .milliseconds(24))
-                fillNext()
-            }
-            self?.end()
-        }
+        start()
     }
+
+    func hasFilled(_ view: LayerLookView) { filled.append(Row(view: view)) }
 
     /// The ones near what's seen of the list, or near `way`, which it glides along to get there.
     func fillNear(_ list: NSScrollView?, along way: CGFloat = 0) {
-        guard let list, !isEmpty else { return }
+        guard let list, !waiting.isEmpty else { return }
         // Further than it goes at a time, as a quick scroll may be drawn ahead of this.
-        fill { $0.enclosingScrollView === list && $0.isNear(0.5, along: way) }
+        let near = waiting.compactMap(\.view).filter { $0.enclosingScrollView === list && $0.isNear(0.5, along: way) }
+        for view in near { view.fill() }
+        start()
     }
 
-    /// The nearest ones, in much less than a frame's time.
-    private func fillNext() {
+    private func start() {
+        work = work ?? Task { [weak self] in
+            repeat { try? await Task.sleep(for: .milliseconds(24)) } while self?.goOn() == true
+            self?.rest()
+        }
+    }
+
+    /// Fills the nearest ones, or empties some of the furthest, in much less than a frame's time. False once
+    /// there's nothing to do until the list goes on.
+    private func goOn() -> Bool {
         waiting.removeAll {
             guard let view = $0.view else { return true }
             guard view.window == nil || view.isFilled else { return false }
             view.isWaiting = false
             return true
         }
-        let next = waiting.compactMap(\.view).map { ($0, $0.distance() ?? 0) }.sorted { $0.1 < $1.1 }.prefix(3).map(\.0)
-        fill { view in next.contains { $0 === view } }
-    }
-
-    private func fill(_ isNext: (LayerLookView) -> Bool) {
-        var ready: [LayerLookView] = []
-        waiting.removeAll { waiting in
-            guard let view = waiting.view else { return true }
-            guard isNext(view) else { return false }
-            view.isWaiting = false
-            ready.append(view)
+        filled.removeAll { $0.view?.isFilled != true }
+        let next = waiting.compactMap(\.view).map { ($0, $0.distance() ?? 0) }.filter { $0.1 <= Self.reach }.sorted { $0.1 < $1.1 }.prefix(3)
+        guard next.isEmpty else {
+            for (view, _) in next { view.fill() }
             return true
         }
-        // Adding subviews may post more geometry notifications.
-        for view in ready { view.fill() }
+        let past = filled.compactMap(\.view).filter { ($0.distance() ?? 0) > Self.limit }.prefix(3)
+        for view in past { view.empty() }
+        return !past.isEmpty
     }
 
-    private func end() {
-        filling = nil
-        if let scrolls { NotificationCenter.default.removeObserver(scrolls) }
-        scrolls = nil
+    private func rest() {
+        work = nil
+        guard waiting.isEmpty, let scrolls else { return }
+        NotificationCenter.default.removeObserver(scrolls)
+        self.scrolls = nil
     }
 }
 #endif
