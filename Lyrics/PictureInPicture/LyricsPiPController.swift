@@ -653,7 +653,8 @@ struct LyricsPiPButton: View {
 }
 
 /// The view Picture in Picture floats the lyrics from, which has to be on screen to start it.
-/// The glass button carries it; with the button in a toolbar, it goes elsewhere on the screen.
+/// The glass button carries it; with the button in a toolbar, it goes elsewhere on the screen, under
+/// something, as it isn't hidden itself: Picture in Picture may not start from a view that is.
 struct LyricsPiPLayerHost: View {
     @Environment(AppNavigation.self) private var navigation: AppNavigation?
     @State private var id = UUID()

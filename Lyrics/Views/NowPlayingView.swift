@@ -144,10 +144,6 @@ struct NowPlayingView: View {
         .toolbar { sideToolbar }
         // Only bars the system puts down the side: elsewhere the header has the buttons.
         .toolbar(chrome.usesToolbar ? .automatic : .hidden, for: .navigationBar)
-        .background {
-            // The PiP button in the toolbar can't carry the view PiP floats the lyrics from.
-            if chrome.usesToolbar { LyricsPiPLayerHost() }
-        }
         #endif
         .onChange(of: isPullingDown) { _, pulling in
             if !pulling {
@@ -164,6 +160,17 @@ struct NowPlayingView: View {
         .background {
             PlayerBackdrop(artwork: artwork, isShowing: isShowing)
         }
+        #if os(iOS)
+        .background {
+            // The PiP button in the toolbar can't carry the view PiP floats the lyrics from. It shows them, so
+            // over the backdrop it would be a dot, white wherever a letter comes there. Under it there's still
+            // the cover, black on black, as the backdrop lets some through while it goes to another song's.
+            if chrome.usesToolbar {
+                LyricsPiPLayerHost()
+                    .overlay { Color.black.frame(width: 6, height: 6).allowsHitTesting(false) }
+            }
+        }
+        #endif
         .task(id: coordinator.lineLanguages) {
             let models = await LyricsTranslation.models(from: Set(coordinator.lineLanguages.values))
             // The check for the previous song's languages can finish after this one's.
