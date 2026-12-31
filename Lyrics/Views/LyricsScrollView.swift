@@ -1405,6 +1405,7 @@ final class InstrumentalDotsLayer: CALayer {
 
     private func breathe(_ breath: Breath) {
         self.breath = breath
+        let now = CACurrentMediaTime()
         let phase = Date().timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: Self.breathPeriod)
         let scale = breath == .held ? Self.scale(at: phase / Self.breathPeriod) : 1
         dots.transform = CATransform3DMakeScale(scale, scale, 1)
@@ -1413,7 +1414,7 @@ final class InstrumentalDotsLayer: CALayer {
         swell.values = (0...48).map { Self.scale(at: Double($0) / 48) }
         swell.duration = Self.breathPeriod
         swell.repeatCount = .infinity
-        swell.beginTime = dots.convertTime(CACurrentMediaTime(), from: nil) - phase
+        swell.beginTime = dots.convertTime(now, from: nil) - phase
         // Or it would be gone once the app has been in the background.
         swell.isRemovedOnCompletion = false
         dots.add(swell, forKey: Self.breathKey)
