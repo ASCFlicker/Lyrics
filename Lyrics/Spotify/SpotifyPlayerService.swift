@@ -43,6 +43,7 @@ final class SpotifyPlayerService: ObservableObject {
     /// Which sign-in this is, or `nil` when signed out. A command is only for the one it was
     /// made in.
     private let currentSignIn: @MainActor () -> Int?
+    private let now: @MainActor () -> Date
     private let logger = Logger(subsystem: "lyrics.app", category: "SpotifyPlayer")
     private var pollTask: Task<Void, Never>?
     private var lastServerProgressMs: Int = 0
@@ -170,12 +171,14 @@ final class SpotifyPlayerService: ObservableObject {
             await ConnectDeviceResolver.shared.resolveNoActiveDevice(canAsk: $0, isWanted: $1)
         },
         upNext: @escaping @MainActor () -> UpNext = { .shared },
-        currentSignIn: (@MainActor () -> Int?)? = nil
+        currentSignIn: (@MainActor () -> Int?)? = nil,
+        now: @escaping @MainActor () -> Date = Date.init
     ) {
         self.api = api
         self.resolveDevice = resolveDevice
         self.upNext = upNext
         self.currentSignIn = currentSignIn ?? { auth.currentSignIn }
+        self.now = now
         guard followsAppVisibility else { return }
         let center = NotificationCenter.default
         #if os(macOS)
@@ -309,12 +312,12 @@ final class SpotifyPlayerService: ObservableObject {
 
     /// Wall-position interpolated progress between polls.
     var interpolatedProgressMs: Int {
-        progress(at: Date(), durationMs: track?.durationMs)
+        progress(at: now(), durationMs: track?.durationMs)
     }
 
     /// Interpolated progress clamped to `durationMs`, used when switching to a new track before `track` finishes assigning.
     func progressMs(clampedTo durationMs: Int?) -> Int {
-        progress(at: Date(), durationMs: durationMs)
+        progress(at: now(), durationMs: durationMs)
     }
 
     /// The position in milliseconds at `date`, counted on from the last known one while playing.
@@ -962,13 +965,13 @@ final class SpotifyPlayerService: ObservableObject {
         let generation = commandGeneration
         pollCount += 1
         let number = pollCount
-        let sentAt = Date()
+        let sentAt = now()
 
         do {
             // `/me/player` answers what `currently-playing` does plus shuffle, repeat and the
             // device, so the controls cost no extra requests.
             let state = try await api.playbackState()
-            let receivedAt = Date()
+            let receivedAt = now()
             let isCurrent: () -> Bool = { [weak self] in
                 guard let self else { return false }
                 return generation == self.commandGeneration
